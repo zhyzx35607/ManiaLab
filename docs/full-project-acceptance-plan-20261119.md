@@ -13,13 +13,13 @@
 
 ## 当前基线
 
-续接更新（2026-11-21）：阶段98本地合成定向组123 passed，波形编辑/LN端点Edge流程2 passed；Provided状态保存/缓存清理失败回滚、候选来源缺失/冲突拒绝、快照清理诊断和remap非音频引用均有回归覆盖。阶段99节奏内存/取消定向组51 passed，含float32/float64及跨块对照、真实API取消集成，SciPy时间戳运算顺序与旧实现一致。完整Python/API第二轮为3527 passed、159 skipped（348.12秒）；第一轮有一项worker句柄数503/502的间歇观察失败，单项复跑1 passed、完整worker文件30 passed，第二轮全量通过，根因未确认。compileall与`git diff --check`通过。应用使用独占新路径导入并串行处理任务；外部程序若在复制期间原地改写源文件，仍可能产生混合副本，但SHA与解码针对同一私有快照，这是受支持工作流之外的边界，不是未完成的应用内竞态修复。STFT/RMS运算块有固定上限，全长摘要仍随时长线性增长；20分钟输入下已知核心数组约117.9 MiB，不含FFT临时量、其它分析状态和事件对象。PR #208旧head `c576114`的Windows run `44861914971`已通过；新增清理失败传播测试后的阶段98新head待推送并重新进行Windows CI，之后仍需合并后main验证。阶段99待基于更新后的main单独提交并创建PR。以上工程检查不构成MUS-01真人音乐验收。
+续接更新（2026-11-21）：阶段98本地合成定向组123 passed，波形编辑/LN端点Edge流程2 passed；Provided状态保存/缓存清理失败回滚、候选来源缺失/冲突拒绝、快照清理诊断和remap非音频引用均有回归覆盖。阶段99节奏内存/取消定向组51 passed，含float32/float64及跨块对照、真实API取消集成，SciPy时间戳运算顺序与旧实现一致。完整Python/API第二轮为3527 passed、159 skipped（348.12秒）；第一轮有一项worker句柄数503/502的间歇观察失败，单项复跑1 passed、完整worker文件30 passed，第二轮全量通过，根因未确认。compileall与`git diff --check`通过。应用使用独占新路径导入并串行处理任务；外部程序若在复制期间原地改写源文件，仍可能产生混合副本，但SHA与解码针对同一私有快照，这是受支持工作流之外的边界，不是未完成的应用内竞态修复。STFT/RMS运算块有固定上限，全长摘要仍随时长线性增长；20分钟输入下已知核心数组约117.9 MiB，不含FFT临时量、其它分析状态和事件对象。PR #208旧head `c576114`的Windows run `44861914971`已通过；新head `a090802`的Windows run `44863244643`于2026-11-21 04:00:28 UTC通过。PR于2026-11-21 04:04:29 UTC合并，merge SHA `c3c1f407d0f4c2018b69618afa11107a93543af6`；合并后main run `44864272448`以该SHA成功，pytest `3509 passed, 156 skipped`、Chromium Playwright `69 passed`。`BUILD_PORTABLE=false`导致portable/EXE、Core媒体、关停和collector步骤跳过，Edge未运行。阶段99待基于更新后的main单独提交并创建PR。以上工程检查不构成MUS-01真人音乐验收。
 
 下方阶段98/99首轮记录仅保留问题发现背景，旧测试数字和进行时状态已由本续接更新取代。
 
 首轮计划里`132 passed, 1 deselected`未能追溯到对应测试命令，本轮不将它作为验证证据；以当前可复现命令和明确文件范围的结果为准。
 
-- 当前基线为合并后的 `main` 提交 `1ad69d710d4df5829a984bc4d60ed1f8103569e4`；PR #207 head run `44841323526`与合并后 main run `44842816110`成功。PR与main Windows流程均通过pytest/API、Edge、Core构建、离线Unicode EXE、媒体切换、shutdown和collector；PR #207修正Core `basic_analysis`证据的稳定引擎分类值。PR #208旧head `c576114`的Windows run `44861914971`已通过；新增清理失败传播测试后的新head待推送及Windows复验，PR合并后main验证也待完成。阶段99本地修复和回归已完成，待基于更新main单独提交并经PR/CI验证。Core仍是唯一公开支持profile；ENG-05/06与MUS-01真人音乐验收保持开放。历史PR明细见验收账本。
+- 当前基线为合并后的 `main` 提交 `c3c1f407d0f4c2018b69618afa11107a93543af6`；PR #207 head run `44841323526`与合并后 main run `44842816110`成功。PR与main Windows流程均通过pytest/API、Edge、Core构建、离线Unicode EXE、媒体切换、shutdown和collector；PR #207修正Core `basic_analysis`证据的稳定引擎分类值。PR #208旧head `c576114`的Windows run `44861914971`与新head `a090802`的Windows run `44863244643`均已通过；PR于2026-11-21 04:04:29 UTC合并。合并后main run `44864272448`成功：pytest `3509 passed, 156 skipped`，Chromium Playwright `69 passed`；`BUILD_PORTABLE=false`，portable/EXE、Core媒体、关停和collector步骤跳过，Edge未运行。阶段99本地修复和回归已完成，待基于更新main单独提交并经PR/CI验证。Core仍是唯一公开支持profile；ENG-05/06与MUS-01真人音乐验收保持开放。历史PR明细见验收账本。
 - 当前公开 Pre-release 仍为 `v0.1.0-alpha.6-dev.18`；主线修复不自动包含在该包中。
 - 架构已经按服务端路由、领域逻辑、音频组件、存储与浏览器分层。先验证边界契约和用户路径，不做没有缺陷证据的大面积重写。
 - 现有记录已明确真实盲听、玩家试打和两首独立歌曲评审尚未回收；Demucs 四/六声部 checkpoint 的独立再分发授权也尚未核实。
@@ -73,7 +73,7 @@
 
 第九十五阶段的本地回归补查候选来源与区域编辑/导出对应关系：候选删除后报告保留来源历史，`.osu/.osz`只包含当前候选音符；候选来源和区域报告定向pytest为`16 passed`，区域报告API为`6 passed`，上述删除/导出集成为`3 passed`，Edge evidence与regional-audit spec为`17 passed`。本地全量Python/API为`3061 passed, 90 skipped`，Edge UI为`66 passed`；PR #204 head/main CI均通过，Python/API `3062 passed, 89 skipped`、Edge `66 passed`，main Core portable验证通过。本地和CI结果均为合成工程证据，不说明音乐采音或段落质量已通过；阶段2的其他跨路径验收仍开放。
 
-第九十八阶段的首轮合成竞态曾复现Basic/deep/Provided来源身份与实际解码输入错配、区域候选来源混用及OSZ载荷与候选来源不一致。当前实现以私有快照绑定Basic/deep分析与Provided导入的摘要和解码；Provided缓存事务在项目状态保存或清理失败时恢复旧目录或报告备份位置；候选来源已知缺失或冲突时拒绝区域重写；audio/remap OSZ要求谱面引用唯一归档成员，audio模式校验SHA，remap验证音频扩展名并拒绝`.osu`。拒绝编辑后项目状态和候选不变。最终阶段98定向组123 passed，波形编辑/LN端点Edge流程2 passed。完整Python/API第二轮`3527 passed, 159 skipped`；首轮一个句柄计数失败在单项和完整worker文件复验通过，第二轮全量通过，根因未确认。此前`130 passed, 1 deselected`、`61 passed`等数字属于发现期间基线，不能替代最终结果。独立复核未发现阻断缺陷。PR #208旧head `c576114`的Windows run `44861914971`已通过；新增清理失败传播测试后的阶段98新head待推送及Windows复验，合并后main验证待完成，合成工程结果不构成音乐验收。
+第九十八阶段的首轮合成竞态曾复现Basic/deep/Provided来源身份与实际解码输入错配、区域候选来源混用及OSZ载荷与候选来源不一致。当前实现以私有快照绑定Basic/deep分析与Provided导入的摘要和解码；Provided缓存事务在项目状态保存或清理失败时恢复旧目录或报告备份位置；候选来源已知缺失或冲突时拒绝区域重写；audio/remap OSZ要求谱面引用唯一归档成员，audio模式校验SHA，remap验证音频扩展名并拒绝`.osu`。拒绝编辑后项目状态和候选不变。最终阶段98定向组123 passed，波形编辑/LN端点Edge流程2 passed。完整Python/API第二轮`3527 passed, 159 skipped`；首轮一个句柄计数失败在单项和完整worker文件复验通过，第二轮全量通过，根因未确认。此前`130 passed, 1 deselected`、`61 passed`等数字属于发现期间基线，不能替代最终结果。独立复核未发现阻断缺陷。PR #208旧head `c576114`的Windows run `44861914971`已通过；新head `a090802`的Windows run `44863244643`已通过。PR于2026-11-21 04:04:29 UTC合并，merge SHA `c3c1f407d0f4c2018b69618afa11107a93543af6`；合并后main run `44864272448`成功，pytest `3509 passed, 156 skipped`、Chromium Playwright `69 passed`。该run的`BUILD_PORTABLE=false`，portable/EXE、Core媒体、关停和collector步骤跳过，Edge未运行；本结果不构成音乐验收。
 
 **验证：**现有 Python 领域/API 测试、Edge 合成端到端工作流、冻结输入的既有结果和官方解码器。冻结对照只复用已保存输入身份及适用结论，不重新运行模型；凡没有证据的历史结果标为“需复验”，不伪称通过。
 
