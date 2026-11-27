@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import pytest
+import csv
+from pathlib import Path
 import zipfile
 
 import training.prepare_10k_dataset as dataset
@@ -14,6 +16,10 @@ from training.prepare_10k_dataset import (
     parse_osu_chart,
     parse_ffmpeg_audio_metadata,
     split_records,
+    scan_local_creator_charts,
+    tier1_review_rows,
+    write_tier1_review,
+    read_tier1_review,
 )
 
 
@@ -69,6 +75,111 @@ def test_parse_mania_lns_and_calculate_real_hold_ratio():
     assert chart.timing_point_count == 1
 
 
+def test_unicode_song_aliases_join_audio_variants_into_one_leakage_group():
+    alias = dataset._normalize_song_key("歌手", "中文歌名")
+    records = [
+        {
+            "set_id": 1,
+            "audio_sha256": "english-mix",
+            "SongKey": dataset._normalize_song_key("Artist", "Title A"),
+            "SongKeyAliases": [dataset._normalize_song_key("Artist", "Title A"), alias],
+        },
+        {
+            "set_id": 2,
+            "audio_sha256": "alternate-mix",
+            "SongKey": dataset._normalize_song_key("Artist B", "Title B"),
+            "SongKeyAliases": [dataset._normalize_song_key("Artist B", "Title B"), alias],
+        },
+    ]
+
+    assert leakage_group_ids(records)[0] == leakage_group_ids(records)[1]
+
+
+def test_synthetic_local_ids_are_positive_and_written_into_chart_metadata():
+    beatmap_id = dataset._stable_id("local-bid", "review-id")
+    set_id = dataset._stable_id("local-set", "folder-id")
+    chart = _chart().replace("BeatmapID: 123", "BeatmapID: 0").replace(
+        "BeatmapSetID: 456", "BeatmapSetID: 0"
+    )
+
+    rewritten = dataset._rewrite_chart_identity(chart, beatmap_id, set_id)
+    parsed = parse_osu_chart(
+        rewritten,
+        expected_keycount=10,
+        expected_beatmap_id=beatmap_id,
+        expected_set_id=set_id,
+    )
+
+    assert beatmap_id > 0
+    assert set_id > 0
+    assert parsed.beatmap_id == beatmap_id
+    assert parsed.beatmapset_id == set_id
+
+
+def test_dataset_cache_setup_rejects_non_d_drive_before_writing():
+    c_drive_output = Path(f"C:/phase07-output-{id(test_dataset_cache_setup_rejects_non_d_drive_before_writing)}") / "dataset"
+
+    with pytest.raises(dataset.DatasetResourceGuardError, match="must stay on D:"):
+        dataset._configure_workspace_environment(c_drive_output)
+
+    assert not c_drive_output.parent.exists()
+
+
+def test_data_budget_checks_dataset_size_system_floor_and_d_reserve(tmp_path, monkeypatch):
+    payload = tmp_path / "chart.osu"
+    payload.write_bytes(b"1234")
+    checked_thresholds = []
+    monkeypatch.setattr(dataset, "_assert_system_space", checked_thresholds.append)
+
+    with pytest.raises(dataset.DatasetResourceGuardError, match="max-dataset-gib"):
+        dataset._check_data_budget(
+            tmp_path,
+            max_dataset_bytes=3,
+            min_system_free_gib=5.0,
+        )
+    assert checked_thresholds == []
+
+    monkeypatch.setattr(
+        dataset.shutil,
+        "disk_usage",
+        lambda _path: type("DiskUsage", (), {"free": dataset.MIN_FREE_BYTES - 1})(),
+    )
+    with pytest.raises(dataset.DatasetResourceGuardError, match="D 盘剩余空间"):
+        dataset._check_data_budget(
+            tmp_path,
+            max_dataset_bytes=8,
+            min_system_free_gib=5.0,
+        )
+    assert checked_thresholds == [5.0]
+
+
+def test_parquet_dependencies_are_checked_before_dataset_build(monkeypatch):
+    monkeypatch.setattr(
+        dataset.importlib.util,
+        "find_spec",
+        lambda name: None if name == "pyarrow" else object(),
+    )
+
+    with pytest.raises(RuntimeError, match="缺少 pyarrow"):
+        dataset._require_parquet_dependencies()
+
+
+def test_builder_exposes_bounded_query_page_budget(tmp_path):
+    args = dataset.build_parser().parse_args([
+        "--local-songs-dir",
+        str(tmp_path),
+        "--provisional",
+    ])
+    assert args.max_pages_per_query == 5
+    with pytest.raises(ValueError, match="max-pages-per-query"):
+        dataset.build_dataset(
+            output_dir=Path("D:/phase07-unused/dataset"),
+            candidates=[],
+            provisional=True,
+            max_pages_per_query=51,
+        )
+
+
 def test_archive_charts_are_matched_by_embedded_beatmap_id(tmp_path):
     archive_path = tmp_path / "set.osz"
     chart_text = _chart().replace("BeatmapID: 123", "BeatmapID: 99123")
@@ -118,12 +229,13 @@ def test_cross_window_hold_state_is_explicit_at_window_edge():
 
 
 def test_chart_buckets_use_ln_and_hybrid_thresholds():
-    assert classify_bucket(10, 0.45) == "10k_ln"
-    assert classify_bucket(10, 0.449) == "10k_hybrid"
-    assert classify_bucket(10, 0.15) == "10k_hybrid"
-    assert classify_bucket(10, 0.149) == "10k_rice"
-    assert classify_bucket(7, 0.45) == "7k_ln_aux"
-    assert classify_bucket(9, 0.449) is None
+    for keycount in range(6, 11):
+        assert classify_bucket(keycount, 0.45) == f"{keycount}k_ln"
+        assert classify_bucket(keycount, 0.449) == f"{keycount}k_hybrid"
+        assert classify_bucket(keycount, 0.15) == f"{keycount}k_hybrid"
+        assert classify_bucket(keycount, 0.149) == f"{keycount}k_rice"
+    assert classify_bucket(7, 0.45, minimum_aux_ln_ratio=0.45) == "7k_ln_aux"
+    assert classify_bucket(9, 0.449, minimum_aux_ln_ratio=0.45) is None
 
 
 def test_ffmpeg_metadata_keeps_source_codec_not_pcm_null_output_codec():
@@ -189,6 +301,71 @@ def test_split_requires_multiple_independent_songs():
         split_records(records)
 
 
+def test_split_coverage_keeps_each_keycount_in_both_splits_and_10k_styles():
+    records = []
+    for keycount in range(6, 11):
+        ratios = (0.05, 0.2, 0.6, 0.8) if keycount == 10 else (0.05, 0.2, 0.6, 0.8)
+        for index, ratio in enumerate(ratios):
+            records.append({
+                "set_id": keycount * 100 + index,
+                "audio_sha256": f"{keycount}-{index}",
+                "artist": f"Artist {keycount}-{index}",
+                "title": f"Song {keycount}-{index}",
+                "Keycount": keycount,
+                "HoldNoteRatio": ratio,
+            })
+
+    splits, groups = split_records(
+        records,
+        require_keycount_coverage=True,
+        require_validation_styles=True,
+    )
+    for keycount in range(6, 11):
+        assert {split for row, split in zip(records, splits) if row["Keycount"] == keycount} == {"train", "val"}
+    val_ratios = [
+        row["HoldNoteRatio"]
+        for row, split in zip(records, splits)
+        if split == "val" and row["Keycount"] == 10
+    ]
+    assert any(ratio >= 0.45 for ratio in val_ratios)
+    assert any(ratio < 0.45 for ratio in val_ratios)
+
+
+def test_local_creator_scan_and_review_csv_roundtrip_preserve_manual_decisions(tmp_path):
+    songs = tmp_path / "Songs"
+    folder = songs / "Set A"
+    folder.mkdir(parents=True)
+    chart = _chart(keycount=7).replace("Creator: Mapper", "Creator: ZhYzX35607")
+    chart = chart.replace("Version: 10K LN", "Version: possible inverse")
+    chart = chart.replace("BeatmapID: 123", "BeatmapID: 0").replace("BeatmapSetID: 456", "BeatmapSetID: 0")
+    (folder / "chart.OSU").write_text(chart, encoding="utf-8")
+    (folder / "song.mp3").write_bytes(b"local-audio-fixture")
+    before = (folder / "chart.OSU").read_bytes()
+
+    candidates = scan_local_creator_charts(songs)
+    assert len(candidates) == 1
+    assert candidates[0]["chart"].keycount == 7
+    assert candidates[0]["auto_decision"] == "REVIEW_INVERSE"
+    csv_path, md_path = write_tier1_review(tmp_path / "review.csv", candidates)
+    rows = list(csv.DictReader(csv_path.open(encoding="utf-8-sig", newline="")))
+    assert rows[0]["BeatmapID"] == "0"
+    assert rows[0]["AutoDecision"] == "REVIEW_INVERSE"
+    assert "ReviewDecision" in rows[0] and rows[0]["ReviewDecision"] == ""
+    assert "LN 占比" in md_path.read_text(encoding="utf-8")
+    assert (folder / "chart.OSU").read_bytes() == before
+
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=dataset.TIER1_REVIEW_COLUMNS)
+        writer.writeheader()
+        row = rows[0]
+        row["ReviewDecision"] = "DROP"
+        writer.writerow(row)
+    assert read_tier1_review(csv_path, candidates) == {candidates[0]["review_id"]: "DROP"}
+    write_tier1_review(csv_path, candidates)
+    preserved = list(csv.DictReader(csv_path.open(encoding="utf-8-sig", newline="")))
+    assert preserved[0]["ReviewDecision"] == "DROP"
+
+
 def test_sayobot_pagination_uses_endid_and_deduplicates(monkeypatch):
     pages = [
         {
@@ -241,3 +418,55 @@ def test_sayobot_empty_search_result_is_a_terminal_page(monkeypatch):
             page_size=2,
         )
     ) == []
+
+
+def test_sayobot_search_can_filter_language_without_affecting_status():
+    client = SayobotClient(request_delay=0)
+    calls = []
+
+    def fake_api_json(_url, *, body=None, timeout=45):
+        calls.append(body)
+        return {"status": 0, "endid": 0, "data": []}
+
+    original = dataset._api_json
+    dataset._api_json = fake_api_json
+    try:
+        assert list(client.iter_search(
+            keywords=("7K",),
+            statuses=(1, 4),
+            page_size=10,
+            max_pages_per_query=1,
+            language=dataset.CHINESE_LANGUAGE_BIT,
+        )) == []
+    finally:
+        dataset._api_json = original
+
+    assert [call["class"] for call in calls] == [1, 4]
+    assert all(call["language"] == dataset.CHINESE_LANGUAGE_BIT for call in calls)
+
+
+def test_review_writer_refuses_unknown_decisions_and_preserves_existing_file(tmp_path):
+    songs = tmp_path / "Songs"
+    folder = songs / "set"
+    folder.mkdir(parents=True)
+    (folder / "chart.osu").write_text(
+        _chart(keycount=10).replace("Creator: Mapper", "Creator: zhyzx35607"),
+        encoding="utf-8",
+    )
+    (folder / "song.mp3").write_bytes(b"audio")
+    candidates = scan_local_creator_charts(songs)
+    review_csv, _ = write_tier1_review(tmp_path / "review.csv", candidates)
+    original = review_csv.read_bytes()
+    rows = list(csv.DictReader(review_csv.open(encoding="utf-8-sig", newline="")))
+    rows[0]["ReviewDecision"] = "MAYBE"
+    with review_csv.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=dataset.TIER1_REVIEW_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    invalid = review_csv.read_bytes()
+
+    with pytest.raises(ValueError, match="无效 ReviewDecision"):
+        write_tier1_review(review_csv, candidates)
+
+    assert review_csv.read_bytes() == invalid
+    assert original != invalid

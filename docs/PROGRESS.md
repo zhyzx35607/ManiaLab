@@ -1,18 +1,24 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-11-27（Asia/Shanghai）。阶段 #01–#06 已由用户验收；当前仅准备阶段 #06 的公开试用版 `v0.2.0-beta.1`，不进入阶段 #07。
+更新：2026-11-27（Asia/Shanghai）。阶段 #01–#06 已验收，公开试用版 `v0.2.0-beta.1` 已发布；当前仅执行阶段 #07，不进入阶段 #08。
 
 ## 当前基线
 
-- `main` / `origin/main` 基线：`6586936`（PR #282）。当前单一发布配置分支 `release/v0.2.0-beta.1`，唯一 worktree 为 `D:\project\ManiaLab`。
-- PR #280 于 2026-11-26 合并，一并包含阶段 #03 提交 `582dd337` 与阶段 #04 提交 `438850a0`；特性分支已删除。未发布 Release/tag。
+- `main` / `origin/main` 基线：`4b57dcf`（PR #283，tag `v0.2.0-beta.1`）。当前唯一阶段分支为 `feat/phase3b-6-10k-lora-kit`，唯一 worktree 为 `D:\project\ManiaLab`。
+- PR #280 于 2026-11-26 合并，一并包含阶段 #03 提交 `582dd337` 与阶段 #04 提交 `438850a0`；特性分支已删除。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K；去人声不再作为主推理输入。
 - C 盘阶段 #06 起始可用约 7,754,723,328 bytes；测试、PyTorch/V32 运行时、模型权重、缓存和临时目录均置于 D 盘。
 
-## Workbench Beta 发布准备
+## 阶段 #07 进行中
 
-- 用户授权基于已验收的阶段 #06 发布 `v0.2.0-beta.1`。本 PR 仅调整应用版本、README 当前下载入口及 Windows 发布 profile；`v0.2.*` tag 与标记 `[portable]` 的 PR 均构建/校验 `workbench`，旧 Core/Standard/Extended profile 策略保留。
-- 目标单 ZIP：`ManiaLab-0.2.0-beta.1-windows-x64-workbench.zip`，校验文件为 `SHA256SUMS.txt`。发布后只以精确 tag 的 Windows CI 构建产物创建 Pre-Release；在 tag CI 通过前不发布。
+- 只读扫描本机 `osu!\Songs` 得到 `zhyzx35607` 6–10K 谱面 59 张：自动 `KEEP` 56 张、`REVIEW_INVERSE` 3 张；键数为 6K 0、7K 30、8K 2、9K 2、10K 25。审核文件位于忽略目录 `workspace_exp/lora_6_10k_kit/`，59 行 `ReviewDecision` 均留空，未代替用户作决定。
+- 数据构造器与 CPU/4050 训练器已有阶段分支实现。数据器专项 `17 passed`、训练器专项 `26 passed`；Python AST、PowerShell 解析及 `git diff --check` 通过。训练器增加了绝对 `--max-steps` 续跑上限检查，待完整回归复验。
+- 用户最新指示将本轮 C 盘停止线改为 5 GiB；最新实测 `10,600,095,744` bytes（约 `9.87 GiB`），仍高于停止线。数据下载、完整三层语料构造、CPU 两步/V32Engine smoke、全量 pytest、Playwright 和合并尚未执行；构造器和启动器均在低于 5 GiB 时保护退出。不启动阶段 #08。
+
+## Workbench Beta 已发布
+
+- PR #283 `release/v0.2.0-beta.1` 已合入 `main` 并发布 GitHub Pre-Release `v0.2.0-beta.1`。`v0.2.*` tag 与标记 `[portable]` 的 PR 均构建/校验 `workbench`；旧 Core/Standard/Extended profile 策略保留。
+- 发布包为 `ManiaLab-0.2.0-beta.1-windows-x64-workbench.zip`，并附 `SHA256SUMS.txt`。
 
 ## 阶段 #01 历史基线
 
