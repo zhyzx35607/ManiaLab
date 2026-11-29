@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import copy
 from functools import partial
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import tempfile
 import time
 import json
 import sys
+import uuid
 
 import numpy as np
 from flask import jsonify, request
@@ -55,12 +57,14 @@ _ALLOWED_PAYLOAD = {
     "model_variant",
     "generation_strategy",
     "keys",
+    "keysets",
     "key_layout",
     *TIMING_FIELDS,
     "torosu_density",
     "torosu_keep_jacks",
     "torosu_ln_mode",
     "difficulty",
+    "cfg_scale",
     "hold_note_ratio",
     "mania_column_temperature",
     "lora_path",
@@ -119,6 +123,16 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     )
     torosu_density = payload.get("torosu_density", base["torosu_density"])
     keys = payload.get("keys", base["keys"])
+    keysets = payload.get("keysets")
+    if keysets is not None:
+        if (not isinstance(keysets, list) or not 1 <= len(keysets) <= 5
+                or any(type(value) is not int or value not in range(6, 11) for value in keysets)
+                or len(set(keysets)) != len(keysets)):
+            raise ValueError("keysets 必须是 6–10K 内不重复的键数列表")
+        keysets = sorted(keysets)
+        if keys != keysets[0]:
+            raise ValueError("兼容字段 keys 必须与最小键数 keysets[0] 一致")
+    cfg_scale = payload.get("cfg_scale", 1.0)
     torosu_keep_jacks = payload.get(
         "torosu_keep_jacks", base["torosu_keep_jacks"],
     )
@@ -129,6 +143,11 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         raise ValueError("模型版本无效")
     if not isinstance(generation_strategy, str):
         raise ValueError("生成策略无效")
+    if keysets and len(keysets) > 1:
+        if generation_strategy == "7k_to_torosu_10k":
+            generation_strategy = "7k_to_torosu"
+        elif generation_strategy == "native_10k":
+            generation_strategy = "native"
     if not isinstance(torosu_density, str):
         raise ValueError("Torosu 密度无效")
     difficulty = payload.get("difficulty", base["difficulty"])
@@ -145,11 +164,15 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     if type(timing_confirmed) is not bool:
         raise ValueError("Timing 确认选项必须为布尔值")
 
+    requested_keys = keys
+    if keysets and len(keysets) > 1 and generation_strategy == "7k_to_torosu":
+        keys = 7
     options = engine.validate_options(
         model_variant=model_variant,
         generation_strategy=generation_strategy,
         torosu_density=torosu_density,
         difficulty=difficulty,
+        cfg_scale=cfg_scale,
         hold_note_ratio=hold_note_ratio,
         mania_column_temperature=mania_column_temperature,
         lora_path=lora_path,
@@ -159,7 +182,11 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         torosu_ln_mode=torosu_ln_mode,
         preset=preset_id,
     )
-    key_layout = payload.get("key_layout", DEFAULT_KEY_LAYOUTS[options["keys"]])
+    key_layout = (
+        DEFAULT_KEY_LAYOUTS[7]
+        if keysets and len(keysets) > 1 and generation_strategy == "7k_to_torosu"
+        else payload.get("key_layout", DEFAULT_KEY_LAYOUTS[options["keys"]])
+    )
     if (not isinstance(key_layout, str)
             or key_layout not in KEY_LAYOUT_PROFILES[options["keys"]]):
         raise ValueError(f"{options['keys']}K 键型无效")
@@ -178,6 +205,8 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
             type(payload["division"]) is not int or payload["division"] not in DIVISIONS):
         raise ValueError("拍内细分必须为 3、4、6、8、12 或 16")
     options["key_layout"] = key_layout
+    options["requested_keys"] = requested_keys
+    options["keysets"] = keysets or [requested_keys]
     return options, timing_confirmed
 
 
@@ -388,10 +417,49 @@ def build_v32_operation(
 
     def cleanup(_committed=False):
         run_path = run.get("path")
+        inference_path = run.get("inference_path")
+        if inference_path is not None and inference_path.exists():
+            if _committed or not (inference_path / "inference.log").is_file():
+                shutil.rmtree(inference_path)
         if run_path is not None and run_path.exists():
             shutil.rmtree(run_path)
 
     def operation(state, progress, cancelled):
+        requested_keysets = options.get("keysets") or [options["keys"]]
+        if len(requested_keysets) > 1 and options["generation_strategy"] != "7k_to_torosu":
+            candidate_ids = []
+            reports = []
+            for index, keycount in enumerate(requested_keysets):
+                if cancelled():
+                    raise InterruptedError("已取消，原有候选已保留")
+                child_payload = {
+                    **payload,
+                    "keys": keycount,
+                    "key_layout": DEFAULT_KEY_LAYOUTS[keycount],
+                }
+                child_payload.pop("keysets", None)
+                child = build_v32_operation(
+                    pid, child_payload, projects=projects, current_audio=current_audio,
+                    engine=engine, resources=resources, separator=separator,
+                    requested_tempo=requested_tempo,
+                )
+                completed = False
+
+                def child_progress(percent, message, *, item_index=index):
+                    progress(
+                        round((item_index * 100 + percent) / len(requested_keysets)),
+                        f"{keycount}K · {message}",
+                    )
+
+                try:
+                    result = child(state, child_progress, cancelled)
+                    completed = True
+                finally:
+                    child.cleanup(_committed=completed)
+                candidate_ids.append(result["candidate_id"])
+                reports.append(result.get("report", {}))
+            return {"candidate_ids": candidate_ids, "reports": reports}
+
         if state.get("mode") != "audio":
             raise ValueError("V32 生成仅支持音频项目")
         analysis = state.get("analysis")
@@ -474,7 +542,8 @@ def build_v32_operation(
         reference = _format_sections(reference_parts)
         reference_path = run_path / "timing-context.osu"
         reference_path.write_text(reference, encoding="utf-8")
-        inference_path = run_path / "inference"
+        inference_path = work / ("v32-inference-" + uuid.uuid4().hex[:12])
+        run["inference_path"] = inference_path
         if separator.status().get("available"):
             progress(3, "准备六声部 RMS 能量校验")
             energy, separation_report = _separation_energy(
@@ -512,6 +581,7 @@ def build_v32_operation(
             torosu_ln_mode=options["torosu_ln_mode"],
             preset=options["preset"],
             difficulty=options["difficulty"],
+            cfg_scale=options["cfg_scale"],
             hold_note_ratio=options["hold_note_ratio"],
             mania_column_temperature=options["mania_column_temperature"],
             lora_path=options["lora_path"],
@@ -559,20 +629,36 @@ def build_v32_operation(
         if (options["preset"] is None
                 and strategy in ("native_10k", "native")):
             torosu_density = "none"
-        repaired_chart, repair_report = _repair_native_collisions(
-            trimmed, target_keys, cancelled=cancelled,
+        retain_model_7k = (
+            len(requested_keysets) > 1
+            and strategy == "7k_to_torosu"
+            and target_keys == model_keys == 7
         )
-        converted = convert_osu_text(
-            repaired_chart,
-            target_keys,
-            playstyle=TOROSU_PLAYSTYLES[torosu_key_layout],
-            density=torosu_density,
-            keep_jacks=options["torosu_keep_jacks"],
-            strict=True,
-            cancelled=cancelled,
-        )
-        layout_repair_report = None
-        if key_layout != torosu_key_layout:
+        if retain_model_7k:
+            converted = trimmed
+            repair_report = {
+                "reassigned": False,
+                "objects_before": len(parse_osu(trimmed)["notes"]),
+                "objects_after": len(parse_osu(trimmed)["notes"]),
+                "preserved_model_7k": True,
+            }
+            layout_repair_report = None
+            torosu_density = "none"
+        else:
+            repaired_chart, repair_report = _repair_native_collisions(
+                trimmed, target_keys, cancelled=cancelled,
+            )
+            converted = convert_osu_text(
+                repaired_chart,
+                target_keys,
+                playstyle=TOROSU_PLAYSTYLES[torosu_key_layout],
+                density=torosu_density,
+                keep_jacks=options["torosu_keep_jacks"],
+                strict=True,
+                cancelled=cancelled,
+            )
+            layout_repair_report = None
+        if not retain_model_7k and key_layout != torosu_key_layout:
             converted, layout_repair_report = _repair_native_collisions(
                 converted,
                 target_keys,
@@ -615,6 +701,7 @@ def build_v32_operation(
             **repair_report,
             **({"target_layout": layout_repair_report} if layout_repair_report else {}),
             "density": torosu_density,
+            **({"retained_model_7k": True} if retain_model_7k else {}),
             "keep_jacks": options["torosu_keep_jacks"],
             "ln_mode": options["torosu_ln_mode"],
             "target_keys": target_keys,
@@ -633,6 +720,8 @@ def build_v32_operation(
             "model_revision": inference["model_revision"],
             "generation_strategy": strategy,
             "preset": options["preset"],
+            "difficulty": options["difficulty"],
+            "cfg_scale": options["cfg_scale"],
             "model_keycount": model_keys,
             "target_keys": target_keys,
             "device": inference["device"],
@@ -691,11 +780,122 @@ def build_v32_operation(
             raise ValueError("生成期间项目音频发生变化，候选未保存")
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
-        state["variants"] = (state.get("variants", []) + [candidate])[-8:]
+        generated_candidates = []
+        if len(requested_keysets) == 1 or 7 in requested_keysets:
+            generated_candidates.append(candidate)
+        if len(requested_keysets) > 1 and strategy == "7k_to_torosu":
+            for target_keys in requested_keysets:
+                if target_keys == 7:
+                    continue
+                if cancelled():
+                    raise InterruptedError("已取消，原有候选已保留")
+                target_layout = DEFAULT_KEY_LAYOUTS[target_keys]
+                target_playstyle = TOROSU_PLAYSTYLES[target_layout]
+                repaired_chart, repair = _repair_native_collisions(
+                    trimmed, target_keys, cancelled=cancelled,
+                )
+                converted = convert_osu_text(
+                    repaired_chart,
+                    target_keys,
+                    playstyle=target_playstyle,
+                    density=torosu_density,
+                    keep_jacks=options["torosu_keep_jacks"],
+                    strict=True,
+                    cancelled=cancelled,
+                )
+                target_notes = parse_osu(converted)["notes"]
+                target_text = export_osu(
+                    target_notes,
+                    target_keys,
+                    None,
+                    original=reference,
+                    version=(
+                        f"V32 {options['model_variant']} · {strategy}"
+                        + (f" · {options['preset']}" if options["preset"] else "")
+                    ),
+                )
+                target_notes = parse_osu(target_text)["notes"]
+                target_report = validate(target_notes, target_keys)
+                if not target_report["valid"]:
+                    raise ValueError(
+                        f"V32/Torosu 输出未通过 {target_keys}K 结构校验："
+                        + target_report["issues"][0]
+                    )
+                target_report["grid"] = grid_report(target_notes, tempo)
+                if target_report["grid"]["off_grid"]:
+                    raise ValueError(
+                        f"V32/Torosu {target_keys}K 输出存在未落拍物件，未保存候选"
+                    )
+                target_report["layout"] = layout_metrics(
+                    target_notes, target_keys, beat_ms,
+                    key_layout=target_layout,
+                )
+                target_report["review"] = review_chart(
+                    target_notes, target_keys, beat_ms,
+                    key_layout=target_layout,
+                )
+                target_report["ln_patterns"] = analyze_ln_patterns(
+                    target_notes, target_keys, beat_ms,
+                    key_layout=target_layout,
+                )
+                target_torosu = {
+                    **repair,
+                    "density": torosu_density,
+                    "keep_jacks": options["torosu_keep_jacks"],
+                    "ln_mode": options["torosu_ln_mode"],
+                    "target_keys": target_keys,
+                    "playstyle": target_playstyle,
+                    "key_layout": target_layout,
+                    **analyze_osu_text(
+                        target_text,
+                        keys=target_keys,
+                        playstyle=target_playstyle,
+                    ),
+                }
+                target_report["v32"] = copy.deepcopy(report["v32"])
+                target_report["v32"]["target_keys"] = target_keys
+                target_report["v32"]["torosu"] = target_torosu
+                target_candidate = copy.deepcopy(candidate)
+                target_candidate.update(
+                    candidate_id=new_candidate_id(),
+                    notes=[note.data() for note in target_notes],
+                    settings=parameters({
+                        **prefs,
+                        "keys": target_keys,
+                        "key_layout": target_layout,
+                        "layout_engine": "torosu",
+                    }),
+                    report=target_report,
+                    selection={
+                        **candidate["selection"],
+                        "message": (
+                            f"复用同一次 Mapperatorinator 7K 推理，经 Torosu "
+                            f"转换并校验为 {target_keys}K。"
+                        ),
+                        "torosu": target_torosu,
+                    },
+                    event_count=len(upstream_events(target_notes)),
+                )
+                generated_candidates.append(target_candidate)
+        if not generated_candidates:
+            raise ValueError("V32 未生成任何所选键数候选")
+        generated_candidates.sort(key=lambda item: item["settings"]["keys"])
+        state["variants"] = (
+            state.get("variants", []) + generated_candidates
+        )[-8:]
         state["active"] = len(state["variants"]) - 1
-        state["settings"] = prefs.copy()
+        state["settings"] = generated_candidates[-1]["settings"].copy()
         state["audio_shift_ms"] = tempo["audio_shift_ms"]
-        return {"candidate_id": candidate["candidate_id"], "report": report}
+        candidate_ids = [item["candidate_id"] for item in generated_candidates]
+        result = {
+            "candidate_ids": candidate_ids,
+            "keysets": [item["settings"]["keys"] for item in generated_candidates],
+            "reports": [item["report"] for item in generated_candidates],
+        }
+        if len(generated_candidates) == 1:
+            result["candidate_id"] = candidate_ids[0]
+            result["report"] = generated_candidates[0]["report"]
+        return result
 
     operation.options = options
     operation.cleanup = cleanup

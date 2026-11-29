@@ -29,6 +29,8 @@ _MODEL_FILES = ("config.json", "generation_config.json", "model.safetensors", "t
 SUPPORTED_KEYCOUNTS = (6, 7, 8, 9, 10)
 TIER_SAMPLE_FACTORS = {1: 4.0, 2: 2.0, 3: 1.0}
 STYLE_SAMPLE_FACTORS = {"ln": 1.2, "hybrid": 1.0, "rice": 0.7}
+DEFAULT_STAR_SAMPLE_FACTORS = (0.45, 1.0, 1.5, 2.0)
+STAR_SAMPLE_BANDS = ("below_3", "3_to_5_5", "5_5_to_7_5", "7_5_plus")
 MINIMUM_FREE_DISK_GIB = 4.0
 MINIMUM_SYSTEM_FREE_GIB = 5.0
 
@@ -112,6 +114,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--gradient-accumulation-steps", type=int, default=16)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--learning-rate", type=float, default=0.0001)
+    parser.add_argument(
+        "--star-weight-factors",
+        default=",".join(str(value) for value in DEFAULT_STAR_SAMPLE_FACTORS),
+        help="Comma-separated sampling multipliers for <3, 3–5.5, 5.5–7.5, and >=7.5 stars.",
+    )
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
@@ -160,6 +167,13 @@ def validate_options(args: argparse.Namespace) -> None:
         raise ValueError("LoRA r and alpha must be positive integers")
     if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
         raise ValueError("learning rate must be positive and finite")
+    try:
+        star_factors = tuple(float(value) for value in args.star_weight_factors.split(","))
+    except (AttributeError, ValueError) as error:
+        raise ValueError("--star-weight-factors must contain four comma-separated numbers") from error
+    if len(star_factors) != 4 or any(not math.isfinite(value) or value <= 0 for value in star_factors):
+        raise ValueError("--star-weight-factors must contain four positive finite values")
+    args.star_weight_factors = star_factors
     if not math.isfinite(args.lora_dropout) or not 0 <= args.lora_dropout < 1:
         raise ValueError("LoRA dropout must be in [0, 1)")
     if not math.isfinite(args.generation_window_seconds) or args.generation_window_seconds < 0:
@@ -939,6 +953,8 @@ def load_dataset_manifest(dataset_dir: Path) -> tuple[dict[str, Any], list[dict[
 def build_sample_weights(
     records: list[dict[str, Any]],
     output_path: Path,
+    *,
+    star_factors: tuple[float, float, float, float] = DEFAULT_STAR_SAMPLE_FACTORS,
 ) -> dict[str, Any]:
     training_records = [
         _canonical_training_record(record)
@@ -947,6 +963,10 @@ def build_sample_weights(
     ]
     if not training_records:
         raise ValueError("No train records are available for tier/style balancing.")
+    if len(star_factors) != 4 or any(
+        not math.isfinite(value) or value <= 0 for value in star_factors
+    ):
+        raise ValueError("Star sampling factors must contain four positive finite values.")
     raw: dict[int, float] = {}
     grouped: dict[str, list[float]] = defaultdict(list)
     grouped_tier_style: dict[str, list[float]] = defaultdict(list)
@@ -966,7 +986,15 @@ def build_sample_weights(
         tier = int(record["tier"])
         tier_factor = TIER_SAMPLE_FACTORS[tier]
         style_factor = STYLE_SAMPLE_FACTORS[style]
-        factor = tier_factor * style_factor
+        star_rating = record.get("star_rating", record.get("difficulty", 4.0))
+        star_source = str(record.get("DifficultyRatingSource", record.get("star_rating_source", "")))
+        if star_source == "overall_difficulty_proxy":
+            star_rating = 4.0
+        star_rating = float(star_rating or 0)
+        star_index = 0 if star_rating < 3 else 1 if star_rating < 5.5 else 2 if star_rating < 7.5 else 3
+        star_band = STAR_SAMPLE_BANDS[star_index]
+        star_factor = float(star_factors[star_index])
+        factor = tier_factor * style_factor * star_factor
         raw[beatmap_id] = factor
         grouped[bucket].append(factor)
         grouped_tier_style[f"tier{tier}_{style}"].append(factor)
@@ -975,6 +1003,8 @@ def build_sample_weights(
             "tier_factor": tier_factor,
             "style": style,
             "style_factor": style_factor,
+            "star_band": star_band,
+            "star_factor": star_factor,
             "raw_factor": factor,
             "keycount": int(record["keycount"]),
             "bucket": bucket,
@@ -984,7 +1014,7 @@ def build_sample_weights(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(("beatmap_id", "weight", "tier", "style", "keycount", "bucket"))
+        writer.writerow(("beatmap_id", "weight", "tier", "style", "keycount", "bucket", "star_band", "star_factor"))
         for beatmap_id in sorted(normalized):
             parts = components[beatmap_id]
             writer.writerow(
@@ -995,6 +1025,8 @@ def build_sample_weights(
                     parts["style"],
                     parts["keycount"],
                     parts["bucket"],
+                    parts["star_band"],
+                    f"{parts['star_factor']:.6f}",
                 )
             )
     return {
@@ -1002,6 +1034,7 @@ def build_sample_weights(
         "chart_count": len(normalized),
         "tier_sample_factors": TIER_SAMPLE_FACTORS,
         "style_sample_factors": STYLE_SAMPLE_FACTORS,
+        "star_sample_factors": dict(zip(STAR_SAMPLE_BANDS, star_factors)),
         "raw_factor_by_tier_and_style": {
             key: round(sum(values) / len(values), 4)
             for key, values in sorted(grouped_tier_style.items())
@@ -1034,6 +1067,24 @@ def build_sample_weights(
     }
 
 
+def _format_duration(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def format_training_progress(
+    *, step: int, total_steps: int, epoch: int, epochs: int,
+    loss: float, elapsed_seconds: float, eta_seconds: float,
+) -> str:
+    return (
+        f"Step {step}/{total_steps} | epoch {epoch}/{epochs} | loss {loss:.4f} "
+        f"| elapsed {_format_duration(elapsed_seconds)} "
+        f"| ETA {_format_duration(eta_seconds)}"
+    )
+
+
 def read_sample_weight_table(path: Path) -> dict[int, dict[str, Any]]:
     table: dict[int, dict[str, Any]] = {}
     with path.open("r", encoding="utf-8-sig", newline="") as stream:
@@ -1043,6 +1094,8 @@ def read_sample_weight_table(path: Path) -> dict[int, dict[str, Any]]:
                 weight = float(row["weight"])
                 tier = int(row["tier"])
                 keycount = int(row["keycount"])
+                star_band = row.get("star_band", "3_to_5_5")
+                star_factor = float(row.get("star_factor", "1.0"))
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"Invalid sample-weight row in {path}: {row!r}") from error
             if (
@@ -1061,6 +1114,8 @@ def read_sample_weight_table(path: Path) -> dict[int, dict[str, Any]]:
                 "style": row["style"],
                 "keycount": keycount,
                 "bucket": row["bucket"],
+                "star_band": star_band,
+                "star_factor": star_factor,
             }
     if not table:
         raise ValueError(f"Sample-weight table is empty: {path}")
@@ -1075,6 +1130,7 @@ def summarize_sample_consumption(
     by_style: Counter[str] = Counter()
     by_keycount: Counter[str] = Counter()
     by_bucket: Counter[str] = Counter()
+    by_star_band: Counter[str] = Counter()
     total = 0
     for raw_id, raw_count in sample_counts.items():
         beatmap_id = int(raw_id)
@@ -1089,12 +1145,14 @@ def summarize_sample_consumption(
         by_style[str(row["style"])] += count
         by_keycount[f"{row['keycount']}k"] += count
         by_bucket[str(row["bucket"])] += count
+        by_star_band[str(row.get("star_band", "3_to_5_5"))] += count
     return {
         "sequences_consumed": total,
         "by_tier": dict(sorted(by_tier.items())),
         "by_style": dict(sorted(by_style.items())),
         "by_keycount": dict(sorted(by_keycount.items())),
         "by_bucket": dict(sorted(by_bucket.items())),
+        "by_star_band": dict(sorted(by_star_band.items())),
     }
 
 
@@ -2570,6 +2628,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
     sample_weight_report = build_sample_weights(
         records,
         args.output_dir / "sample-weights.csv",
+        star_factors=args.star_weight_factors,
     )
     args.sample_weights_path = sample_weight_report["csv"]
     sample_table = read_sample_weight_table(Path(args.sample_weights_path))
@@ -2699,6 +2758,10 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
             0 if epoch_complete else int(state.get("epoch_batch_cursor", 0))
         )
 
+    total_steps = args.max_steps or (
+        math.ceil(len(train_loader) / args.gradient_accumulation_steps) * args.epochs
+    )
+
     checkpoint_root = args.output_dir / "checkpoints"
     checkpoint_root.mkdir(parents=True, exist_ok=True)
     metrics_path = args.output_dir / "validation-metrics.jsonl"
@@ -2794,6 +2857,22 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
                             "peak_rss_mib": round(peak_rss_bytes / 1024**2, 2),
                         }
                         append_metrics_curve(curve_path, [step_row])
+                        elapsed_seconds = (
+                            total_training_seconds + time.perf_counter() - epoch_started
+                        )
+                        average_seconds = elapsed_seconds / max(1, global_step)
+                        print(
+                            format_training_progress(
+                                step=global_step,
+                                total_steps=total_steps,
+                                epoch=epoch,
+                                epochs=args.epochs,
+                                loss=step_row["event_nll"],
+                                elapsed_seconds=elapsed_seconds,
+                                eta_seconds=max(0, total_steps - global_step) * average_seconds,
+                            ),
+                            flush=True,
+                        )
                         should_stop = should_stop_at_optimizer_boundary(
                             stop_requested=stop_requested,
                             max_steps=max_steps,

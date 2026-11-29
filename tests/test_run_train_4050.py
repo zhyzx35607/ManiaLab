@@ -21,3 +21,24 @@ def test_4050_runner_is_portable_and_reuses_local_cuda_runtime():
     assert 'MANIALAB_WHISPER_CONFIG_CACHE' in runner
     assert 'mapperatorinator-v32\\cache\\huggingface' in runner
     assert '$localAppRoot "engines\\torosu_cli\\torosu-cli.exe"' in runner
+    assert "function Ensure-UV" in runner
+    assert "uv pip install --python $python" in runner
+    assert "function Install-PythonPackages" in runner
+
+
+def test_4050_training_card_uses_actual_script_and_output_paths():
+    instructions = (ROOT / "training" / "4050训练说明.txt").read_text(encoding="utf-8")
+
+    assert ".\\training\\run_train_4050.ps1" in instructions
+    assert "training\\adapter" in instructions
+    assert "progress_osz" in instructions
+    assert "training\\progress_osz" not in instructions
+
+
+def test_cpu_overnight_runner_uses_workspace_drive_without_fixed_d_drive_paths():
+    runner = (ROOT / "training" / "run_train_cpu_overnight.ps1").read_text(encoding="utf-8")
+
+    assert "[System.IO.Path]::GetPathRoot($repoRoot)" in runner
+    assert "StartsWith($workspaceDrive" in runner
+    assert 'Get-PSDrive -Name $workspaceDriveName' in runner
+    assert "D:\\" not in runner

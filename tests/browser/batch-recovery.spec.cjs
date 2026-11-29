@@ -61,9 +61,9 @@ test('refreshing the workbench restores a persistent batch and resumes only unfi
   await expect(page.locator('#batchStatus')).toContainText('Interrupted Song');
   await expect(page.locator('#batchStatus [data-batch-download]')).toHaveCount(2);
   await expect(page.locator('#batchStatus [data-batch-download]').nth(0))
-    .toHaveAttribute('href', new RegExp(`completed-song.*candidate_id=${'a'.repeat(32)}`));
+    .toHaveAttribute('href', new RegExp(`completed-song.*candidate_ids=${'a'.repeat(32)}`));
   await expect(page.locator('#batchStatus [data-batch-download]').nth(1))
-    .toHaveAttribute('href', new RegExp(`interrupted-song.*candidate_id=${'b'.repeat(32)}`));
+    .toHaveAttribute('href', new RegExp(`interrupted-song.*candidate_ids=${'b'.repeat(32)}`));
 });
 
 test('page load reconnects an active V32 batch and restores finished song downloads', async ({ page }) => {
@@ -188,7 +188,7 @@ test('terminal batch history restores lineage downloads without polling', async 
   await expect(page.locator('#batchStatus')).toContainText('History Completed Song');
   await expect(page.locator('#batchStatus [data-batch-download]')).toHaveCount(1);
   await expect(page.locator('#batchStatus [data-batch-download]'))
-    .toHaveAttribute('href', new RegExp(`history-completed-song.*candidate_id=${'e'.repeat(32)}`));
+    .toHaveAttribute('href', new RegExp(`history-completed-song.*candidate_ids=${'e'.repeat(32)}`));
   await expect(page.locator('#batchDownloadAll')).toBeVisible();
   await expect(page.locator('#batchGenerate')).toBeDisabled();
   expect(detailRequests).toBe(1);

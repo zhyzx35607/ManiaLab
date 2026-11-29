@@ -140,12 +140,13 @@ test('20-song V32 batch forwards one preset and exports all completed candidates
   await expect(page.locator('#batchStatus')).toContainText('批次完成：20/20 首成功');
   expect(analysisRequest.projects).toEqual(ids);
 
-  await page.locator('#batchKeys').selectOption('9');
+  await page.locator('[name="batchKeyset"][value="9"]').check();
   await page.locator('#batchEngine').selectOption('v32');
   await page.locator('#batchPreset').selectOption('ln_focus');
   await page.locator('#batchTorosuDensity').selectOption('full');
   await page.locator('#batchTorosuLnMode').selectOption('short_ln');
   await page.locator('#batchDifficulty').fill('7.2');
+  await page.locator('#batchCfgScale').fill('1.6');
   await page.locator('#batchHoldRatio').fill('0.7');
   await page.locator('#batchLora').selectOption('assets/lora/ln-adapter');
   await page.locator('#batchScribe').fill('Mapper Nine');
@@ -159,10 +160,13 @@ test('20-song V32 batch forwards one preset and exports all completed candidates
     engine: 'v32',
     model_variant: 'v32',
     keys: 9,
+    keysets: [9, 10],
     key_layout: '9k_4_1_4',
+    generation_strategy: '7k_to_torosu',
     torosu_density: 'full',
     torosu_ln_mode: 'short_ln',
     difficulty: 7.2,
+    cfg_scale: 1.6,
     hold_note_ratio: 0.7,
     lora_path: 'assets/lora/ln-adapter',
     scribe: 'Mapper Nine',

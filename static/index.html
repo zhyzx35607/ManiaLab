@@ -77,10 +77,13 @@
             <div id="batchGenerateControls" class="batch-generate hidden">
               <p class="batch-subheading">统一生成设置</p>
               <div class="batch-options">
-                <label class="field">键数<select id="batchKeys">
-                  <option value="6">6K</option><option value="7">7K</option><option value="8">8K</option>
-                  <option value="9">9K</option><option value="10" selected>10K</option>
-                </select></label>
+                <fieldset class="keyset-picker"><legend>同时生成键数</legend>
+                  <label><input type="checkbox" name="batchKeyset" value="6">6K</label>
+                  <label><input type="checkbox" name="batchKeyset" value="7">7K</label>
+                  <label><input type="checkbox" name="batchKeyset" value="8">8K</label>
+                  <label><input type="checkbox" name="batchKeyset" value="9">9K</label>
+                  <label><input type="checkbox" name="batchKeyset" value="10" checked>10K</label>
+                </fieldset>
                 <label class="field">键型预设<select id="batchKeyLayout">
                   <option value="10k_5_5">10K · 5+5</option>
                 </select></label>
@@ -90,6 +93,9 @@
                   <option value="traditional">传统 CPU</option>
                 </select></label>
               </div>
+              <label class="field">V32 生成路线<select id="batchStrategy">
+                <option value="7k_to_torosu">7K → 目标键数</option><option value="native">原生目标键数</option>
+              </select></label>
               <label class="field">一键预设<select id="batchPreset">
                 <option value="rice_stream">切指偏米 · rice_stream</option>
                 <option value="rice_jack">叠键偏米 · rice_jack</option>
@@ -104,13 +110,16 @@
                 <option value="keep">保留原 LN</option><option value="fln">FLN</option><option value="short_ln">Short-LN</option>
               </select></label>
               <div class="batch-options">
-                <label class="field">目标难度 / 星<input id="batchDifficulty" type="number" min="0" max="10" step=".1" value="5.5" /></label>
+                <label class="field">目标难度 / 星<input id="batchDifficulty" type="number" min="0" max="15" step=".1" value="5.5" /></label>
+                <label class="field">CFG 防发散<input id="batchCfgScale" type="number" min="0.5" max="3" step=".1" value="1" /></label>
                 <label class="field">LoRA<select id="batchLora"><option value="">不挂载 LoRA</option></select></label>
               </div>
               <label class="range-field">LN 条件比例 <output id="batchHoldRatioOut">30%</output>
                 <input id="batchHoldRatio" type="range" min="0" max=".85" step=".05" value=".3" />
               </label>
               <label class="field">自定义 LoRA 路径（可选）<input id="batchLoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
+              <button id="refreshBatchLoras" class="quiet full" type="button">刷新本机 LoRA</button>
+              <p id="batchLoraStatus" class="muted compact" aria-live="polite">未使用 LoRA</p>
               <div class="batch-options">
                 <label class="field">统一谱师名<input id="batchScribe" type="text" maxlength="64" value="zhyzx35607" /></label>
                 <label class="field">预设版本后缀<input id="batchVersionSuffix" type="text" maxlength="48" placeholder="例如 stream-v1" /></label>
@@ -574,6 +583,7 @@
           <div id="chartPreviewHost"></div>
         </details>
         <p id="candidateDraftStatus" class="candidate-draft-status hidden" role="status"></p>
+        <p id="candidateLora" class="muted compact hidden"></p>
         <details id="lnDesignPanel" class="review-panel">
           <summary>实际 LN 键型 <span>包含没有新起音的放手时刻</span></summary>
           <p id="lnDesignSummary" class="muted">
@@ -715,6 +725,14 @@
               ><button data-key="10" class="active">10</button>
             </div></label
           >
+          <fieldset id="singleKeysetPicker" class="keyset-picker"><legend>同时生成键数</legend>
+            <label><input type="checkbox" name="singleKeyset" value="6">6K</label>
+            <label><input type="checkbox" name="singleKeyset" value="7">7K</label>
+            <label><input type="checkbox" name="singleKeyset" value="8">8K</label>
+            <label><input type="checkbox" name="singleKeyset" value="9">9K</label>
+            <label><input type="checkbox" name="singleKeyset" value="10" checked>10K</label>
+          </fieldset>
+          <button id="exportMultiOsz" class="secondary full hidden" disabled>导出本次多难度谱集（.osz）</button>
           <label class="field">键型预设<select id="keyLayout">
             <option value="10k_5_5" selected>10K · 5+5 标准</option>
           </select></label>
@@ -902,7 +920,8 @@
                 <option value="none">不调整</option>
                 <option value="more-dense">more-dense</option>
               </select></label>
-              <label class="field">目标难度 / 星<input id="v32Difficulty" type="number" min="0" max="10" step=".1" value="5.5" /></label>
+              <label class="field">目标难度 / 星<input id="v32Difficulty" type="number" min="0" max="15" step=".1" value="5.5" /></label>
+              <label class="field">CFG 防发散<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1" /></label>
               </div>
               <label class="range-field">LN 比例 <output id="v32HoldRatioOut">55%</output>
                 <input id="v32HoldRatio" type="range" min="0" max=".85" step=".05" value=".55" />
@@ -914,7 +933,9 @@
                 <option value="keep">保留原 LN</option><option value="fln">FLN</option><option value="short_ln">Short-LN</option>
               </select></label>
               <label class="field">本机 LoRA<select id="v32LoraSelect"><option value="">不挂载 LoRA</option></select></label>
+              <button id="refreshLoras" class="quiet full" type="button">刷新本机 LoRA</button>
               <label class="field">自定义 LoRA 路径（可选）<input id="v32LoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
+              <p id="loraEffectiveStatus" class="muted compact" aria-live="polite">本次未使用 LoRA</p>
               <button id="v32Generate" class="primary full" disabled>生成 V32 候选</button>
             </div>
           </details>

@@ -76,6 +76,62 @@ def test_parse_mania_lns_and_calculate_real_hold_ratio():
     assert chart.timing_point_count == 1
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("1900-02-28T12:30:00", "2007-02-28T12:30:00"),
+        ("2078-01-01T00:00:00", "2077-01-01T00:00:00"),
+        ("2024-02-29T00:00:00", "2024-02-29T00:00:00"),
+    ],
+)
+def test_dataset_dates_are_clamped_to_supported_years(source, expected):
+    assert dataset._parse_datetime(source).isoformat() == expected
+
+
+def test_dataset_date_writer_clamps_values_again_before_serialization():
+    assert dataset._clamp_dataset_datetime(
+        dataset.datetime(2100, 2, 28)
+    ).isoformat() == "2077-02-28T00:00:00"
+    assert dataset._parse_datetime(None).isoformat() == "2026-01-01T00:00:00"
+
+
+def test_high_star_supplement_filters_maps_without_dropping_baseline_low_stars(
+    monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(
+        dataset, "_decode_audio_file",
+        lambda _path: (12.0, 44100, 2, "mp3"),
+    )
+    archive_path = tmp_path / "set.osz"
+    low = _chart(keycount=7).replace("BeatmapID: 123", "BeatmapID: 123")
+    high = _chart(keycount=7).replace("BeatmapID: 123", "BeatmapID: 124")
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("low.osu", low)
+        archive.writestr("high.osu", high)
+        archive.writestr("song.mp3", b"audio fixture")
+    candidate = {"sid": 456, "approved": 1, "lastupdate": 1_700_000_000}
+    details = {"bid_data": [
+        {"bid": 123, "mode": 3, "CS": 7, "star": 4.2},
+        {"bid": 124, "mode": 3, "CS": 7, "star": 6.4},
+    ]}
+
+    baseline = dataset._prepare_mapset(
+        candidate=candidate, detail_payload=details, archive_path=archive_path,
+        stage_data_root=tmp_path / "baseline", include_keycounts={7},
+        source_tier="tier3", minimum_star_rating=0,
+    )
+    supplement = dataset._prepare_mapset(
+        candidate={**candidate, "_source_description": "high-star supplement"},
+        detail_payload=details, archive_path=archive_path,
+        stage_data_root=tmp_path / "high-star", include_keycounts={7},
+        source_tier="tier3", minimum_star_rating=5.5,
+    )
+
+    assert {record["difficulty"] for record in baseline} == {4.2, 6.4}
+    assert [record["difficulty"] for record in supplement] == [6.4]
+    assert {record["keycount"] for record in supplement} == {7}
+
+
 def test_unicode_song_aliases_join_audio_variants_into_one_leakage_group():
     alias = dataset._normalize_song_key("歌手", "中文歌名")
     records = [
@@ -117,10 +173,11 @@ def test_synthetic_local_ids_are_positive_and_written_into_chart_metadata():
     assert parsed.beatmapset_id == set_id
 
 
-def test_dataset_cache_setup_rejects_non_d_drive_before_writing():
-    c_drive_output = Path(f"C:/phase07-output-{id(test_dataset_cache_setup_rejects_non_d_drive_before_writing)}") / "dataset"
+def test_dataset_cache_setup_rejects_other_drive_before_writing(monkeypatch):
+    monkeypatch.setattr(dataset, "__file__", "D:/project/ManiaLab/training/prepare_10k_dataset.py")
+    c_drive_output = Path(f"C:/phase07-output-{id(test_dataset_cache_setup_rejects_other_drive_before_writing)}") / "dataset"
 
-    with pytest.raises(dataset.DatasetResourceGuardError, match="must stay on D:"):
+    with pytest.raises(dataset.DatasetResourceGuardError, match="workspace drive"):
         dataset._configure_workspace_environment(c_drive_output)
 
     assert not c_drive_output.parent.exists()
@@ -185,6 +242,14 @@ def test_builder_exposes_bounded_query_page_budget(tmp_path):
         "--provisional",
     ])
     assert args.max_pages_per_query == 5
+    assert args.high_star_threshold == 5.5
+    assert args.high_star_target_sets == 0
+    high_star_args = dataset.build_parser().parse_args([
+        "--local-songs-dir", str(tmp_path), "--provisional",
+        "--high-star-threshold", "6.2", "--high-star-target-sets", "12",
+    ])
+    assert high_star_args.high_star_threshold == 6.2
+    assert high_star_args.high_star_target_sets == 12
     with pytest.raises(ValueError, match="max-pages-per-query"):
         dataset.build_dataset(
             output_dir=Path("D:/phase07-unused/dataset"),

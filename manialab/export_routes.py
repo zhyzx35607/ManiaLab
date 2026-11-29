@@ -217,7 +217,7 @@ def _candidate_osu_content(projects, resources, project_id, state, variant):
 
 
 def _build_osz_file(projects, current_audio, project_id, state, variant, content,
-                    base, folder, *, temp_dir=None):
+                    base, folder, *, temp_dir=None, additional_charts=()):
     audio_name = _audio_name(content)
     allowed_audio_extensions = AUDIO if variant["mode"] == "remap" else None
     _validate_osz_audio_name(audio_name, allowed_audio_extensions)
@@ -226,7 +226,13 @@ def _build_osz_file(projects, current_audio, project_id, state, variant, content
     buffer = tempfile.TemporaryFile(mode="w+b", dir=temp_dir)
     try:
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr((folder / _export_names(content)[1]).as_posix(), content)
+            chart_used = set()
+            for chart_content in (content, *additional_charts):
+                chart_audio = _audio_name(chart_content)
+                if chart_audio != audio_name:
+                    raise ValueError("多难度谱面必须引用同一份音频")
+                chart_name = _unique_chart_name(_export_names(chart_content)[1], chart_used)
+                archive.writestr((folder / chart_name).as_posix(), chart_content)
             renamed_audio = (variant["mode"] == "audio"
                              and source.relative_to(base).as_posix() != audio_name)
             for file in base.rglob("*"):
@@ -251,6 +257,12 @@ def _build_osz_file(projects, current_audio, project_id, state, variant, content
         with zipfile.ZipFile(buffer, "r") as archive:
             _verify_osz_audio(archive, base, folder, audio_name, expected_audio_sha256,
                               allowed_audio_extensions)
+            for chart_content in additional_charts:
+                other_variant_sha = _audio_export_sha256(variant) if variant["mode"] == "audio" else None
+                _verify_osz_audio(
+                    archive, base, folder, _audio_name(chart_content), other_variant_sha,
+                    allowed_audio_extensions,
+                )
         buffer.seek(0)
         return buffer
     except BaseException:
@@ -302,6 +314,55 @@ def register_export_routes(app, projects, resources, current_audio):
         state = projects.load(pid)
         variant = state["variants"][state["active"]] if state["active"] >= 0 else None
         expected_id = request.args.get("candidate_id")
+        requested_ids = request.args.get("candidate_ids")
+        if requested_ids is not None:
+            if kind != "osz":
+                raise ValueError("多候选导出仅支持 OSZ")
+            candidate_ids = requested_ids.split(",")
+            if (not 2 <= len(candidate_ids) <= 5
+                    or any(not _CANDIDATE_ID.fullmatch(value) for value in candidate_ids)
+                    or len(set(candidate_ids)) != len(candidate_ids)):
+                raise ValueError("多难度候选列表无效（需要 2–5 个不同候选）")
+            by_id = {
+                item.get("candidate_id"): item
+                for item in state.get("variants", [])
+                if isinstance(item, dict) and isinstance(item.get("candidate_id"), str)
+            }
+            selected_variants = [by_id.get(value) for value in candidate_ids]
+            if any(item is None for item in selected_variants):
+                raise ValueError("多难度候选已不存在，请刷新项目后重试")
+            if any(item.get("mode") != "audio" for item in selected_variants):
+                raise ValueError("多难度同包导出仅支持同一歌曲的音频候选")
+            if len({item.get("source_audio_sha256") for item in selected_variants}) != 1:
+                raise ValueError("多难度候选的原始音频不同，不能打入同一谱集")
+            chart_data = [
+                _candidate_osu_content(projects, resources, pid, state, item)
+                for item in selected_variants
+            ]
+            first_content, base, folder = chart_data[0]
+            source_name = Path(state["audio"]).name
+            audio_name = (
+                source_name if _audio_basename(_audio_name(first_content)).name.casefold()
+                == source_name.casefold() else _choose_audio_name(first_content, set())
+            )
+            chart_contents = []
+            for content, _base, _folder in chart_data:
+                if _base != base or _folder != folder:
+                    raise ValueError("多难度候选的素材路径不一致")
+                chart_contents.append(_relink_audio(content, _audio_name(content), audio_name))
+            buffer = _build_osz_file(
+                projects, current_audio, pid, state, selected_variants[0],
+                chart_contents[0], base, folder, temp_dir=projects.root,
+                additional_charts=chart_contents[1:],
+            )
+            response = send_file(
+                buffer,
+                download_name=f"{_export_names(chart_contents[0])[0]} - Multi-Keyset.osz",
+                as_attachment=True,
+                mimetype="application/octet-stream",
+            )
+            response.call_on_close(buffer.close)
+            return response
         current_id = variant["candidate_id"] if variant is not None else ""
         if expected_id is not None and expected_id != current_id:
             raise ValueError("当前候选已经改变，请刷新项目后再导出")
@@ -356,7 +417,11 @@ def register_export_routes(app, projects, resources, current_audio):
                     parts = value.split(":")
                     if len(parts) != 2:
                         raise ValueError("批量谱包候选列表无效")
-                    items.append({"project": parts[0], "candidate_id": parts[1]})
+                    candidate_ids = parts[1].split("+")
+                    items.append({
+                        "project": parts[0],
+                        "candidate_ids": candidate_ids,
+                    })
         else:
             payload = request.get_json()
             items = payload.get("items") if isinstance(payload, dict) else None
@@ -371,20 +436,26 @@ def register_export_routes(app, projects, resources, current_audio):
         for item in items:
             if not isinstance(item, dict):
                 raise ValueError("批量谱包项目无效")
-            project_id, expected_id = item.get("project"), item.get("candidate_id")
+            project_id = item.get("project")
+            candidate_ids = item.get("candidate_ids")
+            if candidate_ids is None:
+                candidate_ids = [item.get("candidate_id")]
             if (not isinstance(project_id, str)
-                    or not isinstance(expected_id, str)
-                    or not _CANDIDATE_ID.fullmatch(expected_id)):
+                    or not isinstance(candidate_ids, list)
+                    or not 1 <= len(candidate_ids) <= 5
+                    or any(not isinstance(value, str) or not _CANDIDATE_ID.fullmatch(value)
+                           for value in candidate_ids)
+                    or len(set(candidate_ids)) != len(candidate_ids)):
                 raise ValueError("批量谱包项目 ID 或候选身份无效")
             if project_id in seen_projects:
                 raise ValueError("批量谱包不能重复包含同一项目")
             seen_projects.add(project_id)
             projects.path(project_id)
-            normalized_items.append((project_id, expected_id))
+            normalized_items.append((project_id, candidate_ids))
 
         snapshots = []
         estimated_total = 0
-        for project_id, expected_id in normalized_items:
+        for project_id, candidate_ids in normalized_items:
             if task_service.has_active_for(project_id):
                 raise ValueError("批量谱包中的项目有任务正在运行，请等待后重新导出")
             state = projects.load(project_id)
@@ -394,14 +465,33 @@ def register_export_routes(app, projects, resources, current_audio):
             variants = state.get("variants", [])
             variant = (variants[active] if isinstance(active, int)
                        and 0 <= active < len(variants) else None)
-            if not isinstance(variant, dict) or variant.get("candidate_id") != expected_id:
+            variants_by_id = {
+                item.get("candidate_id"): item for item in variants
+                if isinstance(item, dict) and isinstance(item.get("candidate_id"), str)
+            }
+            selected_variants = [variants_by_id.get(value) for value in candidate_ids]
+            if any(item is None for item in selected_variants):
+                raise ValueError("候选已改变或不存在，请刷新批次后重新导出")
+            if len(candidate_ids) == 1 and (
+                    not isinstance(variant, dict)
+                    or variant.get("candidate_id") != candidate_ids[0]):
                 raise ValueError("候选已改变或不是当前候选，请刷新批次后重新导出")
-            if variant.get("mode") != "audio":
+            if any(item.get("mode") != "audio" for item in selected_variants):
                 raise ValueError("批量谱包只支持音频制谱候选")
-            content, base, folder = _candidate_osu_content(
-                projects, resources, project_id, state, variant,
-            )
-            estimated_total += _estimate_osz_uncompressed_size(base, folder, content, state["audio"])
+            variant = selected_variants[0]
+            if len({item.get("source_audio_sha256") for item in selected_variants}) != 1:
+                raise ValueError("同一歌曲的多难度候选原始音频不一致")
+            chart_data = [
+                _candidate_osu_content(projects, resources, project_id, state, item)
+                for item in selected_variants
+            ]
+            content, base, folder = chart_data[0]
+            for chart_content, _base, _folder in chart_data:
+                if _base != base or _folder != folder:
+                    raise ValueError("多难度候选的素材路径不一致")
+                estimated_total += _estimate_osz_uncompressed_size(
+                    base, folder, chart_content, state["audio"],
+                )
             if estimated_total > MAX_BATCH_EXPORT_BYTES:
                 raise ValueError("批量 OSZ 总展开大小超过安全上限")
             export_variant = {"mode": variant["mode"]}
@@ -409,10 +499,12 @@ def register_export_routes(app, projects, resources, current_audio):
                 export_variant["source_audio_sha256"] = _audio_export_sha256(variant)
             snapshots.append(dict(
                 project=project_id,
-                candidate_id=expected_id,
+                candidate_ids=candidate_ids,
                 state={"id": project_id, "audio": state.get("audio")},
                 variant=export_variant,
-                content=content,
+                variants=[dict(mode=item["mode"], source_audio_sha256=_audio_export_sha256(item))
+                          for item in selected_variants],
+                contents=[item[0] for item in chart_data],
                 base=base,
                 folder=folder,
             ))
@@ -431,7 +523,7 @@ def register_export_routes(app, projects, resources, current_audio):
                 for snapshot in snapshots:
                     if task_service.has_active_for(snapshot["project"]):
                         raise ValueError("项目任务已启动，请等待后重新导出批量谱包")
-                    content = snapshot["content"]
+                    content = snapshot["contents"][0]
                     old_audio = _audio_name(content)
                     source_name = Path(snapshot["state"]["audio"]).name
                     if _audio_basename(old_audio).name.casefold() == source_name.casefold():
@@ -442,21 +534,29 @@ def register_export_routes(app, projects, resources, current_audio):
                         new_audio = _choose_audio_name(content, used_audio_stems)
                     elif pack:
                         used_audio_stems.add(PurePosixPath(new_audio).stem.casefold())
-                    content = _relink_audio(content, old_audio, new_audio)
+                    chart_contents = [
+                        _relink_audio(chart, _audio_name(chart), new_audio)
+                        for chart in snapshot["contents"]
+                    ]
+                    content = chart_contents[0]
                     song_name, chart_name = _export_names(content)
                     if pack:
                         _validate_osz_audio_name(new_audio, AUDIO)
-                        chart_name = _unique_chart_name(chart_name, used_names)
-                        outer.writestr(chart_name, content)
+                        for chart_content in chart_contents:
+                            chart_name = _unique_chart_name(
+                                _export_names(chart_content)[1], used_names,
+                            )
+                            outer.writestr(chart_name, chart_content)
                         audio_path = current_audio(snapshot["state"])
                         outer.write(audio_path, new_audio)
                         pack_audio.append((snapshot["base"], new_audio,
-                                           snapshot["variant"]["source_audio_sha256"]))
+                                           snapshot["variants"][0]["source_audio_sha256"]))
                         continue
                     inner = _build_osz_file(
                         projects, current_audio, snapshot["project"], snapshot["state"],
                         snapshot["variant"], content, snapshot["base"],
                         snapshot["folder"], temp_dir=output_directory,
+                        additional_charts=chart_contents[1:],
                     )
                     try:
                         inner.seek(0, 2)
@@ -490,13 +590,13 @@ def register_export_routes(app, projects, resources, current_audio):
                     if task_service.has_active_for(snapshot["project"]):
                         raise ValueError("项目任务已启动，请重新生成批量谱包")
                     latest = projects.load(snapshot["project"])
-                    active = latest.get("active", -1)
                     variants = latest.get("variants", [])
-                    current = (variants[active] if isinstance(active, int)
-                               and 0 <= active < len(variants) else None)
+                    latest_ids = {
+                        item.get("candidate_id") for item in variants
+                        if isinstance(item, dict)
+                    }
                     if (latest.get("id") != snapshot["project"]
-                            or not isinstance(current, dict)
-                            or current.get("candidate_id") != snapshot["candidate_id"]):
+                            or any(value not in latest_ids for value in snapshot["candidate_ids"])):
                         raise ValueError("候选在打包时已改变，请刷新批次后重新导出")
             outer_buffer.seek(0)
             response = send_file(

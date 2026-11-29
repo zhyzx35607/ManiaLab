@@ -197,7 +197,8 @@ def test_command_selects_both_model_variants_and_forwards_controls(tmp_path):
             reference_chart=tmp_path / "timing.osu",
             output_dir=tmp_path / f"out-{variant}",
             keycount=7,
-            difficulty=5.5,
+            difficulty=15,
+            cfg_scale=2.4,
             hold_note_ratio=0.55,
             mania_column_temperature=0.7,
             lora_path=lora,
@@ -215,7 +216,8 @@ def test_command_selects_both_model_variants_and_forwards_controls(tmp_path):
         assert "max_batch_size=1" in command
         assert "gamemode=3" in command
         assert "keycount=7" in command
-        assert "difficulty=5.500" in command
+        assert "difficulty=15.000" in command
+        assert "cfg_scale=2.400" in command
         assert "hold_note_ratio=0.5500" in command
         assert "mania_column_temperature=0.700" in command
         assert "start_time=1000" in command
@@ -223,6 +225,31 @@ def test_command_selects_both_model_variants_and_forwards_controls(tmp_path):
         assert "hydra.run.dir=" in " ".join(command)
         assert any(arg.startswith("lora_path=") for arg in command)
         assert MODEL_SPECS[variant]["revision"][:7] in str(engine.model_directory(variant))
+
+
+def test_hydra_paths_keep_unicode_and_escape_quotes(tmp_path):
+    engine = V32Engine(
+        tmp_path / "data", tmp_path / "resources",
+        mapper_repo=tmp_path / "mapper", python=tmp_path / "python.exe",
+    )
+    unicode_dir = tmp_path / "\u8fb9\u7f18\u4e0b\u8f7d" / "ManiaLab \u8bd5\u7528"
+    unicode_dir.mkdir(parents=True)
+    audio = Path(str(unicode_dir / "\u6b4c\u66f2.wav").replace(
+        "\u6b4c\u66f2.wav", '\u6b4c "demo".wav',
+    ))
+    chart = unicode_dir / "timing.osu"
+    output = unicode_dir / "\u8f93\u51fa"
+    command = engine.build_command(
+        model_variant="v32-mini", audio_path=audio, reference_chart=chart,
+        output_dir=output, keycount=7, difficulty=8,
+        hold_note_ratio=0.5, device_plan=DevicePlan("cpu", "CPU", None, "fp32", False, 1, 2),
+    )
+
+    audio_override = next(value for value in command if value.startswith("audio_path="))
+    decoded_path = json.loads(audio_override.split("=", 1)[1])
+    assert "\u8fb9\u7f18\u4e0b\u8f7d" in decoded_path
+    assert "ManiaLab \u8bd5\u7528" in decoded_path
+    assert '\u6b4c "demo".wav' in decoded_path
 
 
 def test_command_disables_cuda_fast_loop_for_cpu(tmp_path):
@@ -357,7 +384,10 @@ def test_command_build_supports_v32_keycount_tokens_across_6_to_10k(tmp_path, ke
         ({"model_variant": "v31"}, "模型版本"),
         ({"generation_strategy": "unknown"}, "生成策略"),
         ({"torosu_density": "sparse"}, "Torosu 密度"),
-        ({"difficulty": 10.1}, "difficulty"),
+        ({"difficulty": 15.1}, "difficulty"),
+        ({"cfg_scale": 0.49}, "cfg_scale"),
+        ({"cfg_scale": 1.05}, "cfg_scale"),
+        ({"cfg_scale": 3.1}, "cfg_scale"),
         ({"hold_note_ratio": 0.86}, "hold_note_ratio"),
         ({"mania_column_temperature": 2.1}, "mania_column_temperature"),
         ({"device": "mps"}, "device"),

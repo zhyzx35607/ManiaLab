@@ -1,0 +1,13 @@
+ManiaLab RTX 4050 LoRA 训练说明
+
+1. 将 portable_4050_kit 整个文件夹复制到有 NVIDIA RTX 4050 的 Windows 电脑。
+2. 在该文件夹中打开 PowerShell，运行：
+   .\training\run_train_4050.ps1
+3. 首次运行会准备 CUDA 训练环境；默认优先使用南京大学 PyTorch 镜像和阿里云 PyPI 镜像。
+4. 断点续训运行：
+   .\training\run_train_4050.ps1 -Resume
+5. LoRA 输出位于 training\adapter，训练过程试打谱位于 progress_osz。
+
+默认配置使用 v32-mini、micro-batch 1、梯度累积 16、bf16 与 gradient checkpointing。
+脚本会检查数据集审核状态、CUDA 可用性及系统盘和训练盘剩余空间。
+训练耗时取决于实际显卡、模型和数据规模；请在 osu! 中实打验收谱面质量。

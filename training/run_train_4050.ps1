@@ -44,6 +44,45 @@ if ($kitFreeGiB -lt $minimumKitFreeGiB) {
 if (-not (Test-Path -LiteralPath $datasetManifest -PathType Leaf)) {
     throw "Reviewed 6–10K dataset manifest is missing at $datasetManifest."
 }
+
+function Ensure-UV {
+    if (Test-Path -LiteralPath $uv -PathType Leaf) { return }
+    $downloadName = "uv-win-x64-$([guid]::NewGuid().ToString('N'))"
+    $archive = Join-Path $env:TMP "$downloadName.zip"
+    $staging = Join-Path $env:TMP $downloadName
+    New-Item -ItemType Directory -Force -Path $staging | Out-Null
+    try {
+        Invoke-WebRequest `
+            -Uri "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip" `
+            -OutFile $archive `
+            -UseBasicParsing
+        Expand-Archive -LiteralPath $archive -DestinationPath $staging
+        $uvFiles = @(Get-ChildItem -LiteralPath $staging -Filter uv.exe -File -Recurse)
+        if ($uvFiles.Count -ne 1) { throw "The official uv package did not contain exactly one uv.exe." }
+        Copy-Item -LiteralPath $uvFiles[0].FullName -Destination $uv
+    } finally {
+        $stageFull = [System.IO.Path]::GetFullPath($staging)
+        $tempFull = [System.IO.Path]::GetFullPath($env:TMP).TrimEnd('\') + '\'
+        if ($stageFull.StartsWith($tempFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $stageFull -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Install-PythonPackages {
+    param([Parameter(Mandatory)][string[]]$InstallArguments)
+    & $python -c "import importlib.util; raise SystemExit(0 if importlib.util.find_spec('pip') else 1)" 2>$null
+    $hasPip = $LASTEXITCODE -eq 0
+    if ($hasPip) {
+        & $python -m pip install @InstallArguments
+    } else {
+        Ensure-UV
+        & $uv pip install --python $python @InstallArguments
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Python package installation failed: $($InstallArguments -join ' ')" }
+}
+
 Add-Type -AssemblyName System.Web.Extensions
 $manifestSerializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
 $manifestSerializer.MaxJsonLength = 100MB
@@ -182,31 +221,7 @@ if (-not $usingExistingCudaPython -and -not (Test-Path -LiteralPath $python -Pat
         }
     }
     if (-not $python310) {
-        if (-not (Test-Path -LiteralPath $uv -PathType Leaf)) {
-            $downloadName = "uv-win-x64-$([guid]::NewGuid().ToString('N'))"
-            $archive = Join-Path $env:TMP "$downloadName.zip"
-            $staging = Join-Path $env:TMP $downloadName
-            New-Item -ItemType Directory -Force -Path $staging | Out-Null
-            try {
-                Invoke-WebRequest `
-                    -Uri "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip" `
-                    -OutFile $archive `
-                    -UseBasicParsing
-                Expand-Archive -LiteralPath $archive -DestinationPath $staging
-                $uvFiles = @(Get-ChildItem -LiteralPath $staging -Filter uv.exe -File -Recurse)
-                if ($uvFiles.Count -ne 1) {
-                    throw "The official uv package did not contain exactly one uv.exe."
-                }
-                Copy-Item -LiteralPath $uvFiles[0].FullName -Destination $uv
-            } finally {
-                $stageFull = [System.IO.Path]::GetFullPath($staging)
-                $tempFull = [System.IO.Path]::GetFullPath($env:TMP).TrimEnd('\') + '\'
-                if ($stageFull.StartsWith($tempFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-                    Remove-Item -LiteralPath $stageFull -Recurse -Force -ErrorAction SilentlyContinue
-                }
-                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
-            }
-        }
+        Ensure-UV
         & $uv python install 3.10 --install-dir $env:UV_PYTHON_INSTALL_DIR --cache-dir $env:UV_CACHE_DIR
         if ($LASTEXITCODE -ne 0) {
             throw "Could not install the managed Python 3.10 runtime."
@@ -229,10 +244,8 @@ if (-not $usingExistingCudaPython -and (Test-Path -LiteralPath $python -PathType
 if ($needsCudaTorch) {
     $torchIndexUrl = if ($NoMirrors) { "https://download.pytorch.org/whl/cu128" } elseif ($env:MANIALAB_TORCH_INDEX_URL) { $env:MANIALAB_TORCH_INDEX_URL } else { "https://mirror.nju.edu.cn/pytorch/whl/cu128/" }
     $env:MANIALAB_PYPI_INDEX_URL = if ($NoMirrors) { "https://pypi.org/simple" } elseif ($env:MANIALAB_PYPI_INDEX_URL) { $env:MANIALAB_PYPI_INDEX_URL } else { "https://mirrors.aliyun.com/pypi/simple/" }
-    & $python -m pip install --index-url $env:MANIALAB_PYPI_INDEX_URL --upgrade pip
-    if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed." }
-    & $python -m pip install --index-url $torchIndexUrl torch==2.9.1 torchaudio==2.9.1
-    if ($LASTEXITCODE -ne 0) { throw "CUDA PyTorch installation failed." }
+    Install-PythonPackages @("--index-url", $env:MANIALAB_PYPI_INDEX_URL, "--upgrade", "pip")
+    Install-PythonPackages @("--index-url", $torchIndexUrl, "torch==2.9.1", "torchaudio==2.9.1")
 }
 
 $requirements = Join-Path $repoRoot "assets\mapperatorinator-requirements.txt"
@@ -240,20 +253,17 @@ if ($usingExistingCudaPython) {
     $lightDependencies = @("accelerate==1.12.0", "pandas==2.3.3", "pyarrow==22.0.0", "peft==0.18.1", "datasets==4.8.3", "safetensors")
     if (-not $NoMirrors) {
         $env:MANIALAB_PYPI_INDEX_URL = if ($env:MANIALAB_PYPI_INDEX_URL) { $env:MANIALAB_PYPI_INDEX_URL } else { "https://mirrors.aliyun.com/pypi/simple/" }
-        & $python -m pip install --index-url $env:MANIALAB_PYPI_INDEX_URL @lightDependencies
+        Install-PythonPackages (@("--index-url", $env:MANIALAB_PYPI_INDEX_URL) + $lightDependencies)
     } else {
-        & $python -m pip install @lightDependencies
+        Install-PythonPackages $lightDependencies
     }
 } else {
     if (-not $NoMirrors) {
         $env:MANIALAB_PYPI_INDEX_URL = if ($env:MANIALAB_PYPI_INDEX_URL) { $env:MANIALAB_PYPI_INDEX_URL } else { "https://mirrors.aliyun.com/pypi/simple/" }
-        & $python -m pip install --index-url $env:MANIALAB_PYPI_INDEX_URL -r $requirements
+        Install-PythonPackages @("--index-url", $env:MANIALAB_PYPI_INDEX_URL, "-r", $requirements)
     } else {
-        & $python -m pip install -r $requirements
+        Install-PythonPackages @("-r", $requirements)
     }
-}
-if ($LASTEXITCODE -ne 0) {
-    throw "Mapperatorinator training dependencies could not be installed."
 }
 
 $cudaProbe = & $python -c "import torch; print('1' if torch.cuda.is_available() else '0')"

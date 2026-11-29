@@ -157,6 +157,35 @@ def default_difficulty(notes, keys):
     return 8 if not notes or holds * 10 < len(notes) * 3 else 6 if keys <= 8 else 5
 
 
+def _v32_version(variant, notes, preset, suffix):
+    report = variant.get('report') if isinstance(variant.get('report'), dict) else {}
+    details = report.get('v32') if isinstance(report.get('v32'), dict) else None
+    if not details:
+        return None
+    preset_name = PRESETS.get(preset, PRESETS['hybrid_adaptive'])[0]
+    model = _text(details.get('model_variant') or 'v32', 24).replace(' ', '-')
+    lora_path = _text(details.get('lora_path') or '', 80)
+    lora = Path(lora_path).name if details.get('lora_loaded') and lora_path else 'base'
+    strategy = _text(details.get('generation_strategy') or 'native', 24)
+    route = f"7to{details.get('target_keys') or variant.get('settings', {}).get('keys', 10)}K" if strategy == '7k_to_torosu' else 'Native'
+    ratio = sum(bool(note.hold) for note in notes) / max(1, len(notes))
+    sr = details.get('difficulty')
+    if isinstance(sr, bool) or not isinstance(sr, (int, float)):
+        sr = 0
+    pieces = [preset_name, f'{model}+{lora}', route, f'{sr:.1f}sr', f'LN{round(ratio * 100)}%']
+    torosu = details.get('torosu') if isinstance(details.get('torosu'), dict) else {}
+    density = torosu.get('density') or (variant.get('settings') or {}).get('torosu_density')
+    if density and density != 'none':
+        pieces.append(_text(density, 16))
+    cfg_scale = details.get('cfg_scale', 1.0)
+    if isinstance(cfg_scale, (int, float)) and not isinstance(cfg_scale, bool) and abs(cfg_scale - 1.0) >= 0.0001:
+        pieces.append(f'CFG{cfg_scale:.1f}')
+    value = f"{pieces[0]} [{' '.join(pieces[1:])}]"
+    if isinstance(suffix, str) and suffix.strip():
+        value += ' ' + suffix.strip()
+    return ascii_name(value, 'V32')[:96].rstrip()
+
+
 def override_metadata(payload):
     if not isinstance(payload, dict) or set(payload) - set(TEXT_FIELDS + DIFFICULTY_FIELDS):
         raise ValueError('Metadata 字段无效')
@@ -213,8 +242,9 @@ def effective_metadata(state, variant=None, notes=(), keys=7, *, original=None, 
             result['Title'] = ascii_name(title, 'Untitled', lang)
         if 'Artist' not in result:
             result['Artist'] = ascii_name(artist, 'Unknown', lang)
+        generated_version = _v32_version(variant, notes, preset, suffix) if variant else None
         result.update(TitleUnicode=title, ArtistUnicode=artist, Creator=custom.get('creator') or 'ManiaLab',
-                      Version=version, Background=Path(audio or state.get('audio') or 'audio.ogg').stem + '.png')
+                      Version=generated_version or version, Background=Path(audio or state.get('audio') or 'audio.ogg').stem + '.png')
         ln_mode = settings.get('torosu_ln_mode') or selection.get('torosu_ln_mode')
         pinyin = ' '.join(ascii_name(text, '').lower() for text in (title, artist) if language(text) == 'zh') if lang == 'zh' else ''
         result['Tags'] = tags(preset_tags, 'FLN' if ln_mode == 'fln' else ln_mode if ln_mode == 'short_ln' else '',

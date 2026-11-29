@@ -54,6 +54,8 @@ test('a saved remap belongs to its difficulty after switching and reopening', as
   await page.locator('#generate').click();
   await expect(page.locator('#variants option:checked')).toContainText('9K');
   await page.reload();
+  const restoredProject = await (await page.request.get(`/api/projects/${project}`)).json();
+  expect(restoredProject.charts.map(item => item.path)).toEqual(['Chart A.osu', 'Chart B.osu']);
   await page.locator('#recent').selectOption(project);
   await expect(page.locator('#charts')).toHaveValue('Chart B.osu');
   await page.locator('#charts').selectOption('Chart A.osu');
