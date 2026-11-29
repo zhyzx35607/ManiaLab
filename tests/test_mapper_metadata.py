@@ -58,6 +58,25 @@ def test_generated_defaults_have_language_tags_and_background():
     assert "inverse" not in value["Tags"].casefold()
 
 
+def test_v32_version_records_generation_context_in_ascii_and_manual_version_wins():
+    variant = {
+        "preset": "ln_focus",
+        "settings": {"keys": 10, "torosu_density": "dense"},
+        "metadata": {"creator": "Mapper", "version_suffix": "summer-v2"},
+        "report": {"v32": {"model_variant": "v32-mini", "lora_loaded": True,
+                            "lora_path": "models/adapter-300", "generation_strategy": "7k_to_torosu",
+                            "target_keys": 10, "difficulty": 8.0, "cfg_scale": 1.4,
+                            "torosu": {"density": "dense"}}},
+    }
+    notes = [Note(0, 100), Note(200, 200)]
+    state = {"title": "Track", "artist": "Artist", "audio": "track.mp3"}
+    value = metadata.effective_metadata(state, variant, notes, 10)
+    assert value["Version"] == "LN Focus [v32-mini+adapter-300 7to10K 8.0sr LN50% dense CFG1.4] summer-v2"
+    assert value["Version"].isascii()
+    state["export_metadata"] = {"Version": "My Hand Edited Version"}
+    assert metadata.effective_metadata(state, variant, notes, 10)["Version"] == "My Hand Edited Version"
+
+
 def test_generated_background_event_is_separate_from_template_comment_and_overrides_apply():
     from pathlib import Path
     from manialab.domain import export_osu, parse_osu, sections, values

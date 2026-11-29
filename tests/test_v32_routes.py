@@ -22,6 +22,7 @@ from manialab.storage import Projects as ProjectStore
 from manialab.task_service import ProjectTasks
 from manialab.v32_engine import MODEL_SPECS, V32Engine
 from manialab.v32_routes import build_v32_operation, register_v32_routes, scan_local_loras
+from manialab.task_errors import UserVisibleTaskError
 
 
 ROOT = Path(__file__).parents[1]
@@ -453,6 +454,93 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
         assert "song.wav" in archive.namelist()
 
 
+def test_v32_7k_inference_is_reused_for_multiple_target_keysets(route_app):
+    client = route_app["client"]
+    project_id = route_app["project_id"]
+    response = client.post(
+        f"/api/projects/{project_id}/v32-generate",
+        json={
+            "preset": "hybrid_adaptive",
+            "model_variant": "v32-mini",
+            "generation_strategy": "7k_to_torosu",
+            "keys": 7,
+            "keysets": [7, 10],
+            "key_layout": "7k_3_1_3",
+            "difficulty": 15.0,
+            "cfg_scale": 1.4,
+            "hold_note_ratio": 0.3,
+            "mania_column_temperature": 1.0,
+            "torosu_density": "dense",
+            "torosu_keep_jacks": True,
+            "torosu_ln_mode": "keep",
+            "metadata": {"creator": "Mapper", "version_suffix": "v4"},
+        },
+    )
+    assert response.status_code == 200, response.json
+    job = _wait_job(client, response.json["id"])
+    assert job["status"] == "done", job
+    assert len(route_app["engine"].calls) == 1
+    inference = route_app["engine"].calls[0]
+    assert inference["keycount"] == inference["target_keycount"] == 7
+    assert inference["cfg_scale"] == 1.4
+    assert [item["keys"] for item in _FAKE_TOROSU_CALLS] == [10]
+
+    saved = route_app["projects"].load(project_id)
+    generated = [
+        item for item in saved["variants"]
+        if item.get("candidate_id") != "a" * 32
+    ]
+    assert [item["settings"]["keys"] for item in generated] == [7, 10]
+    assert generated[0]["report"]["v32"]["torosu"]["retained_model_7k"] is True
+    assert all(item["report"]["v32"]["difficulty"] == 15.0 for item in generated)
+    assert all(item["report"]["v32"]["cfg_scale"] == 1.4 for item in generated)
+    assert [item["report"]["v32"]["target_keys"] for item in generated] == [7, 10]
+
+    ids = ",".join(item["candidate_id"] for item in generated)
+    export = client.get(
+        f"/api/projects/{project_id}/export/osz?candidate_ids={ids}",
+    )
+    assert export.status_code == 200, export.json
+    with zipfile.ZipFile(io.BytesIO(export.data)) as archive:
+        assert archive.testzip() is None
+        charts = [name for name in archive.namelist() if name.endswith(".osu")]
+        assert len(charts) == 2
+        assert sum(name.endswith("song.wav") for name in archive.namelist()) == 1
+        assert {parse_osu(archive.read(name).decode("utf-8"))["keys"] for name in charts} == {7, 10}
+
+
+def test_v32_native_route_generates_each_selected_keyset_in_order(route_app):
+    client = route_app["client"]
+    project_id = route_app["project_id"]
+    response = client.post(
+        f"/api/projects/{project_id}/v32-generate",
+        json={
+            "preset": "hybrid_adaptive",
+            "model_variant": "v32-mini",
+            "generation_strategy": "native",
+            "keys": 7,
+            "keysets": [7, 10],
+            "key_layout": "7k_3_1_3",
+            "difficulty": 5.5,
+            "cfg_scale": 1.0,
+            "hold_note_ratio": 0.3,
+            "mania_column_temperature": 1.0,
+            "torosu_density": "dense",
+            "timing_confirmed": False,
+        },
+    )
+    assert response.status_code == 200, response.json
+    job = _wait_job(client, response.json["id"])
+    assert job["status"] == "done", job
+    assert [call["keycount"] for call in route_app["engine"].calls] == [7, 10]
+    saved = route_app["projects"].load(project_id)
+    generated = [
+        item for item in saved["variants"]
+        if item.get("candidate_id") != "a" * 32
+    ]
+    assert [item["settings"]["keys"] for item in generated] == [7, 10]
+
+
 def test_v32_runtime_install_uses_shared_task_queue(route_app):
     engine = route_app["engine"]
     engine.install_available = True
@@ -770,6 +858,30 @@ def test_v32_timing_placeholder_does_not_precede_positive_first_red_line(route_a
     assert call["reference_timing_offset"] == 3181
     assert call["reference_note_times"] == [(4082, 4082)]
     assert call["reference_note_times"][0][0] >= call["reference_timing_offset"]
+
+
+def test_v32_failed_inference_keeps_the_reported_log_path(route_app, monkeypatch):
+    engine = route_app["engine"]
+
+    def fail_inference(**kwargs):
+        output = Path(kwargs["output_dir"])
+        output.mkdir(parents=True)
+        log_path = output / "inference.log"
+        log_path.write_text("Traceback: model load failed\n", encoding="utf-8")
+        raise UserVisibleTaskError("Mapperatorinator 推理失败", log_path=log_path)
+
+    monkeypatch.setattr(engine, "generate", fail_inference)
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32-generate",
+        json={"preset": "ln_focus", "keys": 10},
+    )
+    assert response.status_code == 200
+    result = _wait_job(route_app["client"], response.json["id"])
+
+    log_path = Path(result["message"].split("；日志：", 1)[1])
+    assert result["status"] == "error"
+    assert log_path.is_file()
+    assert log_path.read_text(encoding="utf-8").startswith("Traceback:")
 
 
 def test_v32_timing_reference_parses_with_upstream_slider(route_app, monkeypatch):

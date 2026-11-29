@@ -203,6 +203,41 @@ def test_consumed_sample_report_uses_actual_beatmap_ids_and_tracks(tmp_path):
     assert summary["by_tier"] == {"tier1": 1, "tier3": 2}
     assert summary["by_style"] == {"ln": 1, "rice": 2}
     assert summary["by_keycount"] == {"6k": 1, "7k": 2}
+    assert summary["by_star_band"] == {"3_to_5_5": 3}
+
+
+def test_star_stratified_weights_multiply_tier_and_style_factors(tmp_path):
+    records = [
+        {"split": "train", "bid": 1, "keycount": 7, "tier": 3,
+         "bucket": "7k_hybrid", "difficulty": 2.5, "DifficultyRatingSource": "rosu_pp"},
+        {"split": "train", "bid": 2, "keycount": 7, "tier": 3,
+         "bucket": "7k_hybrid", "difficulty": 4.0, "DifficultyRatingSource": "rosu_pp"},
+        {"split": "train", "bid": 3, "keycount": 7, "tier": 3,
+         "bucket": "7k_hybrid", "difficulty": 6.0, "DifficultyRatingSource": "rosu_pp"},
+        {"split": "train", "bid": 4, "keycount": 7, "tier": 3,
+         "bucket": "7k_hybrid", "difficulty": 8.0, "DifficultyRatingSource": "rosu_pp"},
+    ]
+    build_sample_weights(records, tmp_path / "star-weights.csv")
+    sample_table = read_sample_weight_table(tmp_path / "star-weights.csv")
+    raw_weights = {row["star_band"]: row["weight"] for row in sample_table.values()}
+    consumed = summarize_sample_consumption({1: 1, 2: 1, 3: 1, 4: 1}, sample_table)
+
+    assert raw_weights["below_3"] < raw_weights["3_to_5_5"]
+    assert raw_weights["3_to_5_5"] < raw_weights["5_5_to_7_5"]
+    assert raw_weights["5_5_to_7_5"] < raw_weights["7_5_plus"]
+    assert consumed["by_star_band"] == {
+        "3_to_5_5": 1,
+        "5_5_to_7_5": 1,
+        "7_5_plus": 1,
+        "below_3": 1,
+    }
+
+
+def test_star_weight_factors_can_be_adjusted_from_cli():
+    args = trainer.parse_args(["--star-weight-factors", "0.3,1,1.7,2.4"])
+    validate_options(args)
+
+    assert args.star_weight_factors == (0.3, 1.0, 1.7, 2.4)
 
 
 def test_weighted_sampler_is_deterministic_and_changes_draw_frequency():
@@ -281,6 +316,24 @@ def test_metrics_curve_appends_training_and_generation_measurements(tmp_path):
     assert len(rows) == 3
     assert "0.8" in rows[1]
     assert "generation" in rows[2]
+
+
+def test_training_progress_line_contains_live_step_loss_elapsed_and_eta():
+    line = trainer.format_training_progress(
+        step=12,
+        total_steps=100,
+        epoch=1,
+        epochs=3,
+        loss=0.4567,
+        elapsed_seconds=3661,
+        eta_seconds=59,
+    )
+
+    assert "Step 12/100" in line
+    assert "epoch 1/3" in line
+    assert "loss 0.4567" in line
+    assert "elapsed 01:01:01" in line
+    assert "ETA 00:00:59" in line
 
 
 def test_generated_chart_metrics_report_ln_and_outer_lane_balance():

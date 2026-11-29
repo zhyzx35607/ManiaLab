@@ -22,6 +22,52 @@ from .storage import safe_path
 from .task_service import MAX_BATCH_SIZE
 
 
+def _normalize_keysets(payload, *, legacy_keys=None):
+    from .arrange_config import DEFAULT_KEY_LAYOUTS
+
+    raw = payload.get("keysets")
+    if raw is None and isinstance(payload.get("settings"), dict):
+        raw = payload["settings"].get("keysets")
+    if raw is None:
+        raw = [legacy_keys if legacy_keys is not None else payload.get("keys", 10)]
+    if (not isinstance(raw, list) or not 1 <= len(raw) <= 5
+            or any(type(value) is not int or value not in DEFAULT_KEY_LAYOUTS for value in raw)
+            or len(set(raw)) != len(raw)):
+        raise ValueError("键数列表必须是 6–10K 内不重复的一个或多个键数")
+    keysets = sorted(raw)
+    legacy = payload.get("keys", legacy_keys)
+    if legacy is not None and legacy != keysets[0]:
+        raise ValueError("兼容字段 keys 必须与最小键数 keysets[0] 一致")
+    return keysets
+
+
+def _completed_batch_candidates(song, batch_identity, keysets):
+    matches = [
+        item for item in song.get("variants", [])
+        if isinstance(item, dict) and item.get("batch_identity") == batch_identity
+    ]
+    by_key = {
+        item.get("settings", {}).get("keys"): item
+        for item in matches
+        if isinstance(item.get("settings"), dict)
+    }
+    if any(key not in by_key for key in keysets):
+        return None
+    ids = [by_key[key].get("candidate_id") for key in keysets]
+    lora = next((item.get("report", {}).get("v32", {})
+                 for item in by_key.values()
+                 if isinstance(item.get("report"), dict)), {})
+    result = {
+        "candidate_ids": ids,
+        "recovered": True,
+        "lora_loaded": bool(lora.get("lora_loaded")),
+        "lora_path": lora.get("lora_path"),
+    }
+    if len(ids) == 1:
+        result["candidate_id"] = ids[0]
+    return result
+
+
 def _analysis_audio_sha256(analysis):
     identity = analysis.get("audio_sha256")
     if not isinstance(identity, str):
@@ -161,6 +207,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
     def generate_batch_payload(payload, *, lineage_items=(), resume_chain=()):
         if not isinstance(payload, dict):
             raise ValueError("批量生成请求必须为对象")
+        payload = dict(payload)
         project_ids = payload.get("projects")
         if (not isinstance(project_ids, list)
                 or not 1 <= len(project_ids) <= MAX_BATCH_SIZE
@@ -177,11 +224,12 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         preset_definition = get_preset(preset)
         if preset_definition["mode"] != "audio":
             raise ValueError("音频批量只能使用四种音频风格预设；已有谱改造请在单曲工作流中执行")
-        keys = payload.get("keys")
-        if type(keys) is not int or keys not in DEFAULT_KEY_LAYOUTS:
-            raise ValueError("批量键数必须为 6–10K")
+        keysets = _normalize_keysets(payload)
+        keys = keysets[0]
+        payload.update(keys=keys, keysets=keysets)
         key_layout = payload.get("key_layout", DEFAULT_KEY_LAYOUTS[keys])
         difficulty = payload.get("difficulty", 5.5)
+        cfg_scale = payload.get("cfg_scale", 1.0)
         scribe = payload.get("scribe", "zhyzx35607")
         suffix = payload.get("version_suffix", "")
         timing_confirmed = payload.get("timing_confirmed", False)
@@ -195,8 +243,13 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         if type(timing_confirmed) is not bool or type(snap) is not bool:
             raise ValueError("Timing 确认和量化选项必须为布尔值")
         if isinstance(difficulty, bool) or not isinstance(difficulty, (int, float)) \
-                or not math.isfinite(difficulty) or not 0 <= difficulty <= 10:
-            raise ValueError("目标难度必须在 0–10 星之间")
+                or not math.isfinite(difficulty) or not 0 <= difficulty <= 15:
+            raise ValueError("目标难度必须在 0–15 星之间")
+        if type(cfg_scale) not in (int, float) or not 0.5 <= cfg_scale <= 3.0 or not math.isclose(cfg_scale * 10, round(cfg_scale * 10)):
+            raise ValueError("CFG 必须在 0.5–3.0 之间，步进 0.1")
+        strategy = payload.get("generation_strategy", "7k_to_torosu")
+        if strategy not in ("7k_to_torosu", "native"):
+            raise ValueError("批量 V32 生成路线无效")
         if payload.get("torosu_density") is not None:
             selected_density = payload["torosu_density"]
             if selected_density not in ("none", "dense", "more-dense", "full"):
@@ -208,19 +261,26 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         )
         if selected_ln_mode not in ("keep", "fln", "short_ln"):
             raise ValueError("Torosu LN 模式无效")
-        settings = legacy_generation_settings(
-            preset,
-            keys=keys,
-            density=payload.get("density"),
-        )
-        settings["key_layout"] = key_layout
-        settings["torosu_density"] = selected_density
-        settings["torosu_ln_mode"] = selected_ln_mode
-        if key_layout not in TOROSU_PLAYSTYLES and settings.get("layout_engine") == "torosu":
-            settings["layout_engine"] = "beam"
-        shared_settings = parameters(settings)
-        if preset_definition["id"] == "torosu_remap":
-            shared_settings["layout_engine"] = "torosu"
+        settings_by_key = {}
+        for keycount in keysets:
+            settings = legacy_generation_settings(
+                preset,
+                keys=keycount,
+                density=payload.get("density"),
+            )
+            settings["key_layout"] = (
+                key_layout if keycount == keys else DEFAULT_KEY_LAYOUTS[keycount]
+            )
+            settings["torosu_density"] = selected_density
+            settings["torosu_ln_mode"] = selected_ln_mode
+            if (settings["key_layout"] not in TOROSU_PLAYSTYLES
+                    and settings.get("layout_engine") == "torosu"):
+                settings["layout_engine"] = "beam"
+            key_settings = parameters(settings)
+            if preset_definition["id"] == "torosu_remap":
+                key_settings["layout_engine"] = "torosu"
+            settings_by_key[keycount] = key_settings
+        shared_settings = settings_by_key[keys]
         mode = payload.get("engine", "traditional")
         if mode not in ("traditional", "v32", "v32-mini"):
             raise ValueError("批量生成引擎无效")
@@ -249,10 +309,13 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             "resume_chain": list(resume_chain),
             "settings": {
                 "keys": keys,
+                "keysets": keysets,
                 "key_layout": key_layout,
                 "engine": mode,
                 "preset": preset_definition["id"],
                 "difficulty": difficulty,
+                "cfg_scale": cfg_scale,
+                "generation_strategy": strategy,
                 "hold_note_ratio": payload.get(
                     "hold_note_ratio", preset_definition["v32"]["hold_note_ratio"],
                 ),
@@ -308,6 +371,8 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     "key_layout": key_layout,
                     "model_variant": mode if mode != "traditional" else "v32-mini",
                     "difficulty": difficulty,
+                    "cfg_scale": cfg_scale,
+                    "generation_strategy": strategy,
                     "hold_note_ratio": payload.get(
                         "hold_note_ratio", preset_definition["v32"]["hold_note_ratio"],
                     ),
@@ -319,20 +384,61 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     "metadata": item_payload["metadata"],
                     **timing_payload,
                 }
+                if len(keysets) > 1:
+                    options["keysets"] = keysets
                 v32_operation = factory(project_id, options)
 
                 def operation(song, progress, cancelled, *, inner=v32_operation,
-                              meta=item_payload["metadata"], operation_batch_key=batch_key):
-                    for saved in reversed(song.get("variants", [])):
-                        if saved.get("batch_identity") == operation_batch_key:
-                            return {"candidate_id": saved.get("candidate_id"), "recovered": True}
+                              meta=item_payload["metadata"], operation_batch_key=batch_key,
+                              requested_keysets=tuple(keysets), preset_id=preset_definition["id"]):
+                    existing = [
+                        saved for saved in song.get("variants", [])
+                        if saved.get("batch_identity") == operation_batch_key
+                    ]
+                    if existing:
+                        recovered_ids = [item["candidate_id"] for item in sorted(
+                            existing, key=lambda item: item.get("settings", {}).get("keys", 0),
+                        )]
+                        return {"candidate_ids": recovered_ids, "recovered": True}
+                    old_ids = {
+                        item.get("candidate_id") for item in song.get("variants", [])
+                        if isinstance(item, dict)
+                    }
                     result = inner(song, progress, cancelled)
-                    active = song.get("active", -1)
                     variants = song.get("variants", [])
-                    if isinstance(active, int) and 0 <= active < len(variants):
-                        variants[active]["metadata"] = meta
-                        variants[active]["batch_identity"] = operation_batch_key
-                    return result
+                    created = [item for item in variants
+                               if item.get("candidate_id") not in old_ids
+                               and item.get("settings", {}).get("keys") in requested_keysets]
+                    by_key = {item["settings"]["keys"]: item for item in created}
+                    result_ids = result.get("candidate_ids") if isinstance(result, dict) else None
+                    if isinstance(result_ids, list):
+                        by_id = {item.get("candidate_id"): item for item in created}
+                        ordered = [by_id[value] for value in result_ids if value in by_id]
+                    else:
+                        ordered = [by_key[key] for key in requested_keysets if key in by_key]
+                    for item in ordered:
+                        item["metadata"] = meta
+                        item["preset"] = preset_id
+                        item["batch_identity"] = operation_batch_key
+                    candidate_ids = [item["candidate_id"] for item in ordered]
+                    response = dict(result) if isinstance(result, dict) else {"report": result}
+                    response["candidate_ids"] = candidate_ids
+                    reports = response.get("reports")
+                    first_v32_report = next((
+                        report.get("v32") for report in reports
+                        if isinstance(report, dict) and isinstance(report.get("v32"), dict)
+                    ), None) if isinstance(reports, list) else None
+                    if first_v32_report is not None:
+                        response["lora_loaded"] = bool(first_v32_report.get("lora_loaded"))
+                        response["lora_path"] = first_v32_report.get("lora_path")
+                    else:
+                        first_candidate = ordered[0] if ordered else {}
+                        v32_report = first_candidate.get("report", {}).get("v32", {})
+                        response["lora_loaded"] = bool(v32_report.get("lora_loaded"))
+                        response["lora_path"] = v32_report.get("lora_path")
+                    if len(candidate_ids) == 1:
+                        response["candidate_id"] = candidate_ids[0]
+                    return response
 
                 operation_cleanup = getattr(v32_operation, "cleanup", None)
                 item_payload["v32"] = options
@@ -352,13 +458,20 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     expected_clock=clock,
                     requested_clock=timing_payload,
                     song_payload=item_payload,
-                    song_settings=shared_settings,
+                    song_settings_by_key=settings_by_key,
                     title=state.get("title") or project_id,
                     operation_batch_key=batch_key,
+                    requested_keysets=tuple(keysets),
                 ):
-                    for saved in reversed(song.get("variants", [])):
-                        if saved.get("batch_identity") == operation_batch_key:
-                            return {"candidate_id": saved.get("candidate_id"), "recovered": True}
+                    existing = [
+                        saved for saved in song.get("variants", [])
+                        if saved.get("batch_identity") == operation_batch_key
+                    ]
+                    if existing:
+                        recovered_ids = [item["candidate_id"] for item in sorted(
+                            existing, key=lambda item: item.get("settings", {}).get("keys", 0),
+                        )]
+                        return {"candidate_ids": recovered_ids, "recovered": True}
                     current_analysis = song.get("analysis")
                     current_sha = (_analysis_audio_sha256(current_analysis)
                                    if isinstance(current_analysis, dict) else None)
@@ -385,29 +498,45 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                             f"{title} 的自动 Timing 不可靠；先单独检查并试听，"
                             "或明确确认本批次所有歌曲的当前拍线"
                         )
-                    report = generate_variant(
-                        song, song_payload, song_settings, current_clock, progress, cancelled,
-                    )
-                    active = song.get("active", -1)
-                    variant = song.get("variants", [])[active]
-                    if not variant.get("candidate_id"):
-                        raise ValueError("批量生成没有提交有效候选")
-                    variant["metadata"] = song_payload["metadata"]
-                    variant["preset"] = preset_definition["id"]
-                    variant["batch_identity"] = operation_batch_key
-                    return {"candidate_id": variant["candidate_id"], "report": report}
+                    candidate_ids = []
+                    reports = []
+                    for index, keycount in enumerate(requested_keysets):
+                        if cancelled():
+                            raise InterruptedError("多键数批量生成已取消")
+                        keyed_payload = {
+                            **song_payload,
+                            "keys": keycount,
+                            "settings": song_settings_by_key[keycount],
+                        }
+                        report = generate_variant(
+                            song, keyed_payload, song_settings_by_key[keycount], current_clock,
+                            lambda percent, message, offset=index: progress(
+                                round((offset * 100 + percent) / len(requested_keysets)), message,
+                            ),
+                            cancelled,
+                        )
+                        active = song.get("active", -1)
+                        variant = song.get("variants", [])[active]
+                        if not variant.get("candidate_id"):
+                            raise ValueError("批量生成没有提交有效候选")
+                        variant["metadata"] = song_payload["metadata"]
+                        variant["preset"] = preset_definition["id"]
+                        variant["batch_identity"] = operation_batch_key
+                        candidate_ids.append(variant["candidate_id"])
+                        reports.append(report)
+                    result = {"candidate_ids": candidate_ids, "reports": reports}
+                    if len(candidate_ids) == 1:
+                        result["candidate_id"] = candidate_ids[0]
+                        result["report"] = reports[0]
+                    return result
             entries.append({
                 "project": project_id,
                 "title": state.get("title"),
                 "operation": operation,
-                "completed_check": lambda song, operation_batch_key=batch_key: next(
-                    (
-                        {"candidate_id": saved.get("candidate_id"), "recovered": True}
-                        for saved in reversed(song.get("variants", []))
-                        if saved.get("batch_identity") == operation_batch_key
+                "completed_check": lambda song, operation_batch_key=batch_key,
+                    requested_keysets=tuple(keysets): _completed_batch_candidates(
+                        song, operation_batch_key, requested_keysets,
                     ),
-                    None,
-                ),
                 **({"cleanup": operation_cleanup} if operation_cleanup else {}),
             })
             identities[project_id] = {
@@ -421,6 +550,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             "preset": preset_definition["id"],
             "engine": mode,
             "keys": keys,
+            "keysets": keysets,
             "key_layout": key_layout,
             "settings": persistent_spec["settings"],
             "scribe": scribe.strip(),
@@ -448,8 +578,14 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
     def generate(pid):
         payload = request.json
         raw_settings = payload.get("settings", {})
+        if not isinstance(raw_settings, dict):
+            raise ValueError("生成设置必须为对象")
         preset_id = payload.get("preset")
         mode = payload.get("mode", "audio")
+        keysets = _normalize_keysets(
+            payload,
+            legacy_keys=raw_settings.get("keys", 10),
+        )
         if preset_id:
             from .presets import get_preset, legacy_generation_settings
 
@@ -457,28 +593,51 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             mode = payload.get("mode", preset["mode"])
             if preset["mode"] == "remap":
                 mode = "remap"
-            keys = raw_settings.get("keys", 10) if isinstance(raw_settings, dict) else 10
-            raw_settings = {
-                **legacy_generation_settings(
-                    preset_id,
-                    keys=keys,
-                    density=raw_settings.get("density") if isinstance(raw_settings, dict) else None,
-                ),
-                **(raw_settings if isinstance(raw_settings, dict) else {}),
-            }
-        prefs = parameters(raw_settings)
+            raw_settings = {**legacy_generation_settings(
+                preset_id,
+                keys=keysets[0],
+                density=raw_settings.get("density"),
+            ), **raw_settings}
+        prefs_by_key = {}
+        for keys in keysets:
+            keyed_settings = dict(raw_settings, keys=keys)
+            if keys != keysets[0]:
+                keyed_settings["key_layout"] = DEFAULT_KEY_LAYOUTS[keys]
+            prefs_by_key[keys] = parameters(keyed_settings)
+        prefs = prefs_by_key[keysets[0]]
         if mode not in ("audio", "remap"):
             raise ValueError("生成模式无效")
-        payload = {**payload, "mode": mode}
+        payload = {**payload, "mode": mode, "keys": keysets[0], "keysets": keysets}
 
         def operation(state, progress, cancelled):
-            report = generate_variant(state, payload, prefs, requested_tempo(payload, state), progress, cancelled)
-            active = state.get("active", -1)
-            variants = state.get("variants", [])
-            if isinstance(active, int) and 0 <= active < len(variants):
-                variants[active]["metadata"] = payload.get("metadata", {})
-                variants[active]["preset"] = preset_id
-            return report
+            candidate_ids = []
+            reports = []
+            for index, keys in enumerate(keysets):
+                if cancelled():
+                    raise InterruptedError("多键数生成已取消")
+                keyed_payload = {**payload, "keys": keys}
+                report = generate_variant(
+                    state, keyed_payload, prefs_by_key[keys],
+                    requested_tempo(keyed_payload, state),
+                    lambda percent, message, offset=index: progress(
+                        round((offset * 100 + percent) / len(keysets)), message,
+                    ),
+                    cancelled,
+                )
+                active = state.get("active", -1)
+                variants = state.get("variants", [])
+                if isinstance(active, int) and 0 <= active < len(variants):
+                    current = variants[active]
+                    current["metadata"] = payload.get("metadata", {})
+                    current["preset"] = preset_id
+                    current["keyset_group"] = payload.get("keyset_group")
+                    candidate_ids.append(current.get("candidate_id"))
+                reports.append(report)
+            result = {"candidate_ids": candidate_ids, "reports": reports}
+            if len(candidate_ids) == 1:
+                result["candidate_id"] = candidate_ids[0]
+                result["report"] = reports[0]
+            return result
 
         return submit(pid, operation)
 

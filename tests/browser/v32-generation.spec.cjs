@@ -63,6 +63,8 @@ test('V32 controls submit the selected model and generation settings through the
   await page.locator('#v32Strategy').selectOption('native');
   await page.locator('#v32Density').selectOption('more-dense');
   await page.locator('#v32Difficulty').fill('6.2');
+  await page.locator('#v32CfgScale').fill('1.4');
+  await page.locator('[name="singleKeyset"][value="7"]').check();
   await page.locator('#v32HoldRatio').fill('0.65');
   await page.locator('#v32Temperature').fill('1.3');
   await page.locator('#v32LoraPath').fill('models/10k-lora');
@@ -72,8 +74,9 @@ test('V32 controls submit the selected model and generation settings through the
   await expect.poll(() => submitted).toBeDefined();
   await expect.poll(() => submitted).toEqual({
     preset: 'hybrid_adaptive',
-    keys: 10,
-    key_layout: '10k_5_5',
+    keys: 7,
+    keysets: [7, 10],
+    key_layout: '7k_3_1_3',
     bpm: 120,
     offset: 0,
     division: 4,
@@ -84,6 +87,7 @@ test('V32 controls submit the selected model and generation settings through the
     torosu_keep_jacks: true,
     torosu_ln_mode: 'keep',
     difficulty: 6.2,
+    cfg_scale: 1.4,
     hold_note_ratio: 0.65,
     mania_column_temperature: 1.3,
     lora_path: 'models/10k-lora',
@@ -91,6 +95,75 @@ test('V32 controls submit the selected model and generation settings through the
     timing_confirmed: false,
   });
   await expect(page.locator('#job')).toHaveClass(/hidden/);
+});
+
+test('multi-key V32 candidates export together as one mapset', async ({ page }) => {
+  const projectId = await openV32Project(page);
+  let includeCandidates = false;
+  let exportedIds = null;
+  const candidate = (keys, candidateId) => ({
+    candidate_id: candidateId,
+    mode: 'audio',
+    notes: [],
+    settings: {
+      keys, key_layout: keys === 7 ? '7k_3_1_3' : '10k_5_5', seed: 1,
+      density: 7, ln_ratio: .3, phrase_ln: .45, min_ln: 240, max_held: 5,
+      chord_size: 4, focus: 'balanced', layout_engine: 'torosu',
+      torosu_keep_jacks: true, torosu_density: 'dense', torosu_ln_mode: 'keep',
+    },
+    report: {
+      notes: 0, ln: 0, ln_ratio: 0, max_held: 0, longest_ln_ms: 0,
+      valid: true, grid: { endpoints: 0, off_grid: 0, max_error_ms: 0 },
+      review: { counts: {}, locations: [] },
+      v32: { lora_loaded: false, lora_path: null },
+    },
+    selection: { message: '', generation_strategy: '7k_to_torosu', preset: 'hybrid_adaptive' },
+    preset: 'hybrid_adaptive',
+    bpm: 120, offset: 0, division: 4, audio_shift_ms: 0,
+    timing_revision: 3, timing_confirmed: true, created: Date.now(),
+    generation_origin: { kind: 'full_song_generation' },
+    source_audio_sha256: 'a'.repeat(64),
+  });
+  await page.route(`**/api/projects/${projectId}`, async route => {
+    const response = await route.fetch();
+    const project = await response.json();
+    if (includeCandidates) {
+      project.variants = [
+        candidate(7, 'b'.repeat(32)),
+        candidate(10, 'c'.repeat(32)),
+      ];
+      project.active = 1;
+    }
+    await route.fulfill({ response, json: project });
+  });
+  await page.route(`**/api/projects/${projectId}/v32-generate`, route => route.fulfill({
+    json: { id: 'multi-v32-ui-job' },
+  }));
+  await page.route('**/api/jobs/multi-v32-ui-job', route => {
+    includeCandidates = true;
+    return route.fulfill({
+      json: { id: 'multi-v32-ui-job', status: 'done', progress: 100, message: '完成' },
+    });
+  });
+  await page.route(`**/api/projects/${projectId}/export/osz?*`, async route => {
+    exportedIds = new URL(route.request().url()).searchParams.get('candidate_ids');
+    await route.fulfill({
+      status: 200,
+      headers: {
+        'content-type': 'application/zip',
+        'content-disposition': 'attachment; filename="multi-keyset.osz"',
+      },
+      body: Buffer.from('PK\x03\x04'),
+    });
+  });
+  await page.locator('[name="singleKeyset"][value="7"]').check();
+  await page.locator('#v32Generate').click();
+  await expect(page.locator('#exportMultiOsz')).toBeVisible();
+  await expect(page.locator('#candidateLora')).toContainText('未使用 LoRA');
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('#exportMultiOsz').click();
+  expect(await (await downloadPromise).failure()).toBeNull();
+  expect(exportedIds).toBe(`${'b'.repeat(32)},${'c'.repeat(32)}`);
 });
 
 test('lightweight workbench keeps V32 available through the mixed-audio RMS fallback', async ({ page }) => {

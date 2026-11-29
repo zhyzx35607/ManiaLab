@@ -34,9 +34,10 @@ $datasetDir = Join-Path $kitRoot $datasetName
 $datasetManifest = Join-Path $datasetDir "manifest.json"
 $minimumFreeGiB = 4.0
 $minimumCFreeGiB = 5.0
+$workspaceDrive = [System.IO.Path]::GetPathRoot($repoRoot)
 
-if (-not $repoRoot.StartsWith("D:\", [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "The overnight CPU runner requires the ManiaLab workspace on D:."
+if (-not $workspaceDrive -or $workspaceDrive -notmatch '^[A-Za-z]:\\$') {
+    throw "The overnight CPU runner requires a local drive for the ManiaLab workspace."
 }
 if (-not $python) {
     throw "No installed training Python was found. Expected an existing kit, Phase 06 V32, or project virtual environment; this runner does not install tools."
@@ -91,8 +92,8 @@ $env:OPENBLAS_NUM_THREADS = "1"
     $env:MANIALAB_V32_MODEL_CACHE
 ) | ForEach-Object {
     $path = [System.IO.Path]::GetFullPath($_)
-    if (-not $path.StartsWith("D:\", [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Cache path must stay on D:: $path"
+    if (-not $path.StartsWith($workspaceDrive, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Cache path must stay on the ManiaLab workspace drive ($workspaceDrive): $path"
     }
     New-Item -ItemType Directory -Force -Path $path | Out-Null
 }
@@ -102,10 +103,11 @@ $cFreeGiB = $cDrive.Free / 1GB
 if ($cFreeGiB -le $minimumCFreeGiB) {
     throw ("C: has {0:N2} GiB free, at or below the {1:N2} GiB stop floor." -f $cFreeGiB, $minimumCFreeGiB)
 }
-$dDrive = Get-PSDrive -Name D -ErrorAction Stop
-$dFreeGiB = $dDrive.Free / 1GB
-if ($dFreeGiB -lt $minimumFreeGiB) {
-    throw ("D: has {0:N2} GiB free, below the {1:N2} GiB training reserve." -f $dFreeGiB, $minimumFreeGiB)
+$workspaceDriveName = $workspaceDrive.Substring(0, 1)
+$workspacePSDrive = Get-PSDrive -Name $workspaceDriveName -ErrorAction Stop
+$workspaceFreeGiB = $workspacePSDrive.Free / 1GB
+if ($workspaceFreeGiB -lt $minimumFreeGiB) {
+    throw ("{0} has {1:N2} GiB free, below the {2:N2} GiB training reserve." -f $workspaceDriveName, $workspaceFreeGiB, $minimumFreeGiB)
 }
 
 $manifestReviewStatus = & $python -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('review_status', ''))" $datasetManifest

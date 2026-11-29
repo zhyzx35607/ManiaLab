@@ -378,6 +378,7 @@ class V32Engine:
         hold_note_ratio: float,
         mania_column_temperature: float,
         lora_path: str | Path | None,
+        cfg_scale: float = 1.0,
         device: str = "auto",
         keys: int = 10,
         torosu_keep_jacks: bool = True,
@@ -422,13 +423,16 @@ class V32Engine:
 
             preset = canonical_preset_id(preset)
         for name, value, low, high in (
-            ("difficulty", difficulty, 0, 10),
+            ("difficulty", difficulty, 0, 15),
+            ("cfg_scale", cfg_scale, 0.5, 3.0),
             ("hold_note_ratio", hold_note_ratio, 0, 0.85),
             ("mania_column_temperature", mania_column_temperature, 0.1, 2),
         ):
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
                     or not math.isfinite(value) or not low <= value <= high:
                 raise ValueError(f"{name} 必须在 {low}–{high} 范围内")
+        if not math.isclose(cfg_scale * 10, round(cfg_scale * 10)):
+            raise ValueError("cfg_scale 必须以 0.1 为步进")
         if device not in ("auto", "cpu", "cuda"):
             raise ValueError("device 必须为 auto、cpu 或 cuda")
         normalized_lora = None
@@ -449,6 +453,7 @@ class V32Engine:
             "torosu_ln_mode": torosu_ln_mode,
             "preset": preset,
             "difficulty": float(difficulty),
+            "cfg_scale": float(cfg_scale),
             "hold_note_ratio": float(hold_note_ratio),
             "mania_column_temperature": float(mania_column_temperature),
             "lora_path": normalized_lora,
@@ -466,6 +471,7 @@ class V32Engine:
         keycount: int,
         difficulty: float,
         hold_note_ratio: float,
+        cfg_scale: float = 1.0,
         mania_column_temperature: float = 0.8,
         lora_path: str | Path | None = None,
         device_plan: DevicePlan,
@@ -480,15 +486,19 @@ class V32Engine:
             raise ValueError("推理起点必须为非负毫秒整数")
         if end_ms is not None and (type(end_ms) is not int or end_ms <= start_ms):
             raise ValueError("推理终点必须晚于起点")
-        if not math.isfinite(difficulty) or not 0 <= difficulty <= 10:
-            raise ValueError("difficulty 必须在 0–10 之间")
+        if not math.isfinite(difficulty) or not 0 <= difficulty <= 15:
+            raise ValueError("difficulty 必须在 0–15 之间")
+        if isinstance(cfg_scale, bool) or not isinstance(cfg_scale, (int, float)) \
+                or not math.isfinite(cfg_scale) or not 0.5 <= cfg_scale <= 3.0 \
+                or not math.isclose(cfg_scale * 10, round(cfg_scale * 10)):
+            raise ValueError("cfg_scale 必须在 0.5–3.0 之间")
         if not math.isfinite(hold_note_ratio) or not 0 <= hold_note_ratio <= 0.85:
             raise ValueError("hold_note_ratio 必须在 0–0.85 之间")
         if not math.isfinite(mania_column_temperature) or not 0.1 <= mania_column_temperature <= 2:
             raise ValueError("mania_column_temperature 必须在 0.1–2 之间")
 
         def hydra_path(value: str | Path) -> str:
-            return json.dumps(Path(value).resolve().as_posix())
+            return json.dumps(Path(value).resolve().as_posix(), ensure_ascii=False)
 
         model = Path(model_directory).resolve() if model_directory else self.model_directory(model_variant)
         command = [
@@ -503,6 +513,7 @@ class V32Engine:
             f"circle_size={keycount}",
             f"hold_note_ratio={hold_note_ratio:.4f}",
             f"difficulty={difficulty:.3f}",
+            f"cfg_scale={cfg_scale:.3f}",
             f"mania_column_temperature={mania_column_temperature:.3f}",
             f"device={device_plan.device}",
             f"precision={device_plan.precision}",
@@ -756,6 +767,7 @@ class V32Engine:
         keycount: int,
         difficulty: float,
         hold_note_ratio: float,
+        cfg_scale: float = 1.0,
         mania_column_temperature: float = 0.8,
         lora_path: str | Path | None = None,
         device: str = "auto",
@@ -780,6 +792,7 @@ class V32Engine:
             generation_strategy=generation_strategy,
             torosu_density=torosu_density,
             difficulty=difficulty,
+            cfg_scale=cfg_scale,
             hold_note_ratio=hold_note_ratio,
             mania_column_temperature=mania_column_temperature,
             lora_path=lora_path,
@@ -817,6 +830,7 @@ class V32Engine:
             model_directory=checkpoint,
             keycount=keycount,
             difficulty=options["difficulty"],
+            cfg_scale=options["cfg_scale"],
             hold_note_ratio=options["hold_note_ratio"],
             mania_column_temperature=options["mania_column_temperature"],
             lora_path=options["lora_path"],

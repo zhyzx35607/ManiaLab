@@ -216,6 +216,42 @@ def test_batch_generation_persists_explicit_clock_and_layout_settings(tmp_path, 
         app.extensions["task_service"].shutdown()
 
 
+def test_batch_generation_emits_multiple_keysets_with_legacy_primary_key(tmp_path, monkeypatch):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    calls = []
+    _install_fake_generator(monkeypatch, calls)
+    song, _audio = _import_song(client, headers, "multi-keyset.wav")
+    _set_analysis(app.extensions["projects"], song)
+    try:
+        response = client.post(
+            "/api/batch/generate",
+            headers=headers,
+            json={
+                "projects": [song["id"]],
+                "preset": "hybrid_adaptive",
+                "keys": 7,
+                "keysets": [7, 10],
+                "engine": "traditional",
+            },
+        )
+        assert response.status_code == 200, response.json
+        job = _wait_job(client, response.json["id"])
+        assert job["status"] == "done", job
+        assert [call["settings"]["keys"] for call in calls] == [7, 10]
+        item_result = job["items"][0]["result"]
+        assert len(item_result["candidate_ids"]) == 2
+        state = app.extensions["projects"].load(song["id"])
+        generated = [variant for variant in state["variants"]
+                     if variant.get("candidate_id") in item_result["candidate_ids"]]
+        assert [item["settings"]["keys"] for item in generated] == [7, 10]
+        spec = app.extensions["task_service"].batch_resume_spec(response.json["id"])
+        assert spec["settings"]["keysets"] == [7, 10]
+    finally:
+        app.extensions["task_service"].shutdown()
+
+
 def test_resume_recovers_candidate_saved_before_item_completion_checkpoint(tmp_path, monkeypatch):
     calls = []
     _install_fake_generator(monkeypatch, calls)
@@ -702,6 +738,8 @@ def test_batch_v32_uses_shared_operation_factory_and_serializes_projects(tmp_pat
                 "division": 6,
                 "audio_shift_ms": 10,
                 "difficulty": 6.1,
+                "cfg_scale": 1.7,
+                "generation_strategy": "native",
                 "hold_note_ratio": 0.6,
                 "lora_path": "adapter-path",
                 "torosu_ln_mode": "short_ln",
@@ -716,6 +754,9 @@ def test_batch_v32_uses_shared_operation_factory_and_serializes_projects(tmp_pat
         assert result["status"] == "done"
         assert [call[0] for call in calls] == [song["id"] for song in songs]
         assert all(call[1]["keys"] == 8 for call in calls)
+        assert all(call[1]["difficulty"] == 6.1 for call in calls)
+        assert all(call[1]["cfg_scale"] == 1.7 for call in calls)
+        assert all(call[1]["generation_strategy"] == "native" for call in calls)
         assert all(call[1]["model_variant"] == "v32-mini" for call in calls)
         assert all(call[1]["lora_path"] == "adapter-path" for call in calls)
         assert all(call[1]["torosu_ln_mode"] == "short_ln" for call in calls)
@@ -726,6 +767,8 @@ def test_batch_v32_uses_shared_operation_factory_and_serializes_projects(tmp_pat
         assert all(call[1]["audio_shift_ms"] == 10 for call in calls)
         spec = app.extensions["task_service"].batch_resume_spec(response.json["id"])
         assert spec["settings"]["key_layout"] == "8k_4_4"
+        assert spec["settings"]["cfg_scale"] == 1.7
+        assert spec["settings"]["generation_strategy"] == "native"
         assert spec["settings"]["timing"] == {
             "bpm": 137.5,
             "offset": -40,
@@ -1062,5 +1105,68 @@ def test_batch_pack_exports_one_osz_with_unique_audio_and_valid_references(tmp_p
         assert independent.status_code == 200
         with zipfile.ZipFile(io.BytesIO(independent.data)) as bundle:
             assert len(bundle.namelist()) == 2
+    finally:
+        app.extensions["task_service"].shutdown()
+
+
+def test_batch_exports_all_keysets_for_each_song_in_pack_and_individual_osz(tmp_path, monkeypatch):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    _install_fake_generator(monkeypatch, [])
+    song, audio = _import_song(client, headers, "multi-export.wav")
+    projects = app.extensions["projects"]
+    _set_analysis(projects, song)
+    try:
+        generated = _submit_generation(client, headers, [song["id"]])
+        assert generated.status_code == 200
+        job = _wait_job(client, generated.json["id"])
+        first_id = job["items"][0]["result"]["candidate_id"]
+        state = projects.load(song["id"])
+        first = next(item for item in state["variants"] if item["candidate_id"] == first_id)
+        first["settings"] = dict(first["settings"], keys=6, key_layout="6k_3_3")
+        first.update(bpm=120, offset=0, division=4, notes=[
+            Note(1000, 1000, lane=0, source="pitch", id="first").data(),
+        ])
+        second = dict(first)
+        second.pop("candidate_id")
+        second["settings"] = dict(second["settings"], keys=7, key_layout="7k_3_1_3")
+        second["notes"] = [Note(2000, 2000, lane=2, source="pitch", id="second").data()]
+        state["variants"].append(second)
+        projects.save(state)
+        variants = projects.load(song["id"])["variants"]
+        ids = [
+            next(item["candidate_id"] for item in variants if item.get("settings", {}).get("keys") == key)
+            for key in (6, 7)
+        ]
+        items = [{"project": song["id"], "candidate_ids": ids}]
+
+        for route in ("/api/batch/export-pack", "/api/batch/export-osz"):
+            response = client.post(route, headers=headers, json={"items": items})
+            assert response.status_code == 200, response.json
+            with zipfile.ZipFile(io.BytesIO(response.data)) as outer:
+                assert outer.testzip() is None
+                if route.endswith("export-pack"):
+                    osz = outer
+                    nested = None
+                else:
+                    nested_name = outer.namelist()[0]
+                    nested = zipfile.ZipFile(io.BytesIO(outer.read(nested_name)))
+                    osz = nested
+                charts = [name for name in osz.namelist() if name.endswith(".osu")]
+                audios = [name for name in osz.namelist() if name.endswith(".wav")]
+                assert len(charts) == 2
+                assert len(audios) == 1
+                parsed = [parse_osu(osz.read(name).decode("utf-8")) for name in charts]
+                assert {chart["keys"] for chart in parsed} == {6, 7}
+                assert {chart["general"]["AudioFilename"] for chart in parsed} == {audios[0]}
+                assert osz.read(audios[0]) == audio
+                if nested is not None:
+                    nested.close()
+        direct_items = f'{song["id"]}:{"+".join(ids)}'
+        direct = client.get(
+            "/api/batch/export-osz?" + urlencode({"items": direct_items}),
+        )
+        assert direct.status_code == 200
     finally:
         app.extensions["task_service"].shutdown()

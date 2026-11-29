@@ -1,6 +1,6 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-11-28。阶段 #01–#07.5 已验收，`v0.2.0-beta.1` 至 `v0.2.0-beta.3` Workbench 预发布已完成。当前工单仅为阶段 #08A：锁定人工审核谱、构建黄金语料并验证 RTX 4050 离线速训套件；不启动长时间 CPU 训练，不发布 Release/tag。
+更新：2026-11-29。阶段 #01–#08A 与 beta.1–beta.3 已完成；当前工单为阶段 #08.5，交付 beta.4 Workbench 多键数生成、CFG/15★、实机缺陷修复与高星采样升级。严禁重拉大规模 Sayobot 数据、长时间训练，且保留现有审核数据集和 RTX 4050 套件。
 
 ## 当前基线
 
@@ -16,6 +16,16 @@
 - `portable_4050_kit/` 已组装；清洁目录含 manifest 在内共 2,717 文件、2,677,664,103 bytes（manifest 校验的 2,716 个载荷文件为 2,677,119,144 bytes），含本地 V32-mini、离线 Whisper 配置、源码、Torosu、训练入口和 `sitecustomize.py`。
 - 完全离线 CPU 干跑 1 个 optimizer step + V32-mini/LoRA 推理成功，导出 10K `.osz`（ZIP CRC 通过）；step 237.22 秒，峰值 RSS 1,149.27 MiB。验证后已清除 smoke 输出，便携套件保持干净；未进行长训。
 - 全量 pytest `2718 passed, 76 skipped, 1 warning`（377.18s），Playwright `107 passed`（4.0m）；Windows PR CI 作为合并门禁。阶段 #08A 不发布 Release/tag。
+
+## 阶段 #08.5（Workbench Beta 4）
+
+- 单曲与批量支持 6K–10K 多键数生成；7K 路线共用一次底图推理并由 Torosu 转换，勾选 7K 时保留模型原谱；单曲多难度 Mapset、批量合集及逐歌 OSZ ZIP 共享音频并校验 SHA-256/CRC。
+- V32 `cfg_scale` 0.5–3.0、难度 0–15；导出默认 ASCII Version 带预设/模型/LoRA/路线/目标星级/LN 比/密度/CFG，用户手填 Metadata 优先。
+- 修复 Hydra 中文路径、失败日志保留、LoRA 状态与刷新、谱面日期夹紧、4050 uv 缺 pip 兼容及训练实时进度；新增 Ranked/Loved 高星补采参数与星级×来源×风格联合权重，低星基线保留。
+- 真实歌曲《探故知》30 秒 CPU `v32-mini` 实测：一次 7K 推理 160.265 秒、总流程 165.244 秒、峰值 RSS 880,304,128 bytes（839.25 MiB）；经混音 RMS fallback 导出 7K/10K（各 319 物件、LN 71.2%）并与已验收旧引擎谱组成 3 难度对比 `.osz`，ZIP CRC 通过。原六声部分离进程在该片段失败，保留日志后改用 Workbench 支持的 mixed-RMS 路线完成；未下载权重。
+- 最终全量 pytest：`2739 passed, 76 skipped, 1 warning`（325.76s）；全量 Playwright：`108 passed`（约 3.9m）。PowerShell 语法、JavaScript 语法、源码无固定 `D:\` 路径与 `git diff --check` 通过。
+- 本机最终 Workbench 便携构建的 profile 与版本 manifest 均为 `workbench` / `0.2.0-beta.4`；离线 EXE 检查通过：FFmpeg、Torosu `convert/analyze`、V32 安装器状态、6–10K 生谱导出及重启状态保持。公开发布资产以精确 tag 的 Windows CI 构建为准。
+- 临时、浏览器缓存、pytest、模型缓存、构建与 EXE 验证均置于 D 盘；最终本机复核 C 盘 10.51 GiB、D 盘 55.97 GiB。数据集与 `portable_4050_kit/` 时间戳未变；未重拉 Sayobot 语料或启动训练；PR Windows CI、合并、tag CI 与公开 Pre-Release 仍是发布门禁。
 
 ## 阶段 #07.5（Workbench Beta 3）
 

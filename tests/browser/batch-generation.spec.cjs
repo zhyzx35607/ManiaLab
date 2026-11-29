@@ -77,7 +77,8 @@ test('batch-wide rice preset requires timing acknowledgement and downloads succe
   await expect(page.locator('#batchGenerateControls')).toBeVisible();
   expect(analysisPoll).toBeGreaterThan(0);
 
-  await page.locator('#batchKeys').selectOption('7');
+  await page.locator('[name="batchKeyset"][value="7"]').check();
+  await page.locator('[name="batchKeyset"][value="10"]').uncheck();
   await expect(page.locator('#batchKeyLayout')).toHaveValue('7k_3_1_3');
   await page.locator('#batchEngine').selectOption('traditional');
   await page.locator('#batchPreset').selectOption('rice_stream');
@@ -100,7 +101,7 @@ test('batch-wide rice preset requires timing acknowledgement and downloads succe
   });
   expect(generationRequest.hold_note_ratio).toBeGreaterThan(0);
   const firstDownload=page.locator('#batchStatus [data-batch-download]').first();
-  await expect(firstDownload).toHaveAttribute('href',new RegExp(`${ids[0]}.*candidate_id=${'a'.repeat(32)}`));
+  await expect(firstDownload).toHaveAttribute('href',new RegExp(`${ids[0]}.*candidate_ids=${'a'.repeat(32)}`));
 
   await page.route('**/api/batch/export-osz?*', async route => {
     const url=new URL(route.request().url());
@@ -250,7 +251,7 @@ test('batch downloads cannot be activated until generation finishes', async ({ p
 
   releaseGeneration();
   await expect(page.locator('#batchStatus')).toContainText('统一生成结束：2/2 首成功');
-  await expect(individual).toHaveAttribute('href',new RegExp(`${ids[0]}.*candidate_id=${'c'.repeat(32)}`));
+  await expect(individual).toHaveAttribute('href',new RegExp(`${ids[0]}.*candidate_ids=${'c'.repeat(32)}`));
   await expect(individual).toHaveAttribute('aria-disabled','false');
   await expect(individual).not.toHaveAttribute('tabindex',/.+/);
   await expect(bundle).toHaveAttribute('href',/\/api\/batch\/export-osz\?/);

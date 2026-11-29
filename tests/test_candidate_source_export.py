@@ -165,6 +165,42 @@ def test_export_rejects_an_old_tabs_candidate(tmp_path, kind):
         app.extensions['executor'].shutdown()
 
 
+def test_multi_candidate_osz_contains_one_shared_audio_and_all_difficulties(tmp_path):
+    app, client, _, base, _, music, first = _audio_export_project(tmp_path)
+    try:
+        pid = base.rsplit('/', 1)[1]
+        projects = app.extensions['projects']
+        state = projects.load(pid)
+        state['variants'][0]['settings'] = dict(
+            state['variants'][0]['settings'], keys=6, key_layout='6k_3_3',
+        )
+        second = deepcopy(first)
+        second.pop('candidate_id')
+        second['settings'] = dict(second['settings'], keys=7, key_layout='7k_3_1_3')
+        second['notes'] = [Note(2000, 2500, 2).data()]
+        state['variants'].append(second)
+        projects.save(state)
+        variants = projects.load(pid)['variants']
+        ids = [variants[0]['candidate_id'], variants[1]['candidate_id']]
+
+        response = client.get(base + '/export/osz', query_string={
+            'candidate_ids': ','.join(ids),
+        })
+        assert response.status_code == 200, response.json
+        with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+            assert archive.testzip() is None
+            charts = [name for name in archive.namelist() if name.endswith('.osu')]
+            audios = [name for name in archive.namelist() if name.endswith('.wav')]
+            assert len(charts) == 2
+            assert len(audios) == 1
+            parsed = [parse_osu(archive.read(name).decode('utf-8')) for name in charts]
+            assert {chart['keys'] for chart in parsed} == {6, 7}
+            assert {chart['general']['AudioFilename'] for chart in parsed} == {audios[0]}
+            assert archive.read(audios[0]) == music
+    finally:
+        app.extensions['executor'].shutdown()
+
+
 def test_analysis_export_can_require_that_no_candidate_is_selected(tmp_path):
     app, client, _, base, _, _, _ = _audio_export_project(tmp_path)
     try:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 from collections import Counter
 import csv
 from dataclasses import dataclass
@@ -534,24 +535,33 @@ def split_records(
     return splits, group_ids
 
 
+def _clamp_dataset_datetime(value: datetime) -> datetime:
+    year = min(2077, max(2007, value.year))
+    day = min(value.day, calendar.monthrange(year, value.month)[1])
+    return value.replace(year=year, day=day)
+
+
 def _parse_datetime(value: Any, fallback_epoch: Any = None) -> datetime:
     for candidate in (value, fallback_epoch):
         if candidate is None or candidate == "":
             continue
         if isinstance(candidate, datetime):
             result = candidate
-            return result.replace(tzinfo=None) if result.tzinfo else result
+            result = result.replace(tzinfo=None) if result.tzinfo else result
+            return _clamp_dataset_datetime(result)
         if isinstance(candidate, (int, float)) or (isinstance(candidate, str) and candidate.isdigit()):
             number = float(candidate)
             if number > 1_000_000_000:
-                return datetime.fromtimestamp(number, timezone.utc).replace(tzinfo=None)
+                result = datetime.fromtimestamp(number, timezone.utc).replace(tzinfo=None)
+                return _clamp_dataset_datetime(result)
         if isinstance(candidate, str):
             try:
                 result = datetime.fromisoformat(candidate.replace("Z", "+00:00"))
-                return result.replace(tzinfo=None) if result.tzinfo else result
+                result = result.replace(tzinfo=None) if result.tzinfo else result
+                return _clamp_dataset_datetime(result)
             except ValueError:
                 pass
-    return datetime(2000, 1, 1)
+    return datetime(2026, 1, 1)
 
 
 def _walk_dicts(value: Any) -> Iterable[dict[str, Any]]:
@@ -1256,13 +1266,16 @@ def _copy_local_creator_charts(
             rating_source = "rosu_pp" if star_rating is not None else "overall_difficulty_proxy"
             if star_rating is None:
                 star_rating = chart.overall_difficulty
+            submitted_date = _parse_datetime(None, datetime.fromtimestamp(
+                item["path"].stat().st_mtime, timezone.utc
+            ))
             record = {
                 "Id": int(chart_id),
                 "BeatmapSetId": int(set_id),
                 "ModeInt": 3,
                 "Ranked": 0,
-                "RankedDate": datetime(2000, 1, 1),
-                "SubmittedDate": datetime(2000, 1, 1),
+                "RankedDate": submitted_date,
+                "SubmittedDate": submitted_date,
                 "DifficultyRating": float(star_rating),
                 "DifficultyRatingSource": rating_source,
                 "StarRating": [float(star_rating)] * len(STAR_SPEEDS),
@@ -1555,8 +1568,8 @@ def _prepare_mapset(
 def _configure_workspace_environment(output_dir: Path) -> Path:
     kit_root = output_dir.resolve().parent
     expected_root = Path(__file__).resolve().parents[1] / "workspace_exp" / "lora_6_10k_kit"
-    _require_d_drive(expected_root, "Phase 07 workspace")
-    _require_d_drive(kit_root, "dataset/cache directory")
+    _require_workspace_drive(expected_root, "Phase 07 workspace")
+    _require_workspace_drive(kit_root, "dataset/cache directory")
     try:
         kit_root.relative_to(expected_root.resolve())
     except ValueError as error:
@@ -1691,6 +1704,8 @@ def build_dataset(
     max_dataset_gib: float = 4.0,
     page_size: int = 100,
     max_pages_per_query: int = 5,
+    high_star_threshold: float = 5.5,
+    high_star_target_sets: int = 0,
     train_fraction: float = 0.85,
     seed: str = "manialab-6-10k-v1",
     request_delay: float = 0.25,
@@ -1705,6 +1720,10 @@ def build_dataset(
         raise ValueError("--page-size must be between 1 and 100")
     if not 1 <= max_pages_per_query <= 50:
         raise ValueError("--max-pages-per-query must be between 1 and 50")
+    if not math.isfinite(high_star_threshold) or not 0 <= high_star_threshold <= 20:
+        raise ValueError("--high-star-threshold must be between 0 and 20")
+    if type(high_star_target_sets) is not int or not 0 <= high_star_target_sets <= max_sets:
+        raise ValueError("--high-star-target-sets must be between 0 and --max-sets")
     if not 0 <= min_system_free_gib <= 10_000:
         raise ValueError("--min-system-free-gib must be between 0 and 10000")
     _require_parquet_dependencies()
@@ -1787,7 +1806,7 @@ def build_dataset(
         )
     }
     accepted_keycount_mapsets: Counter[tuple[str, int]] = Counter()
-    tried_pairs: set[tuple[str, int, int]] = set()
+    tried_pairs: set[tuple[str, int, int, bool]] = set()
     tier2_ln_mapset_targets = _tier2_ln_mapset_targets(per_key_limits["tier2"])
     accepted_tier2_ln_mapsets: dict[int, set[int]] = {
         keycount: set() for keycount in SUPPORTED_KEYCOUNTS
@@ -1797,6 +1816,12 @@ def build_dataset(
     targets_by_tier = {
         "tier2": min(tier2_limit, max(1, math.ceil(max_sets * 0.25))),
         "tier3": tier3_limit,
+    }
+    tier3_base_target = targets_by_tier["tier3"]
+    high_star_per_key_targets = {
+        keycount: max(1, round(high_star_target_sets * KEYCOUNT_SHARES[keycount]))
+        if high_star_target_sets else 0
+        for keycount in SUPPORTED_KEYCOUNTS
     }
 
     def tier2_ln_targets_met() -> bool:
@@ -1822,11 +1847,16 @@ def build_dataset(
             for selected_key in _tier2_ln_keycounts(mapset_records):
                 accepted_tier2_ln_mapsets[selected_key].add(set_id)
 
-    def process_candidate(candidate: dict[str, Any], tier: str, keycount: int) -> None:
+    def process_candidate(
+        candidate: dict[str, Any], tier: str, keycount: int, *, high_star: bool = False,
+    ) -> None:
         set_id = _as_int(candidate.get("sid"))
-        if set_id is None or set_id in used_mapsets or len(accepted_mapsets[tier]) >= targets_by_tier[tier]:
+        tier_limit = targets_by_tier[tier] + (
+            high_star_target_sets if high_star and tier == "tier3" else 0
+        )
+        if set_id is None or set_id in used_mapsets or len(accepted_mapsets[tier]) >= tier_limit:
             return
-        pair = (tier, set_id, keycount)
+        pair = (tier, set_id, keycount, high_star)
         if pair in tried_pairs:
             return
         tried_pairs.add(pair)
@@ -1853,8 +1883,12 @@ def build_dataset(
                 or len(accepted_tier2_ln_mapsets[keycount])
                 >= tier2_ln_mapset_targets[keycount]
             )
+            key_limit = per_key_limits[tier][keycount] + (
+                high_star_per_key_targets[keycount]
+                if high_star and tier == "tier3" else 0
+            )
             if (
-                accepted_keycount_mapsets[(tier, keycount)] >= per_key_limits[tier][keycount]
+                accepted_keycount_mapsets[(tier, keycount)] >= key_limit
                 and key_ln_target_met
             ):
                 return
@@ -1871,7 +1905,10 @@ def build_dataset(
                     candidate_keycount
                     for candidate_keycount in available
                     if accepted_keycount_mapsets[(tier, candidate_keycount)]
-                    < per_key_limits[tier][candidate_keycount]
+                    < per_key_limits[tier][candidate_keycount] + (
+                        high_star_per_key_targets[candidate_keycount]
+                        if high_star and tier == "tier3" else 0
+                    )
                 }
                 ln_only_keycounts = set()
             if not eligible_keycounts:
@@ -1887,7 +1924,10 @@ def build_dataset(
             tier_candidate = candidate | {
                 "_source_description": (
                     "Sayobot Chinese-language filter; Chinese Unicode metadata confirmed"
-                    if tier == "tier2" else "Sayobot Ranked/Loved; Mania keycount confirmed"
+                    if tier == "tier2" else (
+                        f"Sayobot Ranked/Loved high-star supplement >= {high_star_threshold:g} stars"
+                        if high_star else "Sayobot Ranked/Loved; Mania keycount confirmed"
+                    )
                 )
             }
             new_records = _prepare_mapset(
@@ -1898,7 +1938,10 @@ def build_dataset(
                 include_keycounts=eligible_keycounts,
                 ln_only_keycounts=ln_only_keycounts,
                 source_tier=tier,
-                minimum_star_rating=MINIMUM_TIER2_STARS if tier == "tier2" else 0,
+                minimum_star_rating=(
+                    MINIMUM_TIER2_STARS if tier == "tier2"
+                    else high_star_threshold if high_star else 0
+                ),
                 require_chinese=tier == "tier2",
             )
             _check_staging_space(stage_data_root, min_system_free_gib=min_system_free_gib)
@@ -2019,6 +2062,24 @@ def build_dataset(
                         break
                     process_candidate(candidate, tier, keycount)
 
+        if high_star_target_sets:
+            high_star_accepted = max(
+                0, len(accepted_mapsets["tier3"]) - tier3_base_target
+            )
+            for keycount in (7, 6, 10, 8, 9):
+                if high_star_accepted >= high_star_target_sets:
+                    break
+                search_options = _sayobot_search_options(
+                    "tier3", keycount, page_size=page_size,
+                    max_pages_per_query=max_pages_per_query,
+                )
+                for candidate in client.iter_search(**search_options):
+                    if high_star_accepted >= high_star_target_sets:
+                        break
+                    previous_count = len(accepted_mapsets["tier3"])
+                    process_candidate(candidate, "tier3", keycount, high_star=True)
+                    high_star_accepted += len(accepted_mapsets["tier3"]) - previous_count
+
         if not records:
             raise RuntimeError("没有通过结构、音频与来源层级校验的训练谱面")
         splits, group_ids = split_records(
@@ -2099,7 +2160,16 @@ def build_dataset(
             "source": "Tier 1 local reviewed creator + Sayobot Chinese + Sayobot Ranked/Loved",
             "sayobot_api": SAYOBOT_API,
             "model_dataset_layout": "Mapperatorinator MMRS metadata.parquet/data/<BeatmapSetFolder>",
-            "target_mapsets": max_sets,
+            "target_mapsets": max_sets + high_star_target_sets,
+            "high_star_supplement": {
+                "threshold": high_star_threshold,
+                "target_sets": high_star_target_sets,
+                "accepted_sets": len({
+                    record["SetId"] for record in records
+                    if "high-star supplement" in str(record.get("SourceDescription", ""))
+                }),
+                "baseline_low_star_data_preserved": True,
+            },
             "max_pages_per_query": max_pages_per_query,
             "tier2_search_language_bit": CHINESE_LANGUAGE_BIT,
             "accepted_mapsets_by_tier": {tier: len(values) for tier, values in accepted_mapsets.items()},
@@ -2161,8 +2231,10 @@ def build_dataset(
             }
             for key in ("RankedDate", "SubmittedDate"):
                 value = row.get(key)
-                if isinstance(value, datetime):
-                    row[key] = value.isoformat()
+                if value is not None:
+                    row[key] = _clamp_dataset_datetime(
+                        _parse_datetime(value)
+                    ).isoformat()
             manifest_records.append(row)
         payload = {
             "schema_version": 2,
@@ -2298,11 +2370,12 @@ def _check_selected_dataset_budget(
     _check_staging_space(stage_root, min_system_free_gib=min_system_free_gib)
 
 
-def _require_d_drive(path: Path, name: str) -> Path:
+def _require_workspace_drive(path: Path, name: str) -> Path:
     resolved = path.expanduser().resolve()
-    if resolved.drive.casefold() != "d:":
+    workspace_drive = Path(__file__).resolve().drive.casefold()
+    if not workspace_drive or resolved.drive.casefold() != workspace_drive:
         raise DatasetResourceGuardError(
-            f"{name} must stay on D:; refusing to write under {resolved}"
+            f"{name} must stay on the ManiaLab workspace drive ({workspace_drive or 'unknown'}); refusing to write under {resolved}"
         )
     return resolved
 
@@ -2326,6 +2399,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-system-free-gib", type=float, default=5.0, help="Windows 系统盘低于指定 GiB 时停止")
     parser.add_argument("--page-size", type=int, default=100)
     parser.add_argument("--max-pages-per-query", type=int, default=5)
+    parser.add_argument(
+        "--high-star-threshold", type=float, default=5.5,
+        help="定向补采 Ranked/Loved 高星难度的最低星数；不改变基线低星收集",
+    )
+    parser.add_argument(
+        "--high-star-target-sets", type=int, default=0,
+        help="额外补采的高星谱包目标数；默认 0 关闭，不重拉既有数据",
+    )
     parser.add_argument("--train-fraction", type=float, default=0.85)
     parser.add_argument("--seed", default="manialab-6-10k-v1")
     parser.add_argument("--request-delay", type=float, default=0.25)
@@ -2337,7 +2418,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         songs_dir = args.local_songs_dir.expanduser().resolve()
-        default_kit = _require_d_drive(
+        default_kit = _require_workspace_drive(
             Path(__file__).resolve().parents[1] / "workspace_exp" / "lora_6_10k_kit",
             "Phase 07 workspace",
         )
@@ -2368,6 +2449,8 @@ def main(argv: list[str] | None = None) -> int:
                 min_system_free_gib=args.min_system_free_gib,
                 page_size=args.page_size,
                 max_pages_per_query=args.max_pages_per_query,
+                high_star_threshold=args.high_star_threshold,
+                high_star_target_sets=args.high_star_target_sets,
                 train_fraction=args.train_fraction,
                 seed=args.seed,
                 request_delay=args.request_delay,

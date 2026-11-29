@@ -18,6 +18,7 @@ let batchImporting = false, batchGenerationSubmitting = false, batchCancelReques
 let readyBatchProjectIds = new Set(), previewController=null, localLoras=[];
 let batchGenerationAttemptIds=new Set(),batchAttemptJobId=null;
 let batchResultsOnly=false;
+let singleMultiCandidateIds=[];
 const PRESET_V32_HOLD={rice_stream:.12,rice_jack:.12,hybrid_adaptive:.3,ln_focus:.55};
 const PRESET_TOROSU_DEFAULTS={rice_stream:'dense',rice_jack:'more-dense',hybrid_adaptive:'dense',ln_focus:'dense',torosu_remap:'none'};
 const KEY_LAYOUT_CHOICES={
@@ -66,6 +67,15 @@ function candidateSettingsMismatch(candidate){
 function setSettings(p){keys=p.keys;numbers.forEach(k=>{$(k).value=p[k]??$(k).defaultValue;});$('layoutEngine').value=p.layout_engine||'beam';$('focus').value=p.focus||'balanced';$('torosuKeepJacks').checked=p.torosu_keep_jacks!==false;$('torosuLegacyDensity').value=p.torosu_density||'none';$('torosuLnMode').value=p.torosu_ln_mode||'keep';updateOutputs();updateKeys(p.key_layout);syncPresetLabel(p);}
 function updateKeyLayoutOptions(requested){const choices=KEY_LAYOUT_CHOICES[keys]||[];const previous=requested||$('keyLayout').value;options($('keyLayout'),choices);$('keyLayout').value=choices.some(([value])=>value===previous)?previous:(DEFAULT_KEY_LAYOUT[keys]||choices[0]?.[0]||'');}
 function updateKeys(keyLayout){document.querySelectorAll('[data-key]').forEach(b=>b.classList.toggle('active',Number(b.dataset.key)===keys));$('keytag').replaceChildren(document.createTextNode(keys));const s=document.createElement('span');s.textContent='KEYS';$('keytag').append(s);updateKeyLayoutOptions(keyLayout);draw();}
+function checkedKeysets(name){return [...document.querySelectorAll(`[name="${name}"]:checked`)].map(input=>Number(input.value)).sort((a,b)=>a-b);}
+function selectOnlyKey(name,key){document.querySelectorAll(`[name="${name}"]`).forEach(input=>input.checked=Number(input.value)===key);}
+function candidateLora(v){const info=v?.report?.v32;return info?.lora_loaded?'LoRA: '+(info.lora_path?.split(/[\\/]/).filter(Boolean).at(-1)||'已挂载'):'未使用 LoRA';}
+function syncKeysetTargets(name,active){
+  const selected=checkedKeysets(name);
+  if(!selected.length){const fallback=document.querySelector(`[name="${name}"][value="${active}"]`);if(fallback)fallback.checked=true;}
+  const current=checkedKeysets(name);
+  return current.length?current:[active];
+}
 function options(el,items){el.replaceChildren(...items.map(([value,text])=>{const o=document.createElement('option');o.value=value;o.textContent=text;return o;}));}
 function showTempoChoices(){options($('tempoCandidates'),[['','选择其他节拍解释…'],...tempoChoices.map((c,i)=>[i,`${c.precision_suggestion?'精确候选 · ':''}${c.bpm} BPM · 偏移 ${c.offset} ms · 匹配 ${(c.coverage*100).toFixed(0)}%${c.precision_suggestion?` · 取整漂移约 ${c.rounding_drift_ms}ms`:''}`])]);}
 function variant(){return state&&state.active>=0?state.variants[state.active]:null;}
@@ -226,6 +236,7 @@ function generationOrigin(candidate){
 function isCreatedKey(value){return typeof value==='string'||typeof value==='number'&&Number.isFinite(value);}
 function loadState(s,{newAudioProject=false}={}){
   projectLoadRequest++;const changed=state?.id!==s.id||state?.original!==s.original;cancelAuditionPlayback();cueClock.reset();state=s;
+  if(changed){singleMultiCandidateIds=[];$('exportMultiOsz').classList.add('hidden');$('exportMultiOsz').disabled=true;}
   setSettings(newAudioProject&&s.mode==='audio'&&(!Array.isArray(s.variants)||s.variants.length===0)
     ?{...s.settings,...GENERATION_PRESETS.hybrid_adaptive}
     :s.settings);
@@ -235,6 +246,8 @@ function loadState(s,{newAudioProject=false}={}){
   updateSingleEngineControls();
   options($('charts'),s.charts.map(c=>[c.path,c.label]));$('charts').classList.toggle('hidden',!s.charts.length);$('charts').value=s.original||'';
   const v=variant();if(v)$('mode').value=v.mode;if(s.analysis)$('analysisEngine').value=s.analysis.separation?(s.analysis.separation.source==='provided'?'provided':s.analysis.separation.profile==='six'?'deep6':s.analysis.separation.profile==='four-piano'?'deep4piano':'deep'):'basic';updateVoiceOptions(true);
+  $('candidateLora').classList.toggle('hidden',!v?.report?.v32);
+  $('candidateLora').textContent=v?.report?.v32?candidateLora(v):'';
   lastClockShift=v?.audio_shift_ms??s.audio_shift_ms??(s.analysis?0:22.5);$('audioShift').value=lastClockShift;
   const tempo=v||s.analysis?.tempo;$('bpm').value=tempo?.bpm??120;$('offset').value=autoChartOffset((tempo?.offset??0)-(v||!s.analysis?0:clockShift()));
   clockAnchor=!v&&s.analysis?s.analysis.tempo.offset:Number($('offset').value)+clockShift();
@@ -246,7 +259,7 @@ function loadState(s,{newAudioProject=false}={}){
   renderTimingLocations();
   $('planText').textContent=s.plan?.explanation||'';
   const ref=s.reference_style;$('referenceStyleInfo').textContent=ref?`${ref.title} · ${ref.keys}K · LN ${(ref.ln_ratio*100).toFixed(1)}% · 中位长度 ${ref.ln_duration_ms['50']||0} ms · 峰值 ${ref.peak_nps} 物件/秒。${ref.warnings.join(' ')} ${ref.notice}`:'不复制原谱音符或时间，也不保证相同手感。';
-  options($('variants'),s.variants.length?s.variants.map((v,i)=>{const origin=generationOrigin(v);return [i,`候选 ${i+1} · ${v.settings.keys}K · seed ${v.settings.seed} · ${v.notes.length} 物件${v.region?' · 局部':origin==='regional'?' · 编辑自局部候选':origin==='unknown'?' · 来源未知':''}${v.edits?.length?' · 已修正 '+v.edits.length+' 次':''}`];}):[['','尚未生成']]);$('variants').value=s.active;
+  options($('variants'),s.variants.length?s.variants.map((v,i)=>{const origin=generationOrigin(v),lora=v.report?.v32?(v.report.v32.lora_loaded?' · LoRA '+(v.report.v32.lora_path?.split(/[\\/]/).filter(Boolean).at(-1)||'已挂载'):' · base（未使用 LoRA）'):'';return [i,`候选 ${i+1} · ${v.settings.keys}K · seed ${v.settings.seed} · ${v.notes.length} 物件${lora}${v.region?' · 局部':origin==='regional'?' · 编辑自局部候选':origin==='unknown'?' · 来源未知':''}${v.edits?.length?' · 已修正 '+v.edits.length+' 次':''}`];}):[['','尚未生成']]);$('variants').value=s.active;
   setPlaybackSource(changed);updateAudioStatus();
   $('exportOsz').title=s.audio?'':'请导入配套音频后导出谱包';
   $('metadataEditor').classList.toggle('hidden',!s);
@@ -368,16 +381,36 @@ async function refreshRecent(){
   $('v32Generate').disabled=busy||!state||$('mode').value==='remap'||!v32GenerateAvailable;
   $('priorStatus').textContent=status.pattern_prior?.available?`通过验证的键数：${status.pattern_prior.keys.map(k=>k+'K').join(' / ')}。仅提供定轨软偏好；未通过的键数自动忽略。`:'当前未加载经过验证的键型先验。';
   const loraResponse=await api('/api/loras').catch(()=>({items:[]}));
-  localLoras=loraResponse.items||[];
-  const loraOptions=[['','不挂载 LoRA'],...localLoras.map(item=>[item.path,`${item.label}${item.base_model?` · ${item.base_model}`:''}`])];
-  options($('v32LoraSelect'),loraOptions);options($('batchLora'),loraOptions);
+  setLocalLoraOptions(loraResponse.items||[]);
   await refreshBatchHistory();
 }
-function setMode(){const remap=$('mode').value==='remap';$('musical').classList.toggle('hidden',remap);$('strictHint').classList.toggle('hidden',!remap);$('bpm').disabled=remap||busy;$('offset').disabled=remap||busy;['tempoCandidates','halfBpm','doubleBpm','division','timingConfirmed','checkTiming','refitTiming','referenceTiming','applyTiming','audioShift','waveAlign','auditionOffset','auditionB','auditionApply'].forEach(id=>$(id).disabled=remap||busy);$('auditionA').textContent=remap?'试听原谱拍线':'试听当前拍线 A';$('generate').firstChild.textContent=remap?'严格重新定轨 ':'生成候选谱面 ';updateGenerationButtons();}
+function setMode(){const remap=$('mode').value==='remap';$('musical').classList.toggle('hidden',remap);$('strictHint').classList.toggle('hidden',!remap);$('singleKeysetPicker').classList.toggle('hidden',remap);if(remap){$('exportMultiOsz').classList.add('hidden');$('exportMultiOsz').disabled=true;}$('bpm').disabled=remap||busy;$('offset').disabled=remap||busy;['tempoCandidates','halfBpm','doubleBpm','division','timingConfirmed','checkTiming','refitTiming','referenceTiming','applyTiming','audioShift','waveAlign','auditionOffset','auditionB','auditionApply'].forEach(id=>$(id).disabled=remap||busy);$('auditionA').textContent=remap?'试听原谱拍线':'试听当前拍线 A';$('generate').firstChild.textContent=remap?'严格重新定轨 ':'生成候选谱面 ';updateGenerationButtons();}
 function updateGenerationButtons(){
   const blocked=busy||!state,remap=$('mode').value==='remap';
   $('generate').disabled=$('another').disabled=blocked||(!remap&&$('singleEngine').value!=='traditional'&&!v32GenerateAvailable);
   $('v32Generate').disabled=blocked||remap||!v32GenerateAvailable;
+}
+function setLocalLoraOptions(items){
+  localLoras=items;
+  const selectedV32=$('v32LoraSelect').value,selectedBatch=$('batchLora').value;
+  const loraOptions=[['','不挂载 LoRA'],...localLoras.map(item=>[item.path,`${item.label}${item.base_model?` · ${item.base_model}`:''}`])];
+  options($('v32LoraSelect'),loraOptions);options($('batchLora'),loraOptions);
+  if(loraOptions.some(([value])=>value===selectedV32))$('v32LoraSelect').value=selectedV32;
+  if(loraOptions.some(([value])=>value===selectedBatch))$('batchLora').value=selectedBatch;
+  updateLoraEffectiveStatus();
+  updateBatchControls();
+}
+async function refreshLocalLoras(){
+  const response=await api('/api/loras').catch(()=>({items:[]}));
+  setLocalLoraOptions(response.items||[]);
+  msg(`已刷新本机 LoRA：${localLoras.length} 个可用候选。`);
+}
+function updateLoraEffectiveStatus(){
+  const path=$('v32LoraPath').value.trim()||$('v32LoraSelect').value;
+  const item=localLoras.find(candidate=>candidate.path===path);
+  $('loraEffectiveStatus').textContent=path
+    ?`本次将挂载：${item?.label||path}`
+    :'本次未使用 LoRA（base 模型）';
 }
 function updateMetadataControls(){
   const disabled=busy||!state;
@@ -389,7 +422,7 @@ function updateMetadataControls(){
 function setBusy(value){
   if(value)projectLoadRequest++;
   busy=value;
-  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchKeys','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchDensity','batchEngine','batchDifficulty','batchHoldRatio','batchLora','batchLoraPath','batchScribe','batchVersionSuffix','batchTimingConfirmed','batchGenerate','batchDownloadAll','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32Density','v32Difficulty','v32HoldRatio','v32Temperature','v32LnMode','v32LoraSelect','v32LoraPath','v32Generate','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
+  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchLora','batchLoraPath','batchScribe','batchVersionSuffix','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','v32LoraSelect','v32LoraPath','v32Generate','refreshLoras','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
   $('engineInstall').disabled=value||!mapperInstallAvailable;$('engineGenerate').disabled=value||!mapperGenerateAvailable;
   $('v32Install').disabled=value||!v32EngineStatus?.install_available||(
     !!v32EngineStatus?.runtime_available&&!v32EngineStatus?.runtime_needs_cuda
@@ -398,9 +431,11 @@ function setBusy(value){
     !!v32EngineStatus?.runtime_available&&!v32EngineStatus?.runtime_needs_cuda
   );
   $('v32Generate').disabled=value||!state||$('mode').value==='remap'||!v32GenerateAvailable;
+  $('exportMultiOsz').disabled=value||singleMultiCandidateIds.length<2;
   updateGenerationButtons();
   updateMetadataControls();
   document.querySelectorAll('[data-key]').forEach(button=>button.disabled=value);
+  document.querySelectorAll('[name="singleKeyset"],[name="batchKeyset"]').forEach(input=>input.disabled=value);
   $('job').classList.toggle('hidden',!value);setMode();window.updateEditorLocks?.();window.lockStructure?.();window.lockProvidedStems?.();window.lockPianoDetector?.();window.lockInstrumentDetector?.();window.lockGuitarDetector?.();
   document.querySelectorAll('[data-recommendation],#recommendationRefresh').forEach(button=>button.disabled=value||!state?.analysis);
   updateBatchAvailability();if(batchSnapshot)renderBatchStatus(batchSnapshot);else updateBatchControls();
@@ -454,7 +489,12 @@ function updateBatchAvailability(){
 function batchReadyItems(){
   return (batchAnalysisSnapshot?.items||[]).filter(item=>item.status==='done'&&(item.project||item.project_id));
 }
-function batchCandidateId(item){return item?.result?.candidate_id||item?.candidate_id||'';}
+function batchCandidateId(item){return item?.result?.candidate_id||item?.result?.candidate_ids?.[0]||item?.candidate_id||item?.candidate_ids?.[0]||'';}
+function batchCandidateIds(item){
+  if(Array.isArray(item?.candidate_ids))return item.candidate_ids.filter(value=>typeof value==='string');
+  if(Array.isArray(item?.result?.candidate_ids))return item.result.candidate_ids.filter(value=>typeof value==='string');
+  const id=batchCandidateId(item);return id?[id]:[];
+}
 function batchProjectId(item){return item?.project||item?.project_id;}
 function batchGenerationRows(items){
   const rows=Array.isArray(items)?items:[];
@@ -472,21 +512,23 @@ function mergeBatchGenerationStatus(snapshot){
     generation_failed:(snapshot.items||[]).filter(item=>item.status==='error').length,items};
 }
 function updateBatchKeyLayout(){
+  const selected=syncKeysetTargets('batchKeyset',10);
+  const keys=selected[0];
   const requested=$('batchKeyLayout').value;
-  options($('batchKeyLayout'),KEY_LAYOUT_CHOICES[Number($('batchKeys').value)]||[]);
-  const choices=KEY_LAYOUT_CHOICES[Number($('batchKeys').value)]||[];
+  options($('batchKeyLayout'),KEY_LAYOUT_CHOICES[keys]||[]);
+  const choices=KEY_LAYOUT_CHOICES[keys]||[];
   $('batchKeyLayout').value=choices.some(([value])=>value===requested)?requested:
-    DEFAULT_KEY_LAYOUT[Number($('batchKeys').value)]||choices[0]?.[0]||'';
+    DEFAULT_KEY_LAYOUT[keys]||choices[0]?.[0]||'';
 }
 function updateBatchControls(){
   const controls=$('batchGenerateControls');if(!controls)return;
   const ready=batchReadyItems();
   const generationItems=batchPhase==='generation'?batchSnapshot?.items||[]:[];
-  const generated=generationItems.filter(item=>item.status==='done'&&batchCandidateId(item));
+  const generated=generationItems.filter(item=>item.status==='done'&&batchCandidateIds(item).length);
   controls.classList.toggle('hidden',!ready.length&&!generated.length);
   $('batchGenerate').disabled=busy||!ready.length||batchResultsOnly;
   const downloadDisabled=busy||!generated.length;
-  const items=generated.map(item=>`${item.project||item.project_id}:${batchCandidateId(item)}`).join(',');
+  const items=generated.map(item=>`${item.project||item.project_id}:${batchCandidateIds(item).join('+')}`).join(',');
   for(const [id,endpoint] of [['batchDownloadPack','export-pack'],['batchDownloadAll','export-osz']]){
     const link=$(id);
     link.classList.toggle('hidden',!generated.length);
@@ -496,6 +538,14 @@ function updateBatchControls(){
     else{link.href=`/api/batch/${endpoint}?${new URLSearchParams({items})}`;link.removeAttribute('tabindex');}
   }
   $('batchMetadataEnrich').disabled=busy;
+  const v32Selected=$('batchEngine').value!=='traditional';
+  $('batchStrategy').closest('.field').classList.toggle('hidden',!v32Selected);
+  $('batchCfgScale').closest('.field').classList.toggle('hidden',!v32Selected);
+  const batchLora=$('batchLoraPath').value.trim()||$('batchLora').value;
+  const batchLoraInfo=localLoras.find(item=>item.path===batchLora);
+  $('batchLoraStatus').textContent=batchLora
+    ?`本次将挂载：${batchLoraInfo?.label||batchLora}`
+    :'本次未使用 LoRA（base 模型）';
   $('batchTraditionalSettings').classList.toggle('hidden',$('batchEngine').value!=='traditional');
   $('batchDensityOut').textContent=$('batchDensity').value;
 }
@@ -716,18 +766,20 @@ function renderBatchStatus(snapshot){
     const status=document.createElement('span');status.className='batch-item-state';
     const statusText={queued:'等待中',running:(batchPhase==='generation'?'生成中 ':'分析中 ')+Math.round(item.progress||0)+'%',done:batchPhase==='generation'?'生成完成':'分析完成',error:'失败',cancelled:'已取消',interrupted:'中断 · 可续跑',imported:'已导入，未分析'};
     status.textContent=statusText[item.status]||item.message||'等待中';
-    const detail=document.createElement('small');detail.textContent=item.status==='error'?(item.error||item.message||(batchPhase==='generation'?'生成失败':'分析失败')):item.message||'';
+    const loraResult=item.result||{},loraSummary=typeof loraResult.lora_loaded==='boolean'
+      ?(loraResult.lora_loaded?`本次已挂载 LoRA：${loraResult.lora_path?.split(/[\\/]/).filter(Boolean).at(-1)||'已挂载'}`:'本次未使用 LoRA（base 模型）'):'';
+    const detail=document.createElement('small');detail.textContent=item.status==='error'?(item.error||item.message||(batchPhase==='generation'?'生成失败':'分析失败')):[item.message,loraSummary].filter(Boolean).join(' · ');
     copy.append(title,status);if(detail.textContent)copy.append(detail);
     row.append(copy);
     const projectId=item.project||item.project_id;
     if(projectId){
       const open=document.createElement('button');open.type='button';open.className='quiet';open.dataset.openProject=projectId;open.textContent='打开项目';open.disabled=busy;
       row.append(open);
-      const candidateId=batchPhase==='generation'&&item.status==='done'?batchCandidateId(item):'';
-      if(candidateId){
+      const candidateIds=batchPhase==='generation'&&item.status==='done'?batchCandidateIds(item):[];
+      if(candidateIds.length){
         const download=document.createElement('a');download.className='batch-download-link';download.dataset.batchDownload='';
         if(busy){download.classList.add('disabled');download.setAttribute('aria-disabled','true');download.setAttribute('tabindex','-1');}
-        else{download.href=`/api/projects/${encodeURIComponent(projectId)}/export/osz?candidate_id=${encodeURIComponent(candidateId)}`;download.setAttribute('aria-disabled','false');}
+        else{download.href='/api/projects/'+encodeURIComponent(projectId)+'/export/osz?candidate_ids='+encodeURIComponent(candidateIds.join(','));download.setAttribute('aria-disabled','false');}
         download.textContent='下载 OSZ';row.append(download);
       }
     }
@@ -879,15 +931,17 @@ async function runBatchGeneration(){
   batchResultsOnly=false;
   const ready=batchReadyItems();
   if(!ready.length)throw Error('请先完成至少一首歌曲的批量分析。');
-  const keys=Number($('batchKeys').value),key_layout=$('batchKeyLayout').value;
+  const keysets=syncKeysetTargets('batchKeyset',10);
+  const keys=keysets[0],key_layout=$('batchKeyLayout').value;
   if(!KEY_LAYOUT_CHOICES[keys]?.some(([value])=>value===key_layout))throw Error('请选择与键数匹配的键型预设。');
   const engine=$('batchEngine').value;
   const payload={projects:ready.map(item=>item.project||item.project_id),preset:$('batchPreset').value,
-    engine,model_variant:engine==='traditional'?undefined:engine,keys,key_layout,
+    engine,model_variant:engine==='traditional'?undefined:engine,keys,keysets,key_layout,
+    generation_strategy:$('batchStrategy').value,
     density:Number($('batchDensity').value),torosu_density:$('batchTorosuDensity').value,
     torosu_ln_mode:$('batchTorosuLnMode').value,
-    difficulty:Number($('batchDifficulty').value),hold_note_ratio:Number($('batchHoldRatio').value),
-    lora_path:$('batchLora').value||$('batchLoraPath').value.trim()||null,
+    difficulty:Number($('batchDifficulty').value),cfg_scale:Number($('batchCfgScale').value),hold_note_ratio:Number($('batchHoldRatio').value),
+    lora_path:$('batchLoraPath').value.trim()||$('batchLora').value||null,
     scribe:$('batchScribe').value.trim(),version_suffix:$('batchVersionSuffix').value.trim(),
     timing_confirmed:$('batchTimingConfirmed').checked};
   readyBatchProjectIds=new Set(payload.projects);
@@ -922,6 +976,11 @@ async function importFiles(files){if(!files.length||busy)return;setBusy(true);$(
 async function generate(region){
   $('offset').value=chartOffset(Number($('offset').value));
   const preset=$('preset').value,engine=$('singleEngine').value;
+  const remap=$('mode').value==='remap';
+  const keysets=remap?[keys]:syncKeysetTargets('singleKeyset',keys);
+  const primaryKeys=keysets[0],primaryLayout=remap||keysets.length===1?$('keyLayout').value:DEFAULT_KEY_LAYOUT[primaryKeys];
+  singleMultiCandidateIds=[];$('exportMultiOsz').classList.add('hidden');$('exportMultiOsz').disabled=true;
+  const beforeIds=new Set((state?.variants||[]).map(item=>item.candidate_id).filter(Boolean));
   const currentSettings=settings();
   if(region&&engine!=='traditional')
     throw Error('V32 当前只支持整谱生成；局部重写请切换为传统 CPU 引擎，以保留区域外已有物件。');
@@ -930,31 +989,43 @@ async function generate(region){
   if(engine!=='traditional'&&!region){
     if($('mode').value==='remap')throw Error('V32 音频大脑不用于已有谱严格转键；请切换传统 Torosu。');
     const v32Preset=GENERATION_PRESETS[preset]&&preset!=='torosu_remap'?preset:'hybrid_adaptive';
-    return runJob('v32-generate',{
-      preset:v32Preset,keys,key_layout:$('keyLayout').value,bpm:Number($('bpm').value),
+    const result=await runJob('v32-generate',{
+      preset:v32Preset,keys:primaryKeys,keysets,key_layout:primaryLayout,bpm:Number($('bpm').value),
       offset:Number($('offset').value),division:Number($('division').value),
-      audio_shift_ms:clockShift(),difficulty:Number($('v32Difficulty').value),
+      audio_shift_ms:clockShift(),difficulty:Number($('v32Difficulty').value),cfg_scale:Number($('v32CfgScale').value),
       model_variant:engine,generation_strategy:$('v32Strategy').value,
       hold_note_ratio:Number($('v32HoldRatio').value),
       mania_column_temperature:Number($('v32Temperature').value),
       torosu_density:$('v32Density').value,
       torosu_keep_jacks:currentSettings.torosu_keep_jacks,torosu_ln_mode:$('v32LnMode').value,
-      lora_path:$('v32LoraSelect').value||$('v32LoraPath').value.trim()||null,
+      lora_path:$('v32LoraPath').value.trim()||$('v32LoraSelect').value||null,
       metadata:{creator:$('singleScribe').value.trim()||'zhyzx35607',version_suffix:$('singleVersionSuffix').value.trim()},
       timing_confirmed:$('timingConfirmed').checked,
     });
+    trackMultiExportCandidates(beforeIds,keysets);
+    return result;
   }
-  const payload={...(preset==='custom'?{}:{preset}),settings:settings(),mode:$('mode').value,bpm:Number($('bpm').value),
+  const payload={...(preset==='custom'?{}:{preset}),...(!remap?{keysets}:{}),settings:{...settings(),keys:primaryKeys,key_layout:primaryLayout},mode:$('mode').value,bpm:Number($('bpm').value),
     offset:Number($('offset').value),division:Number($('division').value),audio_shift_ms:clockShift(),
     snap:true,timing_confirmed:$('timingConfirmed').checked,
     metadata:{creator:$('singleScribe').value.trim()||'zhyzx35607',version_suffix:$('singleVersionSuffix').value.trim()},
     ...(region?{region}:{})};
-  return runJob('generate',payload);
+  const result=await runJob('generate',payload);
+  trackMultiExportCandidates(beforeIds,keysets);
+  return result;
+}
+function trackMultiExportCandidates(beforeIds,keysets){
+  if(keysets.length<2||!state)return;
+  singleMultiCandidateIds=(state.variants||[]).filter(item=>item.candidate_id&&!beforeIds.has(item.candidate_id))
+    .map(item=>item.candidate_id);
+  const button=$('exportMultiOsz');
+  button.classList.toggle('hidden',singleMultiCandidateIds.length<2);
+  button.disabled=singleMultiCandidateIds.length<2||busy;
 }
 numbers.forEach(k=>$(k).addEventListener('input',updateOutputs));
 $('batchDownloadAll').setAttribute('aria-disabled','true');$('batchDownloadPack').setAttribute('aria-disabled','true');
 numbers.forEach(k=>$(k).addEventListener('input',()=>{syncPresetLabel();updateGridStatus();}));
-document.querySelectorAll('[data-key]').forEach(b=>b.onclick=()=>{keys=Number(b.dataset.key);updateKeys();syncPresetLabel();updateGridStatus();window.updateEditorLocks?.();});
+document.querySelectorAll('[data-key]').forEach(b=>b.onclick=()=>{const current=checkedKeysets('singleKeyset');keys=Number(b.dataset.key);if(current.length<=1){document.querySelectorAll('[name="singleKeyset"]').forEach(input=>input.checked=Number(input.value)===keys);}updateKeys();syncPresetLabel();updateGridStatus();window.updateEditorLocks?.();});
 $('keyLayout').addEventListener('change',()=>{syncPresetLabel();updateGridStatus();});
 $('focus').addEventListener('change',()=>{syncPresetLabel();updateGridStatus();});
 $('layoutEngine').addEventListener('change',()=>{syncPresetLabel();updateGridStatus();});
@@ -975,13 +1046,21 @@ $('batchFiles').disabled=false;
 $('batchAnalyze').onclick=guarded(()=>runBatchAnalysis([...$('batchFiles').files]));
 $('batchGenerate').onclick=guarded(()=>runBatchGeneration());
 for(const id of ['batchDownloadPack','batchDownloadAll'])$(id).onclick=()=>msg('正在准备批量谱包；服务端逐首打包，不会在浏览器中缓存全部音频。');
-$('batchKeys').onchange=()=>{updateBatchKeyLayout();updateBatchControls();};
+document.querySelectorAll('[name="batchKeyset"]').forEach(input=>input.onchange=()=>{updateBatchKeyLayout();updateBatchControls();});
+document.querySelectorAll('[name="singleKeyset"]').forEach(input=>input.onchange=()=>{
+  const selected=syncKeysetTargets('singleKeyset',keys);
+  if(!selected.includes(keys)){keys=selected[0];updateKeys();syncPresetLabel();updateGridStatus();}
+});
 $('batchPreset').onchange=()=>{const presetId=$('batchPreset').value,preset=GENERATION_PRESETS[presetId];if(preset){$('batchDensity').value=preset.density;$('batchTorosuDensity').value=PRESET_TOROSU_DEFAULTS[presetId]||'dense';$('batchTorosuLnMode').value=preset.torosu_ln_mode||'keep';$('batchHoldRatio').value=PRESET_V32_HOLD[presetId]??.3;$('batchHoldRatioOut').textContent=`${Math.round(Number($('batchHoldRatio').value)*100)}%`;}updateBatchControls();};
 $('batchDensity').oninput=updateBatchControls;
+$('batchLora').onchange=()=>{if($('batchLora').value)$('batchLoraPath').value='';updateBatchControls();};
+$('batchLoraPath').oninput=updateBatchControls;
+$('refreshBatchLoras').onclick=guarded(()=>refreshLocalLoras());
 $('batchTorosuDensity').onchange=updateBatchControls;
 $('batchTorosuLnMode').onchange=updateBatchControls;
 $('batchHoldRatio').oninput=()=>{$('batchHoldRatioOut').textContent=`${Math.round(Number($('batchHoldRatio').value)*100)}%`;};
 $('batchEngine').onchange=()=>{batchEngineTouched=true;updateBatchControls();if($('batchEngine').value!=='traditional'&&!v32GenerateAvailable)msg('顶部 V32 状态未就绪；准备环境后即可运行 V32 批量。',true);};
+$('batchStrategy').onchange=updateBatchControls;
 $('batchKeyLayout').onchange=updateBatchControls;
 updateBatchKeyLayout();updateBatchControls();
 $('batchHistory').addEventListener('click',guarded(async event=>{
@@ -1049,7 +1128,14 @@ $('v32HoldRatio').oninput=updateV32Outputs;$('v32Temperature').oninput=updateV32
 $('v32Generate').onclick=guarded(()=>{$('singleEngine').value=$('v32Model').value;return generate();});
 $('preset').onchange=()=>applyGenerationPreset($('preset').value);
 $('singleEngine').onchange=()=>{singleEngineTouched=true;updateSingleEngineControls();};
-$('v32LoraSelect').onchange=()=>{if($('v32LoraSelect').value)$('v32LoraPath').value='';};
+$('v32LoraSelect').onchange=()=>{if($('v32LoraSelect').value)$('v32LoraPath').value='';updateLoraEffectiveStatus();};
+$('v32LoraPath').oninput=updateLoraEffectiveStatus;
+$('refreshLoras').onclick=guarded(()=>refreshLocalLoras());
+$('exportMultiOsz').onclick=()=>{
+  if(!state||singleMultiCandidateIds.length<2)return;
+  const query=new URLSearchParams({candidate_ids:singleMultiCandidateIds.join(',')});
+  window.location.href='/api/projects/'+encodeURIComponent(state.id)+'/export/osz?'+query;
+};
 $('batchLora').onchange=()=>{if($('batchLora').value)$('batchLoraPath').value='';};
 $('torosuKeepJacks').onchange=()=>{syncPresetLabel();updateGridStatus();};
 $('torosuLegacyDensity').onchange=()=>{syncPresetLabel();updateGridStatus();};
