@@ -221,6 +221,19 @@ class FakeSeparator:
 def route_app(tmp_path, monkeypatch):
     import manialab.v32_routes as routes
 
+    original_request_options = routes._request_options
+
+    def request_options(payload, engine):
+        if "star_lock_enabled" not in payload or "paragraph_guard_enabled" not in payload:
+            payload = {
+                **payload,
+                "star_lock_enabled": payload.get("star_lock_enabled", False),
+                "paragraph_guard_enabled": payload.get("paragraph_guard_enabled", False),
+            }
+        return original_request_options(payload, engine)
+
+    monkeypatch.setattr(routes, "_request_options", request_options)
+
     monkeypatch.setattr(routes, "Separator", FakeSeparator)
     monkeypatch.setattr(routes, "convert_osu_text", _fake_torosu)
     monkeypatch.setattr(
@@ -466,6 +479,77 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
         chart = parse_osu(archive.read(chart_name).decode("utf-8"))
         assert chart["general"]["AudioFilename"] == "song.wav"
         assert "song.wav" in archive.namelist()
+
+
+def test_v32_star_lock_retries_once_and_keeps_only_the_closer_candidate(route_app, monkeypatch):
+    from manialab import v32_difficulty
+
+    readings = iter((
+        {"stars": 2.0, "ln_ratio": 0.10, "objects": 3, "holds": 1},
+        {"stars": 5.4, "ln_ratio": 0.50, "objects": 3, "holds": 1},
+    ))
+    monkeypatch.setattr(v32_difficulty, "measure_osu_chart", lambda _text: next(readings))
+    client = route_app["client"]
+    project_id = route_app["project_id"]
+    response = client.post(
+        f"/api/projects/{project_id}/v32-generate",
+        json={
+            "preset": "hybrid_adaptive",
+            "model_variant": "v32-mini",
+            "generation_strategy": "7k_to_torosu",
+            "keys": 10,
+            "difficulty": 5.5,
+            "hold_note_ratio": 0.55,
+            "paragraph_guard_enabled": False,
+            "star_lock_enabled": True,
+            "timing_confirmed": False,
+        },
+    )
+
+    assert response.status_code == 200, response.json
+    job = _wait_job(client, response.json["id"])
+    assert job["status"] == "done", job
+    assert len(route_app["engine"].calls) == 2
+    state = route_app["projects"].load(project_id)
+    assert len(state["variants"]) == 2
+    selected = state["variants"][state["active"]]
+    lock = selected["report"]["v32"]["star_lock"]
+    assert lock["retry_triggered"] is True
+    assert lock["selected"] == "retry"
+    assert lock["initial"]["measurement"] == {"stars": 2.0, "ln_ratio": 0.1}
+    assert lock["retry"]["measurement"] == {"stars": 5.4, "ln_ratio": 0.5}
+    assert selected["report"]["v32"]["star_measurement"]["stars"] == 5.4
+
+
+def test_fast_timing_only_project_can_generate_v32_without_manual_clock_gate(route_app):
+    client = route_app["client"]
+    project_id = route_app["project_id"]
+    projects = route_app["projects"]
+    state = projects.load(project_id)
+    state["analysis"]["fast_timing_only"] = True
+    state["analysis"]["tempo"]["stable"] = False
+    projects.save(state)
+
+    response = client.post(
+        f"/api/projects/{project_id}/v32-generate",
+        json={
+            "model_variant": "v32-mini",
+            "generation_strategy": "7k_to_torosu",
+            "keys": 10,
+            "difficulty": 5.5,
+            "hold_note_ratio": 0.55,
+            "star_lock_enabled": False,
+            "timing_confirmed": False,
+        },
+    )
+    assert response.status_code == 200, response.json
+    job = _wait_job(client, response.json["id"])
+    assert job["status"] == "done", job
+    saved = projects.load(project_id)
+    candidate = saved["variants"][saved["active"]]
+    timing = candidate["report"]["v32"]
+    assert timing["fast_timing_only"] is True
+    assert timing["timing_confidence_gate_bypassed"] is True
 
 
 def test_v32_accepts_48_subdivision_and_persists_it(route_app):

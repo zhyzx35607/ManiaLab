@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from manialab.domain import Note, validate
+import manialab.v32_motifs as motifs
 from manialab.v32_motifs import apply_motifs, detect_repeated_motifs
 
 
@@ -121,12 +122,12 @@ def test_repeat_is_skipped_when_target_has_different_onset_rhythm():
     assert report["reused_sections"] == 0
 
 
-def test_mirror_mapping_skips_when_an_active_hold_crosses_phrase_boundary():
+def test_mirror_reuses_other_attacks_when_a_hold_crosses_phrase_boundary():
     notes = _phrase_notes(0, [0, 1, 2, 3, 0, 2, 4, 6]) + _phrase_notes(
         8, [4, 5, 6, 7, 1, 3, 5, 7]
     )
-    # A long note active at the target phrase boundary makes the whole phrase
-    # unsafe to copy; the engine skips rather than truncating the hold.
+    # A long note active at the target phrase boundary stays on its source
+    # lane, but must not prevent reuse of the phrase's other attacks.
     notes.append(Note(3_900, 4_100, 2, id="boundary-hold"))
     result, report = apply_motifs(
         notes,
@@ -138,9 +139,125 @@ def test_mirror_mapping_skips_when_an_active_hold_crosses_phrase_boundary():
         mode="mirror",
     )
 
-    assert [note.lane for note in result] == [note.lane for note in notes]
+    assert len(result) == len(notes)
+    assert [(note.id, note.start, note.end) for note in result] == [
+        (note.id, note.start, note.end) for note in notes
+    ]
+    assert [note.lane for note in result[:8]] == [note.lane for note in notes[:8]]
+    assert [note.lane for note in result[8:16]] != [note.lane for note in notes[8:16]]
+    boundary_index = next(i for i, note in enumerate(notes) if note.id == "boundary-hold")
+    assert result[boundary_index].lane == notes[boundary_index].lane
     assert report["skipped_boundary_holds"] >= 1
+    assert report["reused_sections"] == 1
+    assert validate(result, 8)["valid"]
+
+
+def test_loose_matching_reuses_only_attacks_within_35ms_and_preserves_notes(monkeypatch):
+    monkeypatch.setattr(motifs, "detect_repeated_motifs", lambda *_args, **_kwargs: [{
+        "source_start_ms": 0.0,
+        "target_start_ms": 4_000.0,
+        "phrase_beats": 8,
+        "similarity": .91,
+    }])
+    source = _phrase_notes(0, [0, 1, 2, 3, 0, 2, 4, 6])
+    target_starts = [4_000, 4_500, 5_030, 5_500, 6_000, 6_500, 7_036, 7_500]
+    target = [
+        Note(start, 8_100 if beat == 7 else start, lane, id=f"target-{beat}")
+        for beat, (start, lane) in enumerate(zip(target_starts, [1, 2, 3, 4, 1, 3, 5, 7]))
+    ]
+    target[-1].end = 8_100  # Crosses the phrase end at 8000ms.
+    original = source + target
+
+    result, report = apply_motifs(
+        original,
+        audio=_repeating_audio(bars=4),
+        sample_rate=8_000,
+        bpm=120,
+        offset_ms=0,
+        keycount=8,
+        mode="mirror",
+    )
+
+    assert [(note.id, note.start, note.end) for note in result] == [
+        (note.id, note.start, note.end) for note in original
+    ]
+    assert len(result) == len(original)
+    assert [note.lane for note in result[8:14]] == [7, 6, 5, 4, 7, 5]
+    assert [note.lane for note in result[14:]] == [5, 7]
+    assert report["reused_sections"] == 1
+    assert report["reused_onsets"] == 6
+    assert report["partial_sections"] == 1
+    assert report["skipped_boundary_holds"] >= 1
+    assert report["motifs"][0]["onset_match_ratio"] >= .65
+    assert report["onset_tolerance_ms"] == 35.0
+    assert validate(result, 8)["valid"]
+
+
+def test_matching_below_65_percent_does_not_change_a_phrase(monkeypatch):
+    monkeypatch.setattr(motifs, "detect_repeated_motifs", lambda *_args, **_kwargs: [{
+        "source_start_ms": 0.0,
+        "target_start_ms": 4_000.0,
+        "phrase_beats": 8,
+        "similarity": .91,
+    }])
+    source = _phrase_notes(0, [0, 1, 2, 3, 0, 2, 4, 6])
+    target = [
+        Note(start, start, lane, id=f"target-{beat}")
+        for beat, (start, lane) in enumerate(zip(
+            [4_000, 4_500, 5_000, 5_500, 6_000, 6_540, 7_040, 7_540],
+            [1, 2, 3, 4, 1, 3, 5, 7],
+        ))
+    ]
+    original = source + target
+
+    result, report = apply_motifs(
+        original,
+        audio=_repeating_audio(bars=4),
+        sample_rate=8_000,
+        bpm=120,
+        offset_ms=0,
+        keycount=8,
+        mode="repeat",
+    )
+
+    assert [note.lane for note in result] == [note.lane for note in original]
     assert report["reused_sections"] == 0
+    assert report["skipped_onset_mismatch"] == 1
+    assert report["motifs"][0]["onset_match_ratio"] == .625
+
+
+def test_unsafe_onset_is_skipped_without_discarding_other_safe_reuse(monkeypatch):
+    monkeypatch.setattr(motifs, "detect_repeated_motifs", lambda *_args, **_kwargs: [{
+        "source_start_ms": 0.0,
+        "target_start_ms": 4_000.0,
+        "phrase_beats": 8,
+        "similarity": .91,
+    }])
+    source = _phrase_notes(0, [0, 1, 2, 3, 0, 2, 4, 6])
+    target = _phrase_notes(8, [1, 2, 3, 4, 1, 3, 5, 7])
+    blocker = Note(4_530, 4_530, 6, id="jack-blocker")
+    original = source + target + [blocker]
+
+    result, report = apply_motifs(
+        original,
+        audio=_repeating_audio(bars=4),
+        sample_rate=8_000,
+        bpm=120,
+        offset_ms=0,
+        keycount=8,
+        mode="mirror",
+    )
+
+    assert result[9].lane == target[1].lane
+    assert result[8].lane == 7
+    assert report["reused_sections"] == 1
+    assert report["reused_onsets"] == 7
+    assert report["skipped_conflicts"] >= 1
+    assert len(result) == len(original)
+    assert [(note.id, note.start, note.end) for note in result] == [
+        (note.id, note.start, note.end) for note in original
+    ]
+    assert validate(result, 8)["valid"]
 
 
 def test_off_mode_does_not_decode_or_change_notes():

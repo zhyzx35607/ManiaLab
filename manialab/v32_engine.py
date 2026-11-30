@@ -15,6 +15,7 @@ from .v32_device import DevicePlan, select_device_plan
 from .v32_process import run_owned_command
 from .v32_runtime import V32Runtime
 from .task_errors import UserVisibleTaskError
+from .v32_descriptors import build_v32_descriptors, hydra_descriptor_list
 
 
 MODEL_SPECS = {
@@ -378,12 +379,19 @@ class V32Engine:
         hold_note_ratio: float,
         mania_column_temperature: float,
         lora_path: str | Path | None,
-        cfg_scale: float = 1.0,
+        cfg_scale: float = 1.6,
         device: str = "auto",
         keys: int = 10,
         torosu_keep_jacks: bool = True,
         torosu_ln_mode: str = "keep",
         preset: str | None = None,
+        descriptors=None,
+        negative_descriptors=None,
+        year: int = 2024,
+        key_style: str = "auto",
+        symmetrical: bool = False,
+        positive_descriptors=None,
+        negative_filters_enabled: bool = True,
     ) -> dict:
         V32Engine._model_spec(model_variant)
         if type(keys) is not int or keys not in range(6, 11):
@@ -422,6 +430,28 @@ class V32Engine:
             from .presets import canonical_preset_id
 
             preset = canonical_preset_id(preset)
+        if type(year) is not int or year != 2024:
+            raise ValueError("V32 beta.6 仅支持固定 year=2024")
+        style_defaults = build_v32_descriptors(
+            key_style,
+            preset=preset or "hybrid_adaptive",
+            torosu_ln_mode=torosu_ln_mode,
+            symmetrical=symmetrical,
+            positive_descriptors=positive_descriptors,
+            negative_filters_enabled=negative_filters_enabled,
+        )
+        descriptors = (
+            tuple(style_defaults["descriptors"])
+            if descriptors is None else descriptors
+        )
+        negative_descriptors = (
+            tuple(style_defaults["negative_descriptors"])
+            if negative_descriptors is None else negative_descriptors
+        )
+        hydra_descriptor_list(descriptors)
+        hydra_descriptor_list(negative_descriptors)
+        descriptors = tuple(descriptors)
+        negative_descriptors = tuple(negative_descriptors)
         for name, value, low, high in (
             ("difficulty", difficulty, 0, 15),
             ("cfg_scale", cfg_scale, 0.5, 3.0),
@@ -454,6 +484,10 @@ class V32Engine:
             "preset": preset,
             "difficulty": float(difficulty),
             "cfg_scale": float(cfg_scale),
+            "descriptors": descriptors,
+            "negative_descriptors": negative_descriptors,
+            "year": year,
+            "key_style": key_style,
             "hold_note_ratio": float(hold_note_ratio),
             "mania_column_temperature": float(mania_column_temperature),
             "lora_path": normalized_lora,
@@ -471,13 +505,22 @@ class V32Engine:
         keycount: int,
         difficulty: float,
         hold_note_ratio: float,
-        cfg_scale: float = 1.0,
+        cfg_scale: float = 1.6,
         mania_column_temperature: float = 0.8,
         lora_path: str | Path | None = None,
         device_plan: DevicePlan,
         start_ms: int = 0,
         end_ms: int | None = None,
         seed: int = 20261126,
+        descriptors=None,
+        negative_descriptors=None,
+        year: int = 2024,
+        key_style: str = "auto",
+        preset: str | None = None,
+        torosu_ln_mode: str = "keep",
+        symmetrical: bool = False,
+        positive_descriptors=None,
+        negative_filters_enabled: bool = True,
     ) -> list[str]:
         spec = self._model_spec(model_variant)
         if type(keycount) is not int or keycount not in range(6, 11):
@@ -496,6 +539,22 @@ class V32Engine:
             raise ValueError("hold_note_ratio 必须在 0–0.85 之间")
         if not math.isfinite(mania_column_temperature) or not 0.1 <= mania_column_temperature <= 2:
             raise ValueError("mania_column_temperature 必须在 0.1–2 之间")
+        if type(year) is not int or year != 2024:
+            raise ValueError("V32 beta.6 仅支持固定 year=2024")
+        style_defaults = build_v32_descriptors(
+            key_style,
+            preset=preset or "hybrid_adaptive",
+            torosu_ln_mode=torosu_ln_mode,
+            symmetrical=symmetrical,
+            positive_descriptors=positive_descriptors,
+            negative_filters_enabled=negative_filters_enabled,
+        )
+        if descriptors is None:
+            descriptors = style_defaults["descriptors"]
+        if negative_descriptors is None:
+            negative_descriptors = style_defaults["negative_descriptors"]
+        descriptor_arg = hydra_descriptor_list(descriptors)
+        negative_descriptor_arg = hydra_descriptor_list(negative_descriptors)
 
         def hydra_path(value: str | Path) -> str:
             return json.dumps(Path(value).resolve().as_posix(), ensure_ascii=False)
@@ -514,6 +573,9 @@ class V32Engine:
             f"hold_note_ratio={hold_note_ratio:.4f}",
             f"difficulty={difficulty:.3f}",
             f"cfg_scale={cfg_scale:.3f}",
+            f"year={year}",
+            f"descriptors={descriptor_arg}",
+            f"negative_descriptors={negative_descriptor_arg}",
             f"mania_column_temperature={mania_column_temperature:.3f}",
             f"device={device_plan.device}",
             f"precision={device_plan.precision}",
@@ -767,7 +829,7 @@ class V32Engine:
         keycount: int,
         difficulty: float,
         hold_note_ratio: float,
-        cfg_scale: float = 1.0,
+        cfg_scale: float = 1.6,
         mania_column_temperature: float = 0.8,
         lora_path: str | Path | None = None,
         device: str = "auto",
@@ -783,6 +845,13 @@ class V32Engine:
         torosu_keep_jacks: bool = True,
         torosu_ln_mode: str = "keep",
         preset: str | None = None,
+        descriptors=None,
+        negative_descriptors=None,
+        year: int = 2024,
+        key_style: str = "auto",
+        symmetrical: bool = False,
+        positive_descriptors=None,
+        negative_filters_enabled: bool = True,
     ) -> dict:
         if generation_strategy is None:
             generation_strategy = "native"
@@ -801,6 +870,13 @@ class V32Engine:
             torosu_keep_jacks=torosu_keep_jacks,
             torosu_ln_mode=torosu_ln_mode,
             preset=preset,
+            descriptors=descriptors,
+            negative_descriptors=negative_descriptors,
+            year=year,
+            key_style=key_style,
+            symmetrical=symmetrical,
+            positive_descriptors=positive_descriptors,
+            negative_filters_enabled=negative_filters_enabled,
         )
         if not (self.mapper_repo / "inference.py").is_file():
             raise UserVisibleTaskError(
@@ -838,6 +914,15 @@ class V32Engine:
             start_ms=start_ms,
             end_ms=end_ms,
             seed=seed,
+            descriptors=options["descriptors"],
+            negative_descriptors=options["negative_descriptors"],
+            year=options["year"],
+            key_style=options["key_style"],
+            preset=options["preset"],
+            torosu_ln_mode=options["torosu_ln_mode"],
+            symmetrical=symmetrical,
+            positive_descriptors=positive_descriptors,
+            negative_filters_enabled=negative_filters_enabled,
         )
         env = self._runtime_environment(create=True)
         env.update(
@@ -894,6 +979,11 @@ class V32Engine:
             ),
             "lora_loaded": lora_loaded,
             "lora_path": str(options["lora_path"]) if options["lora_path"] else None,
+            "descriptors": list(options["descriptors"]),
+            "negative_descriptors": list(options["negative_descriptors"]),
+            "year": options["year"],
+            "key_style": options["key_style"],
+            "cfg_scale": options["cfg_scale"],
             "generation_strategy": options["generation_strategy"],
             "model_keycount": options["model_keycount"],
             "keys": options["keys"],

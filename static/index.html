@@ -41,8 +41,7 @@
       </div>
     </header>
     <div class="notice">
-      本地深度分析：四／六声部分离 → 起音与持续段 → 拍线校准 → LN 取舍 →
-      连续键型搜索。先检查采音，再比较编排。
+      导歌秒测拍线 → 选键型与星数 → 一键生成与导出。切回传统 CPU 引擎可运行完整采音分析。
     </div>
     <main>
       <aside class="left">
@@ -70,9 +69,16 @@
             <summary>20 首批量出谱包 <span>串行生成 · 单首落盘 · 可恢复</span></summary>
             <p class="muted compact">批量分析最多同时处理 2 首；V32 生成逐首串行，完成结果立即保存。刷新页面或重启后可恢复并仅续跑未完成歌曲。</p>
             <label class="batch-drop">选择 2–20 首音频<input id="batchFiles" type="file" multiple accept=".mp3,.wav,.flac,.ogg,.m4a,.opus,.aac"></label>
+            <label class="field">批量生成引擎<select id="batchEngine">
+              <option value="v32-mini" selected>V32-mini · 极速拍线</option>
+              <option value="v32">V32 旗舰版 · 极速拍线</option>
+              <option value="traditional">传统 CPU · 完整采音</option>
+            </select></label>
+            <p id="batchFastTimingNote" class="muted compact">V32 仅测 BPM / Offset 与波形，不运行 Basic Pitch；需要完整采音时切换传统 CPU。</p>
             <label class="check"><input id="batchMetadataEnrich" type="checkbox" /> 联网补全译名与标签（发送曲名和歌手）</label>
             <p id="batchFileSummary" class="muted compact" aria-live="polite">尚未选择歌曲。</p>
-            <button id="batchAnalyze" class="secondary full" disabled>导入并开始批量分析</button>
+            <button id="batchAnalyze" class="secondary full" disabled>导入并开始批量极速测拍线</button>
+            <button id="batchCompleteAnalysis" class="quiet full hidden" type="button">为这些歌曲补跑完整传统采音</button>
             <div id="batchStatus" class="batch-status" role="status" aria-live="polite"></div>
             <div id="batchGenerateControls" class="batch-generate hidden">
               <p class="batch-subheading">统一生成设置</p>
@@ -90,11 +96,6 @@
                 </select></label>
                 <label class="field">键型预设<select id="batchKeyLayout">
                   <option value="10k_5_5">10K · 5+5</option>
-                </select></label>
-                <label class="field">生成引擎<select id="batchEngine">
-                  <option value="v32-mini" selected>V32-mini · 推荐</option>
-                  <option value="v32">V32 旗舰版</option>
-                  <option value="traditional">传统 CPU</option>
                 </select></label>
               </div>
               <label class="field">V32 生成路线<select id="batchStrategy">
@@ -115,7 +116,7 @@
               </select></label>
               <div class="batch-options">
                 <label class="field">目标难度 / 星<input id="batchDifficulty" type="number" min="0" max="15" step=".1" value="5.5" /></label>
-                <label class="field">CFG 防发散<input id="batchCfgScale" type="number" min="0.5" max="3" step=".1" value="1" /></label>
+                <label class="field">CFG 防发散<input id="batchCfgScale" type="number" min="0.5" max="3" step=".1" value="1.6" /></label>
                 <label class="field">LoRA<select id="batchLora"><option value="">不挂载 LoRA</option></select></label>
                 <label class="field">减胶囊<select id="batchAntiCapsuleMode">
                   <option value="off">关闭</option><option value="moderate" selected>适度分散 · 推荐</option><option value="strong">强力分散</option>
@@ -124,6 +125,24 @@
                   <option value="off">关闭</option><option value="mirror" selected>复用与镜像 · 推荐</option><option value="repeat">严格复用</option>
                 </select></label>
               </div>
+              <div class="batch-options v32-native-controls">
+                <label class="field">V32 原生键型<select id="batchKeyStyle">
+                  <option value="auto" selected>跟随预设</option>
+                  <option value="ln_release">放手 · LN Release</option><option value="ln_coordination">协调 · LN Coordination</option>
+                  <option value="ln_density">密度 · LN Density</option><option value="ln_mixed">混合 LN</option>
+                  <option value="chordjack">叠键 · Chordjack</option><option value="speedjack">高速叠 · Speedjack</option>
+                  <option value="jumpstream">跳切 · Jumpstream</option><option value="handstream">手切 · Handstream</option>
+                  <option value="chordstream">多押切 · Chordstream</option><option value="generic_hybrid">综合混合</option>
+                  <option value="technical_hybrid">技术混合</option>
+                </select></label>
+                <label class="check"><input id="batchPositiveRepetition" type="checkbox" checked />反复记忆点</label>
+                <label class="check"><input id="batchPositiveClean" type="checkbox" checked />干净清爽</label>
+                <label class="check"><input id="batchPositiveProgression" type="checkbox" checked />段落递进</label>
+                <label class="check"><input id="batchSymmetrical" type="checkbox" />对称配置</label>
+                <label class="check"><input id="batchSafetyFilters" type="checkbox" checked />屏蔽杂乱、混乱与非 FLN 反键</label>
+              </div>
+              <label class="check v32-native-controls"><input id="batchStarLockEnabled" type="checkbox" checked />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
+              <label class="check v32-native-controls"><input id="batchParagraphGuardEnabled" type="checkbox" checked />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
               <label class="check batch-timing-confirm"><input id="batchLeakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
               <label class="range-field">LN 条件比例 <output id="batchHoldRatioOut">30%</output>
                 <input id="batchHoldRatio" type="range" min="0" max=".85" step=".05" value=".3" />
@@ -174,7 +193,8 @@
             </select></label
           >
           <p id="separationStatus" class="muted">检查四声部组件…</p>
-          <button id="analyze" class="primary full">分析音频</button>
+          <button id="analyze" class="primary full">V32 极速测拍线</button>
+          <p id="fastTimingNote" class="muted compact">仅估计 BPM / Offset 与波形；不运行 Basic Pitch。切换传统 CPU 引擎后可运行完整采音。</p>
           <div class="tempo">
             <label class="field"
               >BPM（估计）<input
@@ -761,7 +781,23 @@
                 <option value="more-dense">more-dense</option>
               </select></label>
               <label class="field">目标难度 / 星<input id="v32Difficulty" type="number" min="0" max="15" step=".1" value="5.5" /></label>
-              <label class="field">CFG 防发散<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1" /></label>
+              <label class="field">CFG 防发散<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1.6" /></label>
+              </div>
+              <div class="v32-options v32-native-controls">
+                <label class="field">原生键型<select id="v32KeyStyle">
+                  <option value="auto" selected>跟随预设</option>
+                  <option value="ln_release">放手 · LN Release</option><option value="ln_coordination">协调 · LN Coordination</option>
+                  <option value="ln_density">密度 · LN Density</option><option value="ln_mixed">混合 LN</option>
+                  <option value="chordjack">叠键 · Chordjack</option><option value="speedjack">高速叠 · Speedjack</option>
+                  <option value="jumpstream">跳切 · Jumpstream</option><option value="handstream">手切 · Handstream</option>
+                  <option value="chordstream">多押切 · Chordstream</option><option value="generic_hybrid">综合混合</option>
+                  <option value="technical_hybrid">技术混合</option>
+                </select></label>
+                <label class="check"><input id="v32PositiveRepetition" type="checkbox" checked />反复记忆点</label>
+                <label class="check"><input id="v32PositiveClean" type="checkbox" checked />干净清爽</label>
+                <label class="check"><input id="v32PositiveProgression" type="checkbox" checked />段落递进</label>
+                <label class="check"><input id="v32Symmetrical" type="checkbox" />对称配置</label>
+                <label class="check"><input id="v32SafetyFilters" type="checkbox" checked />屏蔽杂乱、混乱与非 FLN 反键</label>
               </div>
               <label class="range-field">LN 比例 <output id="v32HoldRatioOut">55%</output>
                 <input id="v32HoldRatio" type="range" min="0" max=".85" step=".05" value=".55" />
@@ -781,6 +817,8 @@
                 </select></label>
               </div>
               <label class="check"><input id="leakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
+              <label class="check v32-native-controls"><input id="starLockEnabled" type="checkbox" checked />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
+              <label class="check v32-native-controls"><input id="paragraphGuardEnabled" type="checkbox" checked />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
               <label class="field">本机 LoRA<select id="v32LoraSelect"><option value="">不挂载 LoRA</option></select></label>
               <button id="refreshLoras" class="quiet full" type="button">刷新本机 LoRA</button>
               <label class="field">自定义 LoRA 路径（可选）<input id="v32LoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>

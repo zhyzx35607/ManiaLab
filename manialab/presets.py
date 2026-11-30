@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .arrange_config import DEFAULT_KEY_LAYOUTS, TOROSU_PLAYSTYLES
+from .v32_descriptors import build_v32_descriptors
 
 
 DEFAULT_PRESET = "hybrid_adaptive"
@@ -30,6 +31,7 @@ _PRESET_REGISTRY = {
             "model_variant": "v32-mini",
             "generation_strategy": "7k_to_torosu",
             "difficulty": 5.5,
+            "cfg_scale": 1.6,
             "hold_note_ratio": 0.12,
             "mania_column_temperature": 1.0,
         },
@@ -56,6 +58,7 @@ _PRESET_REGISTRY = {
             "model_variant": "v32-mini",
             "generation_strategy": "7k_to_torosu",
             "difficulty": 5.5,
+            "cfg_scale": 1.6,
             "hold_note_ratio": 0.12,
             "mania_column_temperature": 1.0,
         },
@@ -82,6 +85,7 @@ _PRESET_REGISTRY = {
             "model_variant": "v32-mini",
             "generation_strategy": "7k_to_torosu",
             "difficulty": 5.5,
+            "cfg_scale": 1.6,
             "hold_note_ratio": 0.3,
             "mania_column_temperature": 1.0,
         },
@@ -108,6 +112,7 @@ _PRESET_REGISTRY = {
             "model_variant": "v32-mini",
             "generation_strategy": "7k_to_torosu",
             "difficulty": 5.5,
+            "cfg_scale": 1.6,
             "hold_note_ratio": 0.55,
             "mania_column_temperature": 0.8,
         },
@@ -265,11 +270,16 @@ def v32_preset_options(
     keys: int = 10,
     model_variant: str | None = None,
     difficulty: float | None = None,
+    cfg_scale: float | None = None,
     hold_note_ratio: float | None = None,
     mania_column_temperature: float | None = None,
     torosu_density: str | None = None,
     torosu_keep_jacks: bool | None = None,
     torosu_ln_mode: str | None = None,
+    key_style: str = "auto",
+    symmetrical: bool = False,
+    positive_descriptors=None,
+    negative_filters_enabled: bool = True,
 ) -> dict:
     """Build V32 request fields from the canonical preset and user overrides."""
     if type(keys) is not int or keys not in DEFAULT_KEY_LAYOUTS:
@@ -282,10 +292,21 @@ def v32_preset_options(
         values["model_variant"] = model_variant
     if difficulty is not None:
         values["difficulty"] = difficulty
+    if cfg_scale is not None:
+        values["cfg_scale"] = cfg_scale
     if hold_note_ratio is not None:
         values["hold_note_ratio"] = hold_note_ratio
     if mania_column_temperature is not None:
         values["mania_column_temperature"] = mania_column_temperature
+    ln_mode = torosu_ln_mode if torosu_ln_mode is not None else preset["torosu"]["ln_mode"]
+    descriptors = build_v32_descriptors(
+        key_style,
+        preset=preset["id"],
+        torosu_ln_mode=ln_mode,
+        symmetrical=symmetrical,
+        positive_descriptors=positive_descriptors,
+        negative_filters_enabled=negative_filters_enabled,
+    )
     values.update(
         keys=keys,
         preset=preset["id"],
@@ -297,10 +318,10 @@ def v32_preset_options(
             if torosu_keep_jacks is not None
             else preset["torosu"]["keep_jacks"]
         ),
-        torosu_ln_mode=(
-            torosu_ln_mode
-            if torosu_ln_mode is not None
-            else preset["torosu"]["ln_mode"]
-        ),
+        torosu_ln_mode=ln_mode,
+        key_style=descriptors["key_style"],
+        descriptors=list(descriptors["descriptors"]),
+        negative_descriptors=list(descriptors["negative_descriptors"]),
+        year=descriptors["year"],
     )
     return values

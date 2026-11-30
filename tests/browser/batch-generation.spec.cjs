@@ -124,6 +124,8 @@ test('changing to a different rice preset shows the existing candidate as stale 
   await page.goto('/');
   await expect(page.locator('#recent option')).toContainText(['UI onset stale']);
   await page.locator('#recent').selectOption({label:'UI onset stale'});
+  await expect(page.locator('#projectTitle')).toHaveText('UI onset stale');
+  await page.locator('#singleEngine').selectOption('traditional');
   await page.locator('#preset').selectOption('hybrid_adaptive');
   await page.locator('#timingConfirmed').check();
   await page.locator('#generate').click();
