@@ -68,6 +68,11 @@ test('V32 controls submit the selected model and generation settings through the
   await page.locator('#v32HoldRatio').fill('0.65');
   await page.locator('#v32Temperature').fill('1.3');
   await page.locator('#v32LoraPath').fill('models/10k-lora');
+  await page.route('**/api/v32/lora-check', route => route.fulfill({
+    json: { base_model: 'v32-mini', compatible: true },
+  }));
+  await page.locator('#verifySingleLora').click();
+  await expect(page.locator('#v32Generate')).toBeEnabled();
 
   await page.locator('#v32Generate').click();
 
@@ -79,13 +84,16 @@ test('V32 controls submit the selected model and generation settings through the
     key_layout: '7k_3_1_3',
     bpm: 120,
     offset: 0,
-    division: 4,
+    division: 48,
     audio_shift_ms: 0,
     model_variant: 'v32-mini',
     generation_strategy: 'native',
     torosu_density: 'more-dense',
     torosu_keep_jacks: true,
     torosu_ln_mode: 'keep',
+    anti_capsule_mode: 'moderate',
+    motif_mode: 'mirror',
+    leak_radar: false,
     difficulty: 6.2,
     cfg_scale: 1.4,
     hold_note_ratio: 0.65,

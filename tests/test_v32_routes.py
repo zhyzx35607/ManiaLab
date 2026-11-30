@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import io
+import json
 from datetime import timedelta
 from pathlib import Path
 import threading
@@ -15,13 +16,18 @@ import pytest
 from flask import Flask, jsonify
 
 from manialab.audio_cache import sha256_file
-from manialab.domain import Note, export_osu, parse_osu
+from manialab.domain import Note, export_osu, parse_osu, sections, values
 from manialab.export_routes import register_export_routes
 from manialab.separation import PROFILES
 from manialab.storage import Projects as ProjectStore
 from manialab.task_service import ProjectTasks
 from manialab.v32_engine import MODEL_SPECS, V32Engine
-from manialab.v32_routes import build_v32_operation, register_v32_routes, scan_local_loras
+from manialab.v32_routes import (
+    build_v32_operation,
+    detect_leak_radar_bookmarks,
+    register_v32_routes,
+    scan_local_loras,
+)
 from manialab.task_errors import UserVisibleTaskError
 
 
@@ -291,7 +297,6 @@ def route_app(tmp_path, monkeypatch):
                 state["analysis"]["tempo"]["stable"]
                 and bpm == 120
                 and offset == 0
-                and division == 4
                 and audio_shift_ms == 0
             ),
         }
@@ -426,6 +431,9 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
     assert route_app["engine"].calls[0]["target_keycount"] == 10
     assert route_app["engine"].calls[0]["reference_keys"] == 7
     assert route_app["engine"].calls[0]["reference_note_count"] == 1
+    assert Path(route_app["engine"].calls[0]["audio_path"]) == (
+        route_app["projects"].path(project_id) / "files" / "song.wav"
+    )
 
     saved = route_app["projects"].load(project_id)
     assert saved["active"] == 1
@@ -439,6 +447,12 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
     assert candidate["report"]["v32"]["collision_cleanup"]["removed_objects"] == 0
     assert candidate["report"]["grid"]["off_grid"] == 0
     assert candidate["report"]["v32"]["torosu"]["keep_jacks"] is True
+    assert candidate["report"]["v32"]["audio_input"] == "original_source"
+    assert candidate["report"]["v32"]["upstream_audio_preprocessing"] == (
+        "16 kHz mono (Mapperatorinator model input)"
+    )
+    assert candidate["report"]["v32"]["postprocess"]["motif"]["mode"] == "mirror"
+    assert candidate["report"]["v32"]["postprocess"]["anti_capsule"]["mode"] == "moderate"
 
     osu_response = client.get(f"/api/projects/{project_id}/export/osu")
     assert osu_response.status_code == 200, osu_response.json
@@ -452,6 +466,78 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
         chart = parse_osu(archive.read(chart_name).decode("utf-8"))
         assert chart["general"]["AudioFilename"] == "song.wav"
         assert "song.wav" in archive.namelist()
+
+
+def test_v32_accepts_48_subdivision_and_persists_it(route_app):
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32-generate",
+        json={"division": 48},
+    )
+
+    assert response.status_code == 200, response.json
+    job = _wait_job(route_app["client"], response.json["id"])
+    assert job["status"] == "done", job
+    candidate = route_app["projects"].load(route_app["project_id"])["variants"][-1]
+    assert candidate["division"] == 48
+    assert candidate["report"]["grid"]["off_grid"] == 0
+
+
+def test_v32_rejects_lora_with_wrong_base_model_before_queueing(route_app, tmp_path):
+    adapter = tmp_path / "mini-adapter"
+    adapter.mkdir()
+    (adapter / "lora-manifest.json").write_text(
+        json.dumps({"base_model": {"variant": "v32-mini"}}),
+        encoding="utf-8",
+    )
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32-generate",
+        json={"model_variant": "v32", "lora_path": str(adapter)},
+    )
+
+    assert response.status_code == 400
+    assert "使用 v32-mini 底座" in response.json["error"]
+    assert "当前引擎为 v32" in response.json["error"]
+    assert not route_app["tasks"].has_active()
+    assert route_app["engine"].calls == []
+
+
+def test_v32_rejects_lora_without_verifiable_base_manifest_before_queueing(route_app, tmp_path):
+    adapter = tmp_path / "legacy-adapter"
+    adapter.mkdir()
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32-generate",
+        json={"model_variant": "v32-mini", "lora_path": str(adapter)},
+    )
+
+    assert response.status_code == 400
+    assert "缺少 lora-manifest.json" in response.json["error"]
+    assert not route_app["tasks"].has_active()
+    assert route_app["engine"].calls == []
+
+
+def test_custom_lora_base_check_returns_match_status_without_queueing(route_app, tmp_path):
+    adapter = tmp_path / "checked-adapter"
+    adapter.mkdir()
+    (adapter / "lora-manifest.json").write_text(
+        json.dumps({"base_model": {"variant": "v32-mini"}}),
+        encoding="utf-8",
+    )
+
+    matching = route_app["client"].post(
+        "/api/v32/lora-check",
+        json={"path": str(adapter), "model_variant": "v32-mini"},
+    )
+    mismatching = route_app["client"].post(
+        "/api/v32/lora-check",
+        json={"path": str(adapter), "model_variant": "v32"},
+    )
+
+    assert matching.status_code == 200
+    assert matching.json == {"base_model": "v32-mini", "compatible": True}
+    assert mismatching.status_code == 200
+    assert mismatching.json == {"base_model": "v32-mini", "compatible": False}
+    assert not route_app["tasks"].has_active()
+    assert route_app["engine"].calls == []
 
 
 def test_v32_7k_inference_is_reused_for_multiple_target_keysets(route_app):
@@ -491,6 +577,7 @@ def test_v32_7k_inference_is_reused_for_multiple_target_keysets(route_app):
         if item.get("candidate_id") != "a" * 32
     ]
     assert [item["settings"]["keys"] for item in generated] == [7, 10]
+    assert all(item.get("leak_radar_bookmarks") == [] for item in generated)
     assert generated[0]["report"]["v32"]["torosu"]["retained_model_7k"] is True
     assert all(item["report"]["v32"]["difficulty"] == 15.0 for item in generated)
     assert all(item["report"]["v32"]["cfg_scale"] == 1.4 for item in generated)
@@ -579,6 +666,9 @@ def test_v32_runtime_install_uses_shared_task_queue(route_app):
         {"offset": 600001},
         {"division": True},
         {"division": 5},
+        {"anti_capsule_mode": "max"},
+        {"motif_mode": "copy-all"},
+        {"leak_radar": 1},
         {"audio_shift_ms": 101},
         {"unexpected": True},
     ],
@@ -591,6 +681,63 @@ def test_v32_rejects_invalid_requests_before_queueing(route_app, payload):
     assert response.status_code == 400
     assert not route_app["tasks"].has_active()
     assert route_app["engine"].calls == []
+
+
+def test_leak_radar_bookmarks_sustained_energy_inside_long_chart_gap():
+    sample_rate = 22_050
+    samples = np.zeros(sample_rate * 2, dtype=np.float32)
+    start, end = round(.7 * sample_rate), round(1.2 * sample_rate)
+    samples[start:end] = .6 * np.sin(
+        2 * np.pi * 440 * np.arange(end - start) / sample_rate
+    )
+    notes = [Note(0, 400, 0), Note(1600, 1600, 1)]
+
+    report = detect_leak_radar_bookmarks(samples, sample_rate, notes)
+
+    assert report["examined_gaps"] >= 1
+    assert report["bookmarks"]
+    assert any(700 <= bookmark <= 1200 for bookmark in report["bookmarks"])
+
+
+def test_leak_radar_ignores_quiet_long_gap():
+    report = detect_leak_radar_bookmarks(
+        np.zeros(22_050 * 2, dtype=np.float32),
+        22_050,
+        [Note(0, 400, 0), Note(1600, 1600, 1)],
+    )
+
+    assert report["bookmarks"] == []
+
+
+def test_leak_radar_writes_editor_bookmarks_and_candidate_report(route_app, monkeypatch):
+    import manialab.v32_routes as routes
+
+    sample_rate = 22_050
+    samples = np.zeros(sample_rate * 4, dtype=np.float32)
+    start, end = round(2.0 * sample_rate), round(3.0 * sample_rate)
+    samples[start:end] = .6 * np.sin(
+        2 * np.pi * 440 * np.arange(end - start) / sample_rate
+    )
+    monkeypatch.setattr(routes, "decode", lambda *_args, **_kwargs: samples)
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32-generate",
+        json={"leak_radar": True},
+    )
+    assert response.status_code == 200, response.json
+    job = _wait_job(route_app["client"], response.json["id"])
+    assert job["status"] == "done", job
+
+    candidate = route_app["projects"].load(route_app["project_id"])["variants"][-1]
+    report = candidate["report"]["v32"]["leak_radar"]
+    exported = route_app["client"].get(
+        f"/api/projects/{route_app['project_id']}/export/osu"
+    )
+    assert exported.status_code == 200
+    editor = values(sections(exported.data.decode("utf-8")).get("Editor", []))
+    bookmarks = [int(value) for value in editor.get("Bookmarks", "").split(",") if value]
+    assert report["enabled"] is True
+    assert report["bookmarks_written"] == len(bookmarks) > 0
+    assert any(2000 <= bookmark <= 3000 for bookmark in bookmarks)
 
 
 def test_v32_rejects_unavailable_runtime_and_unconfirmed_unstable_timing(route_app):

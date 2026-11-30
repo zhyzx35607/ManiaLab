@@ -25,7 +25,7 @@ from .timing_fitting import (
     refit_offset,
 )
 
-DIVISIONS = (3, 4, 6, 8, 12, 16)
+DIVISIONS = (3, 4, 6, 8, 12, 16, 48)
 TEMPO_AMBIGUITY_METER_SUPPORT_MARGIN = .2
 PRECISE_BPM_DEDUP_TOLERANCE = .001
 

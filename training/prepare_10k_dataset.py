@@ -1633,6 +1633,8 @@ def _sayobot_search_options(
     *,
     page_size: int,
     max_pages_per_query: int,
+    high_star: bool = False,
+    high_star_threshold: float = 5.5,
 ) -> dict[str, Any]:
     if tier not in ("tier2", "tier3") or keycount not in SUPPORTED_KEYCOUNTS:
         raise ValueError("Sayobot source tier or keycount is unsupported")
@@ -1642,6 +1644,27 @@ def _sayobot_search_options(
         "page_size": page_size,
         "max_pages_per_query": max_pages_per_query,
     }
+    if high_star and tier == "tier3":
+        # Ranked/Loved mapsets often expose their mania difficulty names in the
+        # search index. Probe common difficulty labels before the broad keycount
+        # aliases, then apply the exact star threshold against mapset details.
+        star_floor = max(1, math.floor(high_star_threshold))
+        targeted = tuple(
+            f"{keyword} {label}"
+            for label in ("Insane", "Expert", "Another", "Challenge")
+            for keyword in KEYCOUNT_KEYWORDS[keycount]
+        )
+        star_terms = tuple(
+            f"{keyword} {stars} star"
+            for stars in range(star_floor, min(15, star_floor + 4) + 1)
+            for keyword in KEYCOUNT_KEYWORDS[keycount]
+        )
+        options["keywords"] = tuple(dict.fromkeys((
+            *targeted,
+            *star_terms,
+            *KEYCOUNT_KEYWORDS[keycount],
+            "",
+        )))
     if tier == "tier2":
         options["statuses"] = TIER2_STATUSES
         options["keywords"] = (
@@ -2072,6 +2095,8 @@ def build_dataset(
                 search_options = _sayobot_search_options(
                     "tier3", keycount, page_size=page_size,
                     max_pages_per_query=max_pages_per_query,
+                    high_star=True,
+                    high_star_threshold=high_star_threshold,
                 )
                 for candidate in client.iter_search(**search_options):
                     if high_star_accepted >= high_star_target_sets:

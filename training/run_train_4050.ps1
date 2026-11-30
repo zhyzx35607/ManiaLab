@@ -125,7 +125,7 @@ if (Test-Path -LiteralPath (Join-Path $bundledSource "inference.py") -PathType L
 } elseif (Test-Path -LiteralPath (Join-Path $localSource "inference.py") -PathType Leaf) {
     $env:MANIALAB_MAPPER_REPO = $localSource
 }
-$modelName = if ($Model -eq "v32-mini") { "Mapperatorinator-v32-mini-7807f0d" } else { "Mapperatorinator-v32" }
+$modelName = if ($Model -eq "v32-mini") { "Mapperatorinator-v32-mini-7807f0d" } else { "Mapperatorinator-v32-74f2258" }
 $modelCheckpoint = Join-Path $env:MANIALAB_V32_MODEL_CACHE "$modelName\gamemode=3"
 $modelFiles = @("config.json", "generation_config.json", "model.safetensors", "tokenizer.json")
 $modelReady = @($modelFiles | ForEach-Object { Test-Path -LiteralPath (Join-Path $modelCheckpoint $_) -PathType Leaf } | Where-Object { -not $_ }).Count -eq 0

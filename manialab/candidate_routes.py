@@ -261,6 +261,15 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         )
         if selected_ln_mode not in ("keep", "fln", "short_ln"):
             raise ValueError("Torosu LN 模式无效")
+        anti_capsule_mode = payload.get("anti_capsule_mode", "moderate")
+        if anti_capsule_mode not in ("off", "moderate", "strong"):
+            raise ValueError("减胶囊档位必须为 off、moderate 或 strong")
+        motif_mode = payload.get("motif_mode", "mirror")
+        if motif_mode not in ("off", "mirror", "repeat"):
+            raise ValueError("乐段记忆点模式必须为 off、mirror 或 repeat")
+        leak_radar = payload.get("leak_radar", False)
+        if type(leak_radar) is not bool:
+            raise ValueError("疑似漏音书签雷达选项必须为布尔值")
         settings_by_key = {}
         for keycount in keysets:
             settings = legacy_generation_settings(
@@ -322,6 +331,9 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 "torosu_density": selected_density,
                 "torosu_keep_jacks": preset_definition["torosu"]["keep_jacks"],
                 "torosu_ln_mode": selected_ln_mode,
+                "anti_capsule_mode": anti_capsule_mode,
+                "motif_mode": motif_mode,
+                "leak_radar": leak_radar,
                 "lora_path": payload.get("lora_path"),
                 "timing": timing_payload,
                 "shared": shared_settings,
@@ -379,6 +391,9 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     "torosu_density": selected_density,
                     "torosu_keep_jacks": preset_definition["torosu"]["keep_jacks"],
                     "torosu_ln_mode": selected_ln_mode,
+                    "anti_capsule_mode": anti_capsule_mode,
+                    "motif_mode": motif_mode,
+                    "leak_radar": leak_radar,
                     "lora_path": payload.get("lora_path"),
                     "timing_confirmed": timing_confirmed,
                     "metadata": item_payload["metadata"],

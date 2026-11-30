@@ -468,6 +468,7 @@ def test_http_planner_uses_real_tls_over_tls_https_proxy(monkeypatch):
             self.send_header('Connection', 'close')
             self.end_headers()
             self.wfile.write(response_bytes)
+            observed['origin_response_written'] = True
 
         def log_message(self, *args):
             pass
@@ -512,7 +513,13 @@ def test_http_planner_uses_real_tls_over_tls_https_proxy(monkeypatch):
                             destination = upstream if source is self.request else self.request
                             destination.sendall(data)
             except (OSError, ssl.SSLError, TimeoutError, UnicodeError, ValueError) as error:
-                proxy_failures.append(error)
+                # Windows may report a reset after the origin has completed a
+                # Connection: close response and the HTTPS client shuts down.
+                if not (
+                    isinstance(error, ConnectionAbortedError)
+                    and observed.get('origin_response_written')
+                ):
+                    proxy_failures.append(error)
 
     class TLSProxyServer(socketserver.ThreadingTCPServer):
         allow_reuse_address = True
@@ -562,6 +569,7 @@ def test_http_planner_uses_real_tls_over_tls_https_proxy(monkeypatch):
         assert observed['connect_host'] == f'api.test:{origin.server_port}'
         assert observed['connect_proxy_authorization'] == 'Basic cHJveHlAdXNlcjpzZWNyZXQ6cGFzcw=='
         assert observed['origin_path'] == '/v1/chat/completions'
+        assert observed['origin_response_written'] is True
         assert observed['origin_host'] == f'api.test:{origin.server_port}'
         assert observed['origin_authorization'] == 'Bearer api-key'
         assert observed['origin_proxy_authorization'] is None

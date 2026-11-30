@@ -49,7 +49,7 @@
         <section>
           <div class="section-title">
             <span class="step">01</span>
-            <h2>选择工作流与导入</h2>
+            <h2>导入歌曲</h2>
           </div>
           <div class="work-mode" role="tablist" aria-label="制谱工作流">
             <button type="button" class="active" data-work-mode="single" role="tab" aria-selected="true">单曲制谱</button>
@@ -84,6 +84,10 @@
                   <label><input type="checkbox" name="batchKeyset" value="9">9K</label>
                   <label><input type="checkbox" name="batchKeyset" value="10" checked>10K</label>
                 </fieldset>
+                <label class="field">拍内细分<select id="batchDivision">
+                  <option value="12">12 等分（三连音）</option>
+                  <option value="48" selected>48 等分（三连音与十六分）</option>
+                </select></label>
                 <label class="field">键型预设<select id="batchKeyLayout">
                   <option value="10k_5_5">10K · 5+5</option>
                 </select></label>
@@ -113,11 +117,19 @@
                 <label class="field">目标难度 / 星<input id="batchDifficulty" type="number" min="0" max="15" step=".1" value="5.5" /></label>
                 <label class="field">CFG 防发散<input id="batchCfgScale" type="number" min="0.5" max="3" step=".1" value="1" /></label>
                 <label class="field">LoRA<select id="batchLora"><option value="">不挂载 LoRA</option></select></label>
+                <label class="field">减胶囊<select id="batchAntiCapsuleMode">
+                  <option value="off">关闭</option><option value="moderate" selected>适度分散 · 推荐</option><option value="strong">强力分散</option>
+                </select></label>
+                <label class="field">全曲记忆点<select id="batchMotifMode">
+                  <option value="off">关闭</option><option value="mirror" selected>复用与镜像 · 推荐</option><option value="repeat">严格复用</option>
+                </select></label>
               </div>
+              <label class="check batch-timing-confirm"><input id="batchLeakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
               <label class="range-field">LN 条件比例 <output id="batchHoldRatioOut">30%</output>
                 <input id="batchHoldRatio" type="range" min="0" max=".85" step=".05" value=".3" />
               </label>
               <label class="field">自定义 LoRA 路径（可选）<input id="batchLoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
+              <button id="verifyBatchLora" class="quiet full" type="button">验证 LoRA 底座</button>
               <button id="refreshBatchLoras" class="quiet full" type="button">刷新本机 LoRA</button>
               <p id="batchLoraStatus" class="muted compact" aria-live="polite">未使用 LoRA</p>
               <div class="batch-options">
@@ -151,7 +163,7 @@
         <section>
           <div class="section-title">
             <span class="step">02</span>
-            <h2>采音与持续音</h2>
+            <h2>校准拍线</h2>
           </div>
           <label class="field"
             >分析方式<select id="analysisEngine">
@@ -162,33 +174,6 @@
             </select></label
           >
           <p id="separationStatus" class="muted">检查四声部组件…</p>
-          <details class="analysis-advanced">
-            <summary>高级采音设置 <span>通常使用默认值</span></summary>
-            <div class="details-body">
-          <label class="range-field"
-            >起音门槛 <output id="onset_thresholdOut"></output
-            ><input
-              id="onset_threshold"
-              type="range"
-              min=".1"
-              max=".9"
-              step=".05"
-              value=".45" /></label
-          ><label class="range-field"
-            >持续音门槛 <output id="frame_thresholdOut"></output
-            ><input
-              id="frame_threshold"
-              type="range"
-              min=".1"
-              max=".8"
-              step=".05"
-              value=".3"
-          /></label>
-          <p class="muted">
-            低门槛保留更多弱音，也可能引入混响和误检。调整后重新分析即可复用模型结果。
-          </p>
-            </div>
-          </details>
           <button id="analyze" class="primary full">分析音频</button>
           <div class="tempo">
             <label class="field"
@@ -235,7 +220,8 @@
               <option value="16">16 等分（64 分音符）</option>
               <option value="3">3 等分（三连音）</option>
               <option value="6">6 等分（六连音）</option>
-              <option value="12">12 等分（48 分网格）</option>
+              <option value="12">12 等分（每拍 12 格）</option>
+              <option value="48" selected>48 等分（细分网格）</option>
             </select></label
           >
           <p class="muted compact">
@@ -266,89 +252,80 @@
           </p>
           <p id="timingReport" class="muted"></p>
         </section>
-        <details class="reference-style">
-          <summary>从参考谱取偏好 <span>本机 .osu</span></summary>
-          <p class="muted">
-            选择喜欢的 6–10K 谱面，提取密度、LN
-            比例和占轨规模，套用到当前项目。保留原有目标键数；实际长条仍需音频证据。
-          </p>
-          <label class="field"
-            >读取并套用参考谱<input
-              id="referenceStyleFile"
-              type="file"
-              accept=".osu"
-          /></label>
-          <p id="referenceStyleInfo" class="muted">
-            不复制原谱音符或时间，也不保证相同手感。
-          </p>
-        </details>
-        <details>
-          <summary>接入大模型 API <span>可选</span></summary>
-          <div class="details-body">
-            <p class="muted">
-              API
-              读取段落统计和你的要求，调整编排偏好。音符时间来自本地分析；不上传音频。密钥只用于当前请求，不保存。
-            </p>
-            <label class="field"
-              >API Base URL<input
-                id="endpoint"
-                placeholder="https://your-provider.example/v1"
-                autocomplete="off" /></label
-            ><label class="field"
-              >模型名<input
-                id="model"
-                placeholder="服务商提供的模型 ID"
-                autocomplete="off" /></label
-            ><label class="field"
-              >API Key<input
-                id="apiKey"
-                type="password"
-                placeholder="本地服务可留空"
-                autocomplete="off" /></label
-            ><label class="field"
-              >编排要求<textarea
-                id="instruction"
-                rows="3"
-                placeholder="例如：持续音明显的段落多保留长条，最多同时按住 4 轨，给另一只手留一些短键。"
-              ></textarea></label
-            ><button id="plan" class="secondary full">生成编排建议</button
-            ><button id="clearPlan" class="quiet full">清除段落建议</button>
-            <p id="planText" class="plan-text"></p>
-          </div>
-        </details>
-        <details>
-          <summary>Mapperatorinator 原模型 <span>可选</span></summary>
-          <div class="details-body">
-            <p class="muted">
-              保留原项目 V32 mania
-              神经网络入口，用于与采音编排结果比较。首次安装会自动下载独立
-              Python 和 CPU 依赖；首次生成还会下载模型权重，需要网络和数 GB
-              磁盘。基础采音功能无需安装。
-            </p>
-            <p id="engineStatus" class="muted">检查引擎状态…</p>
-            <button id="engineInstall" class="secondary full">
-              自动安装原模型引擎</button
-            ><label class="field"
-              >测试长度 / 秒（0 = 全曲）<input
-                id="engineSeconds"
-                type="number"
-                min="0"
-                max="1200"
-                value="30" /></label
-            ><label class="check"
-              ><input
-                id="engineUseTiming"
-                type="checkbox"
-                checked
-              />向模型提供当前已确认的 BPM / Offset</label
-            ><button id="engineGenerate" class="secondary full">
-              原模型生成（保留模型键型）
-            </button>
-            <p class="muted">
-              此操作将结果作为本项目的新原谱，替换当前候选列表；已有导入谱面仍可通过难度列表打开。CPU
-              推理较慢，建议先试 30 秒。
-            </p>
-          </div>
+        <details id="legacyTools" class="legacy-tools">
+          <summary>旧版传统工具（仅传统 CPU 引擎）</summary>
+          <p class="muted compact">以下低频选项只影响旧版 CPU 工作流；V32 与 LoRA 生成不会读取这些设置。</p>
+          <details class="analysis-advanced">
+            <summary>旧版起音与持续音门槛 <span>通常使用默认值</span></summary>
+            <div class="details-body">
+              <label class="range-field">起音门槛 <output id="onset_thresholdOut"></output>
+                <input id="onset_threshold" type="range" min=".1" max=".9" step=".05" value=".45" /></label>
+              <label class="range-field">持续音门槛 <output id="frame_thresholdOut"></output>
+                <input id="frame_threshold" type="range" min=".1" max=".8" step=".05" value=".3" /></label>
+              <p class="muted">低门槛保留更多弱音，也可能引入混响和误检。调整后重新分析即可复用模型结果。</p>
+            </div>
+          </details>
+          <details id="singleTraditionalSettings" class="advanced-settings legacy-traditional-settings hidden">
+            <summary>传统采音与 LN 参数 <span>仅传统 CPU 引擎生效</span></summary>
+            <label class="range-field">密度上限 / 秒 <output id="densityOut"></output>
+              <input id="density" type="range" min="1" max="50" step="1" value="7" /></label>
+            <label class="range-field">LN 目标比例 <output id="ln_ratioOut"></output>
+              <input id="ln_ratio" type="range" min="0" max="1" step=".01" value=".55" /></label>
+            <p class="muted compact">LN 数量 ÷ 总物件数。先保留起音，再选择有持续证据且不堵轨的 LN。结果显示实际比例与可达上限。</p>
+            <label class="range-field">跨音高人声长条 <output id="phrase_lnOut"></output>
+              <input id="phrase_ln" type="range" min="0" max="1" step=".05" value=".65" /></label>
+            <p class="muted compact">深度分析时，把连续人声中的变音连接为长条候选。0% 只表达单个音高；不会把伴奏空隙补成 Inverse。</p>
+            <label class="range-field">最短 LN / ms <output id="min_lnOut"></output>
+              <input id="min_ln" type="range" min="100" max="2000" step="20" value="240" /></label>
+            <label class="range-field">最大同时 LN <output id="max_heldOut"></output>
+              <input id="max_held" type="range" min="1" max="10" step="1" value="5" /></label>
+            <label class="range-field">单次起音最多物件 <output id="chord_sizeOut"></output>
+              <input id="chord_size" type="range" min="1" max="10" step="1" value="4" /></label>
+            <details class="voice-preferences">
+              <summary>声部取舍 <span>深度分析后有效</span></summary>
+              <p class="muted compact">1 为默认，0 不采该声部。调高会在密度限制下优先保留该声部已有的起音。</p>
+              <label class="range-field">鼓 / 打击 <output id="drums_weightOut"></output><input id="drums_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
+              <label class="range-field">贝斯 <output id="bass_weightOut"></output><input id="bass_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
+              <label class="range-field">人声 <output id="vocals_weightOut"></output><input id="vocals_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
+              <label class="range-field">其余伴奏 <output id="other_weightOut"></output><input id="other_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
+              <label class="range-field">吉他（六声部） <output id="guitar_weightOut"></output><input id="guitar_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
+              <label class="range-field">钢琴（六声部） <output id="piano_weightOut"></output><input id="piano_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
+            </details>
+            <label class="field">采音侧重<select id="focus">
+              <option value="balanced">音高与瞬态均衡</option><option value="pitched">优先有音高的声音</option><option value="transient">优先节奏瞬态</option>
+            </select></label>
+          </details>
+          <div id="legacyDynamicTools" class="legacy-dynamic-tools"></div>
+          <details class="reference-style">
+            <summary>从参考谱取偏好 <span>本机 .osu</span></summary>
+            <p class="muted">选择喜欢的 6–10K 谱面，提取密度、LN 比例和占轨规模，套用到当前项目。保留原有目标键数；实际长条仍需音频证据。</p>
+            <label class="field">读取并套用参考谱<input id="referenceStyleFile" type="file" accept=".osu" /></label>
+            <p id="referenceStyleInfo" class="muted">不复制原谱音符或时间，也不保证相同手感。</p>
+          </details>
+          <details>
+            <summary>接入大模型 API <span>可选</span></summary>
+            <div class="details-body">
+              <p class="muted">API 读取段落统计和你的要求，调整编排偏好。音符时间来自本地分析；不上传音频。密钥只用于当前请求，不保存。</p>
+              <label class="field">API Base URL<input id="endpoint" placeholder="https://your-provider.example/v1" autocomplete="off" /></label>
+              <label class="field">模型名<input id="model" placeholder="服务商提供的模型 ID" autocomplete="off" /></label>
+              <label class="field">API Key<input id="apiKey" type="password" placeholder="本地服务可留空" autocomplete="off" /></label>
+              <label class="field">编排要求<textarea id="instruction" rows="3" placeholder="例如：持续音明显的段落多保留长条，最多同时按住 4 轨，给另一只手留一些短键。"></textarea></label>
+              <button id="plan" class="secondary full">生成编排建议</button><button id="clearPlan" class="quiet full">清除段落建议</button>
+              <p id="planText" class="plan-text"></p>
+            </div>
+          </details>
+          <details>
+            <summary>Mapperatorinator 原模型 <span>可选</span></summary>
+            <div class="details-body">
+              <p class="muted">保留原项目 V32 mania 神经网络入口，用于与采音编排结果比较。首次安装会自动下载独立 Python 和 CPU 依赖；首次生成还会下载模型权重，需要网络和数 GB 磁盘。基础采音功能无需安装。</p>
+              <p id="engineStatus" class="muted">检查引擎状态…</p>
+              <button id="engineInstall" class="secondary full">自动安装原模型引擎</button>
+              <label class="field">测试长度 / 秒（0 = 全曲）<input id="engineSeconds" type="number" min="0" max="1200" value="30" /></label>
+              <label class="check"><input id="engineUseTiming" type="checkbox" checked />向模型提供当前已确认的 BPM / Offset</label>
+              <button id="engineGenerate" class="secondary full">原模型生成（保留模型键型）</button>
+              <p class="muted">此操作将结果作为本项目的新原谱，替换当前候选列表；已有导入谱面仍可通过难度列表打开。CPU 推理较慢，建议先试 30 秒。</p>
+            </div>
+          </details>
         </details>
       </aside>
       <article>
@@ -710,7 +687,7 @@
         <section>
           <div class="section-title">
             <span class="step">03</span>
-            <h2>编排偏好</h2>
+          <h2>V32 / LoRA 生谱与导出</h2>
           </div>
           <label class="field"
             >任务<select id="mode">
@@ -756,143 +733,6 @@
               <label class="field">谱师名<input id="singleScribe" type="text" maxlength="64" value="zhyzx35607" /></label>
               <label class="field">版本后缀<input id="singleVersionSuffix" type="text" maxlength="48" placeholder="可选" /></label>
             </div>
-            <details id="singleTraditionalSettings" class="advanced-settings hidden">
-              <summary>采音与 LN 参数 <span>仅传统 CPU 引擎生效</span></summary>
-              <label class="range-field"
-                >密度上限 / 秒 <output id="densityOut"></output
-                ><input
-                  id="density"
-                  type="range"
-                  min="1"
-                  max="50"
-                  step="1"
-                  value="7" /></label
-              ><label class="range-field"
-                >LN 目标比例 <output id="ln_ratioOut"></output
-                ><input
-                  id="ln_ratio"
-                  type="range"
-                  min="0"
-                  max="1"
-                  step=".01"
-                  value=".55"
-              /></label>
-              <p class="muted compact">
-                LN 数量 ÷ 总物件数。先保留起音，再选择有持续证据且不堵轨的
-                LN。结果显示实际比例与可达上限。
-              </p>
-              <label class="range-field"
-                >跨音高人声长条 <output id="phrase_lnOut"></output
-                ><input
-                  id="phrase_ln"
-                  type="range"
-                  min="0"
-                  max="1"
-                  step=".05"
-                  value=".65"
-              /></label>
-              <p class="muted compact">
-                深度分析时，把连续人声中的变音连接为长条候选。0%
-                只表达单个音高；不会把伴奏空隙补成 Inverse。
-              </p>
-              <label class="range-field"
-                >最短 LN / ms <output id="min_lnOut"></output
-                ><input
-                  id="min_ln"
-                  type="range"
-                  min="100"
-                  max="2000"
-                  step="20"
-                  value="240" /></label
-              ><label class="range-field"
-                >最大同时 LN <output id="max_heldOut"></output
-                ><input
-                  id="max_held"
-                  type="range"
-                  min="1"
-                  max="10"
-                  step="1"
-                  value="5" /></label
-              ><label class="range-field"
-                >单次起音最多物件 <output id="chord_sizeOut"></output
-                ><input
-                  id="chord_size"
-                  type="range"
-                  min="1"
-                  max="10"
-                  step="1"
-                  value="4"
-              /></label>
-              <details class="voice-preferences">
-                <summary>声部取舍 <span>深度分析后有效</span></summary>
-                <p class="muted compact">
-                  1 为默认，0
-                  不采该声部。调高会在密度限制下优先保留该声部已有的起音。
-                </p>
-                <label class="range-field"
-                  >鼓 / 打击 <output id="drums_weightOut"></output
-                  ><input
-                    id="drums_weight"
-                    type="range"
-                    min="0"
-                    max="2"
-                    step=".1"
-                    value="1" /></label
-                ><label class="range-field"
-                  >贝斯 <output id="bass_weightOut"></output
-                  ><input
-                    id="bass_weight"
-                    type="range"
-                    min="0"
-                    max="2"
-                    step=".1"
-                    value="1" /></label
-                ><label class="range-field"
-                  >人声 <output id="vocals_weightOut"></output
-                  ><input
-                    id="vocals_weight"
-                    type="range"
-                    min="0"
-                    max="2"
-                    step=".1"
-                    value="1" /></label
-                ><label class="range-field"
-                  >其余伴奏 <output id="other_weightOut"></output
-                  ><input
-                    id="other_weight"
-                    type="range"
-                    min="0"
-                    max="2"
-                    step=".1"
-                    value="1" /></label
-                ><label class="range-field"
-                  >吉他（六声部） <output id="guitar_weightOut"></output
-                  ><input
-                    id="guitar_weight"
-                    type="range"
-                    min="0"
-                    max="2"
-                    step=".1"
-                    value="1" /></label
-                ><label class="range-field"
-                  >钢琴（六声部） <output id="piano_weightOut"></output
-                  ><input
-                    id="piano_weight"
-                    type="range"
-                    min="0"
-                    max="2"
-                    step=".1"
-                    value="1"
-                /></label>
-              </details>
-              <label class="field"
-                >采音侧重<select id="focus">
-                  <option value="balanced">音高与瞬态均衡</option>
-                  <option value="pitched">优先有音高的声音</option>
-                  <option value="transient">优先节奏瞬态</option>
-                </select></label
-              >
-            </details>
           </div>
           <div id="strictHint" class="strict hidden">
             保持数量、起止时间、类型、音效和变速。只重新分配轨道；轨道不够时停止并报告。
@@ -932,9 +772,19 @@
               <label class="field">LN 形态<select id="v32LnMode">
                 <option value="keep">保留原 LN</option><option value="fln">FLN</option><option value="short_ln">Short-LN</option>
               </select></label>
+              <div class="batch-options v32-post-options">
+                <label class="field">减胶囊<select id="antiCapsuleMode">
+                  <option value="off">关闭</option><option value="moderate" selected>适度分散 · 推荐</option><option value="strong">强力分散</option>
+                </select></label>
+                <label class="field">全曲记忆点<select id="motifMode">
+                  <option value="off">关闭</option><option value="mirror" selected>复用与镜像 · 推荐</option><option value="repeat">严格复用</option>
+                </select></label>
+              </div>
+              <label class="check"><input id="leakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
               <label class="field">本机 LoRA<select id="v32LoraSelect"><option value="">不挂载 LoRA</option></select></label>
               <button id="refreshLoras" class="quiet full" type="button">刷新本机 LoRA</button>
               <label class="field">自定义 LoRA 路径（可选）<input id="v32LoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
+              <button id="verifySingleLora" class="quiet full" type="button">验证 LoRA 底座</button>
               <p id="loraEffectiveStatus" class="muted compact" aria-live="polite">本次未使用 LoRA</p>
               <button id="v32Generate" class="primary full" disabled>生成 V32 候选</button>
             </div>
