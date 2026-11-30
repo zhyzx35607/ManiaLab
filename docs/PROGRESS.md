@@ -1,6 +1,6 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-11-29。阶段 #01–#08A 与 beta.1–beta.3 已完成；当前工单为阶段 #08.5，交付 beta.4 Workbench 多键数生成、CFG/15★、实机缺陷修复与高星采样升级。严禁重拉大规模 Sayobot 数据、长时间训练，且保留现有审核数据集和 RTX 4050 套件。
+更新：2026-11-30。阶段 #01–#09A 与 beta.1–beta.4 已完成；当前工单为阶段 #09.5，目标发布 beta.5 Workbench UI/键型/全曲乐段/V32 采音升级。严禁重拉 Sayobot 大数据、启动训练或触碰现有 LoRA 数据集与 RTX 4050 套件。
 
 ## 当前基线
 
@@ -132,3 +132,23 @@
 - 最终本机全量 pytest：`2624 passed, 76 skipped, 1 warning`（368.17s）；Playwright `103 passed`（3.6m）。本机 `workbench` 便携 ZIP `build/portable/phase06-workbench-20261127-final1/release/ManiaLab-0.1.0-alpha.6-dev.28-windows-x64-workbench.zip` 为 130,003,207 bytes，SHA-256 `a7d78d88561cdf530b11c804bedbe678f5d160396551efeca3d6fa76f71c6ec4`；解压目录 332,225,831 bytes。`verify_portable.py` 全部通过：EXE 启动/重启、6–10K 生谱导出、FFmpeg 9.0.2、包内 Torosu `convert/analyze`、V32 按需安装器状态与服务关停；未安装 V32 runtime/模型。
 - 最终本地测试、模型缓存、便携构建与 smoke 的临时/输出目录均显式置于 D 盘。C 盘阶段起始可用 `7,754,723,328` bytes（约 7.22 GiB）；完成清理后实测 `10,281,119,744` bytes（约 9.58 GiB），净增 `2,526,396,416` bytes（约 2.35 GiB），超过阶段起始基线。
 - 阶段 #06 本地 pytest `2624 passed, 76 skipped, 1 warning`，Playwright `103 passed`；真实歌曲 A/B `.osz` 与本机 workbench 便携包 smoke 均通过。Windows CI run `45963032904` 的 workbench 构建、EXE 验证与关停检查通过；代码及本最终进度记录统一包含在 PR #282。未发布 Release/tag，未进入阶段 #07。
+
+## 阶段 #09A（Phase 3C-Data）
+
+- `workspace_exp/lora_6_10k_kit/dataset_v2/` 基于锁定审核表构建：42 KEEP / 17 DROP、`human_reviewed`、2,211 charts、3,705,754,879 bytes；Tier 1/2/3 为 42/34/2,135；Train/Val 1,897/314；6K–10K 两个 split 均覆盖，年份范围 2007–2077，音频 SHA/歌曲别名/mapset/leakage group 跨 split 交集为 0。
+- Train v1/v2 六档星数 0–3 / 3–5 / 5–6 / 6–7 / 7–8 / 8+：729/450/136/84/60/62 → 819/513/198/165/105/97；`>6★` 205→365，`>=7★` 122→202；7K `>=6★` 147→265、`>=7★` 94→153。高星补采 134 sets / 目标 250；未重拉数据。
+- `portable_4050_kit_v2/` 完全离线 CPU 1-step smoke 通过：step 167.17s、评测 62.42s、峰值 RSS 1,143.54 MiB；导出有效 LoRA 与合法 10K/97 物件 `.osz`，CRC 通过。20 秒片段推理 46.52s，126 秒歌曲线性估算 293.05s；未运行整曲或长训，清理 smoke 输出后套件干净。
+- 套件 manifest 3,397 个载荷文件 / 3,938,637,867 bytes；含 manifest 共 3,939,321,030 bytes。完成时 C/D 可用 11.31/44.08 GiB；保持 `main`/`2135873` 干净，不发版、不打 tag。
+
+## 阶段 #09.5（Workbench Beta 5）
+
+- 目标：合入单一 PR 并发布 `v0.2.0-beta.5` Workbench；仅改产品代码/测试/本记录。D 盘承载所有构建、pytest 与 Playwright，C 盘保持至少 5 GiB；不重拉 Sayobot、不训练、不触碰 `workspace_exp/lora_6_10k_kit/`。
+- UI 将 1.0 CPU 低频工具并入底部折叠区，呈现 01 导入 / 02 Timing / 03 V32-LoRA 主流程；批量错误长路径换行，LoRA manifest 底座不符时前后端拦截。
+- V32 新增同手相邻双押减胶囊、全曲重复乐段形状复用/镜像、高保真源音频直喂、12/48 拍内细分和可选漏音书签；训练启动器固定 V32 revision 目录名，高星搜索增加定向深采关键词与单测。
+- 自定义 LoRA 路径新增 manifest 底座预检；单曲和批量未核验/错配时前端禁用提交，后端生成入口独立拒绝无效清单与错配。Playwright 覆盖单曲、批量与切换底座。
+- 真实《探故知》全曲用户 7K 谱与 30 秒 V32-mini 片段分别生成 A/B `.osz`：全曲 1,366 物件 / 582 LN、Torosu pill 138→30；V32-mini 片段 560 / 472、pill 56→15。两包均保时保 LN/物件、零轨道冲突、ZIP CRC 通过，音频哈希分别 `4def832f...c0a00b` / `884a1bc0...57f0a`；产物仅在忽略目录 `workspace_exp/phase09_5/real-music/`。
+- 全曲真实音频识别 17 个重复段候选，但 7 段起音网格不一致、10 段跨 LN 边界，安全条件阻止复用；合成重复段复用由单测覆盖。未重新运行模型：固定 Mapperatorinator 上游仍将原始音频转换为 16 kHz 单声道，产品改为原文件直传以避免 ManiaLab 额外预降采样，但不宣称模型保留立体声。
+- 全量 pytest/Playwright、本机 Workbench 离线 EXE、PR Windows CI、精确 tag CI 与 Release ZIP/SHA256 校验为发布门禁。
+- 最终本地全量 pytest `2771 passed, 76 skipped, 1 warning`（247.79s）；全量 Playwright `112 passed`（3.7m）。外部 V32 上游音频格式限制已在候选报告和本记录如实标注。
+- 本机 `workbench` 便携包及离线 EXE 校验通过；包内 Torosu、FFmpeg、V32 安装器、LoRA 能力与 6–10K 导出均通过验证。
+- 本地验收后 C/D 盘可用空间为 20.11/83.00 GiB；所有便携构建、验证、pytest、Playwright 与真实音乐包均在 D 盘或忽略目录，训练数据目录未改动。

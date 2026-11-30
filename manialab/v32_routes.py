@@ -50,7 +50,7 @@ from .separation import Separator
 from .torosu_bridge import analyze_osu_text, convert_osu_text, ln_shape_osu_text
 
 
-DIVISIONS = (3, 4, 6, 8, 12, 16)
+DIVISIONS = (3, 4, 6, 8, 12, 16, 48)
 TIMING_FIELDS = ("bpm", "offset", "division", "audio_shift_ms")
 _ALLOWED_PAYLOAD = {
     "preset",
@@ -68,6 +68,9 @@ _ALLOWED_PAYLOAD = {
     "hold_note_ratio",
     "mania_column_temperature",
     "lora_path",
+    "anti_capsule_mode",
+    "motif_mode",
+    "leak_radar",
     "timing_confirmed",
     "metadata",
 }
@@ -81,6 +84,113 @@ def _analysis_audio_sha256(analysis: dict) -> str | None:
     if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", identity):
         return None
     return identity.lower()
+
+
+def _read_lora_base_model(lora_path: str | Path | None) -> str | None:
+    if not lora_path:
+        return None
+    manifest_path = Path(lora_path).expanduser().resolve() / "lora-manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError("所选 LoRA 缺少 lora-manifest.json，无法验证训练底座；请重新导出适配器")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError("LoRA 底座清单无法读取，请重新选择有效 LoRA") from error
+    base_model = manifest.get("base_model") if isinstance(manifest, dict) else None
+    base_variant = base_model.get("variant") if isinstance(base_model, dict) else None
+    if base_variant not in ("v32", "v32-mini"):
+        raise ValueError("LoRA 清单未声明有效的 base_model.variant（v32 或 v32-mini）")
+    return base_variant
+
+
+def _validate_lora_base_model(lora_path: str | Path | None, model_variant: str) -> None:
+    base_variant = _read_lora_base_model(lora_path)
+    if base_variant and base_variant != model_variant:
+        raise ValueError(
+            f"所选 LoRA 使用 {base_variant} 底座，但当前引擎为 {model_variant}；"
+            "请切换到匹配的 V32 引擎或选择对应 LoRA"
+        )
+
+
+def detect_leak_radar_bookmarks(
+    samples: np.ndarray,
+    sample_rate: int,
+    notes,
+    *,
+    minimum_gap_ms: int = 350,
+) -> dict:
+    """Find sustained elevated audio energy inside long chart gaps."""
+    audio = np.asarray(samples, dtype=np.float32)
+    if audio.ndim == 2:
+        audio = audio.mean(axis=1)
+    if audio.ndim != 1 or sample_rate <= 0 or not np.isfinite(audio).all():
+        raise ValueError("漏音雷达音频输入无效")
+    if type(minimum_gap_ms) is not int or minimum_gap_ms < 350:
+        raise ValueError("漏音雷达空白区间不得短于 350ms")
+    window = max(1, round(sample_rate * 0.05))
+    hop = max(1, round(sample_rate * 0.025))
+    if not len(audio):
+        return {"bookmarks": [], "threshold_rms": 0.0, "examined_gaps": 0}
+    starts = np.arange(0, len(audio), hop, dtype=np.int64)
+    ends = np.minimum(len(audio), starts + window)
+    prefix = np.concatenate(([0.0], np.cumsum(np.square(audio, dtype=np.float64))))
+    envelope = np.sqrt(
+        np.maximum(0.0, (prefix[ends] - prefix[starts]) / np.maximum(1, ends - starts))
+    )
+    peak = float(np.percentile(envelope, 95)) if len(envelope) else 0.0
+    threshold = max(1e-5, peak * 0.28)
+    end_ms = round(len(audio) * 1000 / sample_rate)
+    boundaries = sorted(
+        (max(0, int(note.start)), min(end_ms, int(note.end)))
+        for note in notes
+        if 0 <= int(note.start) < end_ms
+    )
+    merged = []
+    for start, end in boundaries:
+        if merged and start <= merged[-1][1] + 30:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    gaps = []
+    cursor = 0
+    for start, end in merged:
+        if start - cursor >= minimum_gap_ms:
+            gaps.append((cursor, start))
+        cursor = max(cursor, end)
+    if end_ms - cursor >= minimum_gap_ms:
+        gaps.append((cursor, end_ms))
+
+    bookmarks = []
+    for gap_start, gap_end in gaps:
+        first = max(0, int(np.searchsorted(starts, round(gap_start * sample_rate / 1000), side="left")))
+        last = min(len(starts), int(np.searchsorted(starts, round(gap_end * sample_rate / 1000), side="left")))
+        active = envelope[first:last] >= threshold
+        if not active.any():
+            continue
+        indices = np.flatnonzero(active)
+        run_start = indices[0]
+        prior = indices[0]
+        runs = []
+        for index in indices[1:]:
+            if index != prior + 1:
+                runs.append((run_start, prior))
+                run_start = index
+            prior = index
+        runs.append((run_start, prior))
+        for left, right in runs:
+            first_sample = first + int(left)
+            last_sample = first + int(right)
+            active_start = max(gap_start, round(starts[first_sample] * 1000 / sample_rate))
+            active_end = min(gap_end, round(ends[last_sample] * 1000 / sample_rate))
+            if active_end - active_start >= minimum_gap_ms:
+                point = (active_start + active_end) // 2
+                if not bookmarks or point - bookmarks[-1] >= 500:
+                    bookmarks.append(point)
+    return {
+        "bookmarks": bookmarks,
+        "threshold_rms": threshold,
+        "examined_gaps": len(gaps),
+    }
 
 
 def _request_options(payload: dict, engine) -> tuple[dict, bool]:
@@ -160,6 +270,16 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         raise ValueError("LoRA 路径必须为文本")
     if lora_path is not None:
         lora_path = lora_path.strip() or None
+    anti_capsule_mode = payload.get("anti_capsule_mode", "moderate")
+    if anti_capsule_mode not in ("off", "moderate", "strong"):
+        raise ValueError("减胶囊档位必须为 off、moderate 或 strong")
+    motif_mode = payload.get("motif_mode", "mirror")
+    if motif_mode not in ("off", "mirror", "repeat"):
+        raise ValueError("乐段记忆点模式必须为 off、mirror 或 repeat")
+    leak_radar = payload.get("leak_radar", False)
+    if type(leak_radar) is not bool:
+        raise ValueError("疑似漏音书签雷达选项必须为布尔值")
+    _validate_lora_base_model(lora_path, model_variant)
     timing_confirmed = payload.get("timing_confirmed", False)
     if type(timing_confirmed) is not bool:
         raise ValueError("Timing 确认选项必须为布尔值")
@@ -203,10 +323,13 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
             raise ValueError(f"{field} 超出有效范围")
     if "division" in payload and (
             type(payload["division"]) is not int or payload["division"] not in DIVISIONS):
-        raise ValueError("拍内细分必须为 3、4、6、8、12 或 16")
+        raise ValueError("拍内细分必须为 3、4、6、8、12、16 或 48")
     options["key_layout"] = key_layout
     options["requested_keys"] = requested_keys
     options["keysets"] = keysets or [requested_keys]
+    options["anti_capsule_mode"] = anti_capsule_mode
+    options["motif_mode"] = motif_mode
+    options["leak_radar"] = leak_radar
     return options, timing_confirmed
 
 
@@ -377,6 +500,52 @@ def _repair_native_collisions(
         "objects_after": len(result["notes"]),
         "issues_before": before["issues"],
         "issues_after": after["issues"],
+    }
+
+
+def _postprocess_generated_notes(
+    notes,
+    *,
+    options: dict,
+    audio: np.ndarray,
+    sample_rate: int,
+    bpm: float,
+    offset_ms: float,
+    keycount: int,
+    cancelled,
+) -> tuple[list, dict]:
+    if cancelled():
+        raise InterruptedError("已取消，原有候选已保留")
+    from .v32_motifs import apply_motifs
+
+    motif_notes, motif_report = apply_motifs(
+        notes,
+        audio=audio,
+        sample_rate=sample_rate,
+        bpm=bpm,
+        offset_ms=offset_ms,
+        keycount=keycount,
+        mode=options["motif_mode"],
+    )
+    if cancelled():
+        raise InterruptedError("已取消，原有候选已保留")
+    from .anti_capsule import reduce_capsules
+
+    final_notes, capsule_report = reduce_capsules(
+        motif_notes,
+        keycount,
+        mode=options["anti_capsule_mode"],
+    )
+    if len(final_notes) != len(notes):
+        raise ValueError("V32 后处理改变了物件数量，候选未保存")
+    for original, changed in zip(notes, final_notes):
+        if (original.start, original.end) != (changed.start, changed.end):
+            raise ValueError("V32 后处理改变了起音或长条长度，候选未保存")
+    if not validate(final_notes, keycount)["valid"]:
+        raise ValueError("V32 后处理产生轨道冲突，候选未保存")
+    return final_notes, {
+        "motif": motif_report,
+        "anti_capsule": capsule_report,
     }
 
 
@@ -570,7 +739,9 @@ def build_v32_operation(
 
         inference = engine.generate(
             model_variant=options["model_variant"],
-            audio_path=preview,
+            # Keep the timing preview separate; Mapperatorinator applies its
+            # own model-compatible resampling and mono conversion to this source.
+            audio_path=audio_path,
             reference_chart=reference_path,
             output_dir=inference_path,
             keycount=model_keys,
@@ -670,6 +841,36 @@ def build_v32_operation(
             raise InterruptedError("已取消，原有候选已保留")
 
         converted_notes = parse_osu(converted)["notes"]
+        initial_torosu = analyze_osu_text(
+            converted,
+            keys=target_keys,
+            playstyle=TOROSU_PLAYSTYLES[torosu_key_layout],
+        )
+        converted_notes, postprocess_report = _postprocess_generated_notes(
+            converted_notes,
+            options=options,
+            audio=decoded_samples,
+            sample_rate=22050,
+            bpm=tempo["bpm"],
+            offset_ms=tempo["offset"],
+            keycount=target_keys,
+            cancelled=cancelled,
+        )
+        if options["leak_radar"]:
+            leak_radar_report = detect_leak_radar_bookmarks(
+                decoded_samples,
+                22050,
+                converted_notes,
+            )
+            reference_parts = sections(reference)
+            reference_parts["Editor"] = _set_field(
+                reference_parts.get("Editor", []),
+                "Bookmarks",
+                ",".join(map(str, leak_radar_report["bookmarks"])),
+            )
+            reference = _format_sections(reference_parts)
+        else:
+            leak_radar_report = {"bookmarks": [], "threshold_rms": 0.0, "examined_gaps": 0}
         output_text = export_osu(
             converted_notes,
             target_keys,
@@ -713,8 +914,12 @@ def build_v32_operation(
             keys=target_keys,
             playstyle=TOROSU_PLAYSTYLES[torosu_key_layout],
         ))
+        torosu_report["pill_before_postprocess"] = initial_torosu.get("pill_count", 0)
+        torosu_report["pill_after_postprocess"] = torosu_report.get("pill_count", 0)
         torosu_report["playstyle"] = TOROSU_PLAYSTYLES[torosu_key_layout]
         torosu_report["key_layout"] = key_layout
+        postprocess_report["anti_capsule"]["torosu_pill_before"] = initial_torosu.get("pill_count", 0)
+        postprocess_report["anti_capsule"]["torosu_pill_after"] = torosu_report.get("pill_count", 0)
         report["v32"] = {
             "model_variant": inference["model_variant"],
             "model_revision": inference["model_revision"],
@@ -722,19 +927,29 @@ def build_v32_operation(
             "preset": options["preset"],
             "difficulty": options["difficulty"],
             "cfg_scale": options["cfg_scale"],
+            "audio_input": "original_source",
             "model_keycount": model_keys,
             "target_keys": target_keys,
             "device": inference["device"],
             "fast_decoder_loop_active": inference["fast_decoder_loop_active"],
             "lora_loaded": inference["lora_loaded"],
             "lora_path": inference["lora_path"],
+            "upstream_audio_preprocessing": "16 kHz mono (Mapperatorinator model input)",
             "elapsed_seconds": inference.get("elapsed_seconds"),
             "peak_rss_bytes": inference.get("peak_rss_bytes"),
             "hold_repair": hold_repair,
             "grid_snap": grid_snap,
             "collision_cleanup": collision_cleanup,
+            "postprocess": postprocess_report,
             "energy_trim": trim_report,
             "energy_source": energy_source,
+            "leak_radar": {
+                "enabled": options["leak_radar"],
+                "bookmarks_written": len(leak_radar_report["bookmarks"]),
+                "bookmarks": leak_radar_report["bookmarks"],
+                "threshold_rms": leak_radar_report["threshold_rms"],
+                "examined_gaps": leak_radar_report["examined_gaps"],
+            },
             "separation": {
                 "audio_sha256": separation_report.get("audio_sha256"),
                 "model": separation_report.get("model"),
@@ -775,6 +990,7 @@ def build_v32_operation(
             "generation_origin": {"kind": "full_song_generation"},
             "event_count": len(upstream_events(notes)),
             "source_audio_sha256": source_sha256,
+            "leak_radar_bookmarks": list(leak_radar_report["bookmarks"]),
         }
         if sha256_file(audio_path, cancelled=cancelled) != source_sha256:
             raise ValueError("生成期间项目音频发生变化，候选未保存")
@@ -804,6 +1020,21 @@ def build_v32_operation(
                     cancelled=cancelled,
                 )
                 target_notes = parse_osu(converted)["notes"]
+                target_initial_torosu = analyze_osu_text(
+                    converted,
+                    keys=target_keys,
+                    playstyle=target_playstyle,
+                )
+                target_notes, target_postprocess_report = _postprocess_generated_notes(
+                    target_notes,
+                    options=options,
+                    audio=decoded_samples,
+                    sample_rate=22050,
+                    bpm=tempo["bpm"],
+                    offset_ms=tempo["offset"],
+                    keycount=target_keys,
+                    cancelled=cancelled,
+                )
                 target_text = export_osu(
                     target_notes,
                     target_keys,
@@ -851,10 +1082,15 @@ def build_v32_operation(
                         keys=target_keys,
                         playstyle=target_playstyle,
                     ),
+                    "pill_before_postprocess": target_initial_torosu.get("pill_count", 0),
                 }
+                target_torosu["pill_after_postprocess"] = target_torosu.get("pill_count", 0)
                 target_report["v32"] = copy.deepcopy(report["v32"])
                 target_report["v32"]["target_keys"] = target_keys
                 target_report["v32"]["torosu"] = target_torosu
+                target_postprocess_report["anti_capsule"]["torosu_pill_before"] = target_initial_torosu.get("pill_count", 0)
+                target_postprocess_report["anti_capsule"]["torosu_pill_after"] = target_torosu.get("pill_count", 0)
+                target_report["v32"]["postprocess"] = target_postprocess_report
                 target_candidate = copy.deepcopy(candidate)
                 target_candidate.update(
                     candidate_id=new_candidate_id(),
@@ -931,6 +1167,23 @@ def register_v32_routes(
     @app.get("/api/loras")
     def local_loras():
         return jsonify(items=scan_local_loras(resources))
+
+    @app.post("/api/v32/lora-check")
+    def check_lora_base():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or set(payload) != {"path", "model_variant"}:
+            raise ValueError("LoRA 底座核验请求格式无效")
+        lora_path = payload["path"]
+        model_variant = payload["model_variant"]
+        if not isinstance(lora_path, str) or not lora_path.strip():
+            raise ValueError("请填写有效的 LoRA 目录路径")
+        if model_variant not in ("v32", "v32-mini"):
+            raise ValueError("V32 引擎类型无效")
+        base_variant = _read_lora_base_model(lora_path.strip())
+        return jsonify(
+            base_model=base_variant,
+            compatible=base_variant == model_variant,
+        )
 
     @app.get("/api/v32/status")
     def v32_status():

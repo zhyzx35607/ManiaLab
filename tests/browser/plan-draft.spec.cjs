@@ -15,6 +15,7 @@ async function openProject(page, action) {
   await page.locator('#generate').click();
   await expect(page.locator('#message')).toContainText('结构检查通过');
   await page.locator('#plan').evaluate(el=>{el.closest('details').open=true;});
+  await page.locator('#legacyTools').evaluate(el=>{el.open=true;});
   const pid=await page.locator('#recent').inputValue();
   return {pid,before:await (await page.request.get(`/api/projects/${pid}`)).json()};
 }

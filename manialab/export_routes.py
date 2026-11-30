@@ -204,10 +204,15 @@ def _candidate_osu_content(projects, resources, project_id, state, variant):
         version=version,
         creator=metadata.get("creator") if isinstance(metadata.get("creator"), str) else "ManiaLab",
         track_metadata=track_metadata,
-        bookmarks=[
+        bookmarks=sorted({
             max(0, math.floor(time - variant.get("audio_shift_ms", 0) + .5))
-            for time in variant.get("selection", {}).get("structure", {}).get("boundaries", [])[1:-1]
-        ],
+            for time in (
+                *variant.get("selection", {}).get("structure", {}).get("boundaries", [])[1:-1],
+                *(variant.get("leak_radar_bookmarks", [])
+                  if isinstance(variant.get("leak_radar_bookmarks", []), list) else []),
+            )
+            if isinstance(time, (int, float)) and math.isfinite(time)
+        }),
     )
     if variant.get("provided_timing"):
         from .upstream import verify_fixed_timing

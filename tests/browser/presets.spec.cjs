@@ -6,7 +6,8 @@ test('five music-aware presets set real traditional and Torosu preferences', asy
   await expect(page.locator('#singleEngine')).toHaveValue('traditional');
   await page.locator('#singleEngine').selectOption('traditional');
   await page.locator('#recent').selectOption({ label: 'UI synthetic' });
-  await page.locator('.right section > .advanced-settings').evaluate(node => { node.open = true; });
+  await page.locator('#legacyTools').evaluate(node => { node.open = true; });
+  await page.locator('#singleTraditionalSettings').evaluate(node => { node.open = true; });
 
   await page.locator('#preset').selectOption('rice_stream');
   await expect(page.locator('#ln_ratio')).toHaveValue('0.12');
@@ -22,7 +23,7 @@ test('five music-aware presets set real traditional and Torosu preferences', asy
   await expect(page.locator('#ln_ratio')).toHaveValue('0.55');
   await page.locator('#preset').selectOption('rice_stream');
 
-  await page.locator('#musical > .advanced-settings').evaluate(node => { node.open = true; });
+  await page.locator('#singleTraditionalSettings').evaluate(node => { node.open = true; });
   await page.locator('#density').evaluate(control => {
     control.value = '50';
     control.dispatchEvent(new Event('input', { bubbles: true }));

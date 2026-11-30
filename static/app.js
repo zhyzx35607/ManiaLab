@@ -5,7 +5,7 @@ const numbers = ['density','ln_ratio','min_ln','max_held','release_gap','chord_s
 let timingSections=[], tempoChoices=[], lastScheduledBeat=-Infinity,separatorAvailable=false;
 let mapperInstallAvailable=false,mapperGenerateAvailable=false;
 let v32GenerateAvailable=false,v32EngineStatus=null;
-let singleEngineTouched=false,batchEngineTouched=false;
+let singleEngineTouched=false,batchEngineTouched=false,divisionTouched=false,batchDivisionTouched=false;
 let timingDiagnostics=null,timingRequest=0;
 let lastClockShift=22.5;
 let clockAnchor=22.5;
@@ -16,6 +16,8 @@ let batchJobId = null, batchImported = [], batchSnapshot = null;
 let batchAnalysisSnapshot = null;
 let batchImporting = false, batchGenerationSubmitting = false, batchCancelRequested = false, batchPhase = 'analysis';
 let readyBatchProjectIds = new Set(), previewController=null, localLoras=[];
+const customLoraChecks = new Map();
+const pendingLoraChecks = new Set();
 let batchGenerationAttemptIds=new Set(),batchAttemptJobId=null;
 let batchResultsOnly=false;
 let singleMultiCandidateIds=[];
@@ -70,6 +72,32 @@ function updateKeys(keyLayout){document.querySelectorAll('[data-key]').forEach(b
 function checkedKeysets(name){return [...document.querySelectorAll(`[name="${name}"]:checked`)].map(input=>Number(input.value)).sort((a,b)=>a-b);}
 function selectOnlyKey(name,key){document.querySelectorAll(`[name="${name}"]`).forEach(input=>input.checked=Number(input.value)===key);}
 function candidateLora(v){const info=v?.report?.v32;return info?.lora_loaded?'LoRA: '+(info.lora_path?.split(/[\\/]/).filter(Boolean).at(-1)||'已挂载'):'未使用 LoRA';}
+function loraCompatibility(path,engine){
+  if(!path||engine==='traditional')return null;
+  const item=localLoras.find(candidate=>candidate.path===path);
+  const checked=customLoraChecks.get(path);
+  if(!item&&pendingLoraChecks.has(path))return {unknown:true,message:'正在核验自定义 LoRA 的训练底座。'};
+  if(!item&&!checked)return {unknown:true,message:`自定义 LoRA 尚未核验底座：${path}。请先点击「验证 LoRA 底座」。`};
+  if(!item&&checked.error)return {unknown:true,message:checked.error};
+  const base=typeof (item?.base_model||checked?.base_model)==='string'?(item?.base_model||checked?.base_model).toLowerCase():'';
+  if(!base)return {unknown:true,message:`无法读取所选 LoRA 的训练底座（${item?.label||path}）。请刷新 LoRA 列表并选择带有 lora-manifest.json 的适配器。`};
+  if(base!==engine)return {mismatch:true,message:`LoRA 底座为 ${base}，当前选择 ${engine}；请更换匹配的模型或 LoRA。`};
+  return null;
+}
+async function verifyCustomLora(inputId,engineId,refresh){
+  const path=$(inputId).value.trim(),engine=$(engineId).value;
+  if(!path||engine==='traditional')return;
+  pendingLoraChecks.add(path);refresh();
+  try{
+    const result=await api('/api/v32/lora-check',{path,model_variant:engine});
+    customLoraChecks.set(path,{base_model:result.base_model});
+  }catch(error){customLoraChecks.set(path,{error:error.message});}
+  finally{pendingLoraChecks.delete(path);refresh();}
+}
+function selectedSingleLora(){return $('v32LoraPath').value.trim()||$('v32LoraSelect').value||'';}
+function selectedBatchLora(){return $('batchLoraPath').value.trim()||$('batchLora').value||'';}
+function singleLoraIssue(engine=$('singleEngine').value){return loraCompatibility(selectedSingleLora(),engine);}
+function batchLoraIssue(engine=$('batchEngine').value){return loraCompatibility(selectedBatchLora(),engine);}
 function syncKeysetTargets(name,active){
   const selected=checkedKeysets(name);
   if(!selected.length){const fallback=document.querySelector(`[name="${name}"][value="${active}"]`);if(fallback)fallback.checked=true;}
@@ -251,7 +279,8 @@ function loadState(s,{newAudioProject=false}={}){
   lastClockShift=v?.audio_shift_ms??s.audio_shift_ms??(s.analysis?0:22.5);$('audioShift').value=lastClockShift;
   const tempo=v||s.analysis?.tempo;$('bpm').value=tempo?.bpm??120;$('offset').value=autoChartOffset((tempo?.offset??0)-(v||!s.analysis?0:clockShift()));
   clockAnchor=!v&&s.analysis?s.analysis.tempo.offset:Number($('offset').value)+clockShift();
-  if(changed)$('auditionOffset').value=$('offset').value;$('timingConfirmed').checked=!!v?.timing_confirmed;$('division').value=tempo?.division||4;
+  if(changed)$('auditionOffset').value=$('offset').value;$('timingConfirmed').checked=!!v?.timing_confirmed;
+  $('division').value=divisionTouched?(tempo?.division||$('division').value):$('singleEngine').value==='traditional'?(tempo?.division||4):48;
   tempoChoices=[...(s.analysis?.tempo?.candidates||[]),...(s.analysis?.tempo?.precise_candidates||[])].map(c=>({...c,audio_offset:c.offset,offset:autoChartOffset(c.offset-clockShift())}));showTempoChoices();
   renderOriginalTempoNote();clearTimingDiagnostics();
   if(v?.timing_diagnostics)showTimingDiagnostics(v.timing_diagnostics);
@@ -387,8 +416,14 @@ async function refreshRecent(){
 function setMode(){const remap=$('mode').value==='remap';$('musical').classList.toggle('hidden',remap);$('strictHint').classList.toggle('hidden',!remap);$('singleKeysetPicker').classList.toggle('hidden',remap);if(remap){$('exportMultiOsz').classList.add('hidden');$('exportMultiOsz').disabled=true;}$('bpm').disabled=remap||busy;$('offset').disabled=remap||busy;['tempoCandidates','halfBpm','doubleBpm','division','timingConfirmed','checkTiming','refitTiming','referenceTiming','applyTiming','audioShift','waveAlign','auditionOffset','auditionB','auditionApply'].forEach(id=>$(id).disabled=remap||busy);$('auditionA').textContent=remap?'试听原谱拍线':'试听当前拍线 A';$('generate').firstChild.textContent=remap?'严格重新定轨 ':'生成候选谱面 ';updateGenerationButtons();}
 function updateGenerationButtons(){
   const blocked=busy||!state,remap=$('mode').value==='remap';
-  $('generate').disabled=$('another').disabled=blocked||(!remap&&$('singleEngine').value!=='traditional'&&!v32GenerateAvailable);
-  $('v32Generate').disabled=blocked||remap||!v32GenerateAvailable;
+  const engine=$('singleEngine').value,issue=singleLoraIssue(engine),customPath=$('v32LoraPath').value.trim();
+  $('loraEffectiveStatus').classList.toggle('error',!!issue);
+  $('loraEffectiveStatus').textContent=issue?.message||(engine==='traditional'&&selectedSingleLora()
+    ?'当前选择传统 CPU 引擎，不会挂载 V32 LoRA。'
+    :selectedSingleLora()?`本次将挂载：${localLoras.find(item=>item.path===selectedSingleLora())?.label||selectedSingleLora()}`:'本次未使用 LoRA（base 模型）');
+  $('verifySingleLora').disabled=busy||!customPath||engine==='traditional'||pendingLoraChecks.has(customPath);
+  $('generate').disabled=$('another').disabled=blocked||!!issue||(!remap&&engine!=='traditional'&&!v32GenerateAvailable);
+  $('v32Generate').disabled=blocked||remap||!!issue||!v32GenerateAvailable;
 }
 function setLocalLoraOptions(items){
   localLoras=items;
@@ -406,11 +441,7 @@ async function refreshLocalLoras(){
   msg(`已刷新本机 LoRA：${localLoras.length} 个可用候选。`);
 }
 function updateLoraEffectiveStatus(){
-  const path=$('v32LoraPath').value.trim()||$('v32LoraSelect').value;
-  const item=localLoras.find(candidate=>candidate.path===path);
-  $('loraEffectiveStatus').textContent=path
-    ?`本次将挂载：${item?.label||path}`
-    :'本次未使用 LoRA（base 模型）';
+  updateGenerationButtons();
 }
 function updateMetadataControls(){
   const disabled=busy||!state;
@@ -422,7 +453,7 @@ function updateMetadataControls(){
 function setBusy(value){
   if(value)projectLoadRequest++;
   busy=value;
-  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchLora','batchLoraPath','batchScribe','batchVersionSuffix','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','v32LoraSelect','v32LoraPath','v32Generate','refreshLoras','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
+  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchDivision','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32Generate','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
   $('engineInstall').disabled=value||!mapperInstallAvailable;$('engineGenerate').disabled=value||!mapperGenerateAvailable;
   $('v32Install').disabled=value||!v32EngineStatus?.install_available||(
     !!v32EngineStatus?.runtime_available&&!v32EngineStatus?.runtime_needs_cuda
@@ -522,11 +553,12 @@ function updateBatchKeyLayout(){
 }
 function updateBatchControls(){
   const controls=$('batchGenerateControls');if(!controls)return;
+  if(!batchDivisionTouched)$('batchDivision').value=$('batchEngine').value==='traditional'?'4':'48';
   const ready=batchReadyItems();
   const generationItems=batchPhase==='generation'?batchSnapshot?.items||[]:[];
   const generated=generationItems.filter(item=>item.status==='done'&&batchCandidateIds(item).length);
   controls.classList.toggle('hidden',!ready.length&&!generated.length);
-  $('batchGenerate').disabled=busy||!ready.length||batchResultsOnly;
+  $('batchGenerate').disabled=busy||!ready.length||batchResultsOnly||!!batchLoraIssue();
   const downloadDisabled=busy||!generated.length;
   const items=generated.map(item=>`${item.project||item.project_id}:${batchCandidateIds(item).join('+')}`).join(',');
   for(const [id,endpoint] of [['batchDownloadPack','export-pack'],['batchDownloadAll','export-osz']]){
@@ -543,10 +575,14 @@ function updateBatchControls(){
   $('batchCfgScale').closest('.field').classList.toggle('hidden',!v32Selected);
   const batchLora=$('batchLoraPath').value.trim()||$('batchLora').value;
   const batchLoraInfo=localLoras.find(item=>item.path===batchLora);
-  $('batchLoraStatus').textContent=batchLora
+  const loraIssue=batchLoraIssue();
+  $('batchLoraStatus').classList.toggle('error',!!loraIssue);
+  $('batchLoraStatus').textContent=loraIssue?.message||(batchLora
     ?`本次将挂载：${batchLoraInfo?.label||batchLora}`
-    :'本次未使用 LoRA（base 模型）';
-  $('batchTraditionalSettings').classList.toggle('hidden',$('batchEngine').value!=='traditional');
+    :'本次未使用 LoRA（base 模型）');
+  $('verifyBatchLora').disabled=busy||!$('batchLoraPath').value.trim()||!v32Selected||pendingLoraChecks.has($('batchLoraPath').value.trim());
+  const batchMode=document.querySelector('[data-work-mode="batch"]')?.getAttribute('aria-selected')==='true';
+  $('batchTraditionalSettings').classList.toggle('hidden',$('batchEngine').value!=='traditional'||!batchMode);
   $('batchDensityOut').textContent=$('batchDensity').value;
 }
 async function batchUnstableTimingTitles(items){
@@ -693,7 +729,19 @@ function setWorkflowMode(mode){
   panel.hidden=!batch;
   if(batch)panel.open=true;
   if(!batch)panel.open=false;
-  $('batchFiles').disabled=busy;updateGenerationButtons();
+  $('batchFiles').disabled=busy;updateGenerationButtons();updateBatchControls();
+}
+function moveLegacyToolPanels(){
+  const target=$('legacyDynamicTools'),anchor=$('analysisEngine')?.closest('label');
+  if(!target||!anchor)return;
+  for(let node=anchor.nextElementSibling;node&&node!==$('analyze');){
+    const next=node.nextElementSibling;
+    if(node.id==='instrumentDetector'||node.id==='guitarDetector'||node.id==='providedStemsPanel'||
+      node.id==='pianoSpecialist'||node.querySelector?.('#pianoSpecialist'))target.append(node);
+    node=next;
+  }
+  const batchDensity=$('batchTraditionalSettings');
+  if(batchDensity&&batchDensity.parentElement!==target)target.append(batchDensity);
 }
 async function loadMetadata(projectId){
   const metadata=await api(`/api/projects/${encodeURIComponent(projectId)}/metadata`);
@@ -733,6 +781,8 @@ function updateSingleEngineControls(){
   $('v32Model').value=engine==='v32'?'v32':'v32-mini';
   $('v32PanelControls').classList.toggle('hidden',engine==='traditional');
   $('singleTraditionalSettings').classList.toggle('hidden',engine!=='traditional');
+  if(!divisionTouched)$('division').value=engine==='traditional'?'4':'48';
+  updateLoraEffectiveStatus();
   updateGenerationButtons();
 }
 function renderBatchStatus(snapshot){
@@ -937,10 +987,13 @@ async function runBatchGeneration(){
   const engine=$('batchEngine').value;
   const payload={projects:ready.map(item=>item.project||item.project_id),preset:$('batchPreset').value,
     engine,model_variant:engine==='traditional'?undefined:engine,keys,keysets,key_layout,
+    division:Number($('batchDivision').value),
     generation_strategy:$('batchStrategy').value,
     density:Number($('batchDensity').value),torosu_density:$('batchTorosuDensity').value,
     torosu_ln_mode:$('batchTorosuLnMode').value,
     difficulty:Number($('batchDifficulty').value),cfg_scale:Number($('batchCfgScale').value),hold_note_ratio:Number($('batchHoldRatio').value),
+    anti_capsule_mode:$('batchAntiCapsuleMode').value,motif_mode:$('batchMotifMode').value,
+    leak_radar:$('batchLeakRadar').checked,
     lora_path:$('batchLoraPath').value.trim()||$('batchLora').value||null,
     scribe:$('batchScribe').value.trim(),version_suffix:$('batchVersionSuffix').value.trim(),
     timing_confirmed:$('batchTimingConfirmed').checked};
@@ -949,6 +1002,7 @@ async function runBatchGeneration(){
   batchAttemptJobId=null;
   if(!GENERATION_PRESETS[payload.preset]||payload.preset==='torosu_remap')throw Error('请选择有效的音频风格预设。');
   if(engine!=='traditional'&&!v32GenerateAvailable)throw Error('V32 环境尚未就绪，请先查看顶部状态并准备运行环境。');
+  const loraIssue=batchLoraIssue(engine);if(loraIssue)throw Error(loraIssue.message);
   batchPhase='analysis';batchSnapshot=batchAnalysisSnapshot;
   $('batchGeneratedDownloads').replaceChildren();$('batchDownloadPack').removeAttribute('href');$('batchDownloadAll').removeAttribute('href');
   batchGenerationSubmitting=true;batchCancelRequested=false;
@@ -976,6 +1030,7 @@ async function importFiles(files){if(!files.length||busy)return;setBusy(true);$(
 async function generate(region){
   $('offset').value=chartOffset(Number($('offset').value));
   const preset=$('preset').value,engine=$('singleEngine').value;
+  const loraIssue=singleLoraIssue(engine);if(loraIssue)throw Error(loraIssue.message);
   const remap=$('mode').value==='remap';
   const keysets=remap?[keys]:syncKeysetTargets('singleKeyset',keys);
   const primaryKeys=keysets[0],primaryLayout=remap||keysets.length===1?$('keyLayout').value:DEFAULT_KEY_LAYOUT[primaryKeys];
@@ -998,6 +1053,8 @@ async function generate(region){
       mania_column_temperature:Number($('v32Temperature').value),
       torosu_density:$('v32Density').value,
       torosu_keep_jacks:currentSettings.torosu_keep_jacks,torosu_ln_mode:$('v32LnMode').value,
+      anti_capsule_mode:$('antiCapsuleMode').value,motif_mode:$('motifMode').value,
+      leak_radar:$('leakRadar').checked,
       lora_path:$('v32LoraPath').value.trim()||$('v32LoraSelect').value||null,
       metadata:{creator:$('singleScribe').value.trim()||'zhyzx35607',version_suffix:$('singleVersionSuffix').value.trim()},
       timing_confirmed:$('timingConfirmed').checked,
@@ -1060,6 +1117,7 @@ $('batchTorosuDensity').onchange=updateBatchControls;
 $('batchTorosuLnMode').onchange=updateBatchControls;
 $('batchHoldRatio').oninput=()=>{$('batchHoldRatioOut').textContent=`${Math.round(Number($('batchHoldRatio').value)*100)}%`;};
 $('batchEngine').onchange=()=>{batchEngineTouched=true;updateBatchControls();if($('batchEngine').value!=='traditional'&&!v32GenerateAvailable)msg('顶部 V32 状态未就绪；准备环境后即可运行 V32 批量。',true);};
+$('batchDivision').onchange=()=>{batchDivisionTouched=true;updateBatchControls();};
 $('batchStrategy').onchange=updateBatchControls;
 $('batchKeyLayout').onchange=updateBatchControls;
 updateBatchKeyLayout();updateBatchControls();
@@ -1125,22 +1183,30 @@ $('engineGenerate').onclick=guarded(()=>runJob('engine-generate',{settings:setti
 $('v32Install').onclick=guarded(()=>runGlobalV32Install());
 $('headerV32Install').onclick=guarded(()=>runGlobalV32Install());
 $('v32HoldRatio').oninput=updateV32Outputs;$('v32Temperature').oninput=updateV32Outputs;
-$('v32Generate').onclick=guarded(()=>{$('singleEngine').value=$('v32Model').value;return generate();});
+$('v32Generate').onclick=guarded(()=>{$('singleEngine').value=$('v32Model').value;updateSingleEngineControls();return generate();});
 $('preset').onchange=()=>applyGenerationPreset($('preset').value);
 $('singleEngine').onchange=()=>{singleEngineTouched=true;updateSingleEngineControls();};
+$('v32Model').onchange=()=>{$('singleEngine').value=$('v32Model').value;singleEngineTouched=true;updateSingleEngineControls();};
 $('v32LoraSelect').onchange=()=>{if($('v32LoraSelect').value)$('v32LoraPath').value='';updateLoraEffectiveStatus();};
 $('v32LoraPath').oninput=updateLoraEffectiveStatus;
+$('verifySingleLora').onclick=guarded(()=>verifyCustomLora('v32LoraPath','singleEngine',updateLoraEffectiveStatus));
 $('refreshLoras').onclick=guarded(()=>refreshLocalLoras());
 $('exportMultiOsz').onclick=()=>{
   if(!state||singleMultiCandidateIds.length<2)return;
   const query=new URLSearchParams({candidate_ids:singleMultiCandidateIds.join(',')});
   window.location.href='/api/projects/'+encodeURIComponent(state.id)+'/export/osz?'+query;
 };
-$('batchLora').onchange=()=>{if($('batchLora').value)$('batchLoraPath').value='';};
+$('batchLora').onchange=()=>{if($('batchLora').value)$('batchLoraPath').value='';updateBatchControls();};
+$('verifyBatchLora').onclick=guarded(()=>verifyCustomLora('batchLoraPath','batchEngine',updateBatchControls));
+$('batchLoraPath').oninput=updateBatchControls;
+$('batchAntiCapsuleMode').onchange=updateBatchControls;$('batchMotifMode').onchange=updateBatchControls;$('batchLeakRadar').onchange=updateBatchControls;
+$('antiCapsuleMode').onchange=updateGenerationButtons;$('motifMode').onchange=updateGenerationButtons;$('leakRadar').onchange=updateGenerationButtons;
+$('division').addEventListener('change',()=>{divisionTouched=true;});
 $('torosuKeepJacks').onchange=()=>{syncPresetLabel();updateGridStatus();};
 $('torosuLegacyDensity').onchange=()=>{syncPresetLabel();updateGridStatus();};
 $('torosuLnMode').onchange=()=>{syncPresetLabel();updateGridStatus();};
 $('singleEngine').value='v32-mini';updateSingleEngineControls();
+document.addEventListener('DOMContentLoaded',moveLegacyToolPanels,{once:true});
 if(window.ManiaLabChartPreview?.mount)previewController=window.ManiaLabChartPreview.mount($('chartPreviewHost'),audio);
 function setView(v){const changed=view!==v;cueClock.reset();cancelAuditionPlayback();view=v;selected=null;updateVoiceOptions();setPlaybackSource();updateAudioStatus();if(changed)window.resetWaveDetail?.();window.renderNoteEditor?.();$('chartView').classList.toggle('active',v==='chart');$('evidenceView').classList.toggle('active',v==='evidence');draw();}
 function chooseView(v){setView(v);if($('waveDetailPanel').open&&state?.analysis)guarded(()=>loadWaveDetail())();}

@@ -44,6 +44,7 @@ test('V32 custom tuning remains generatable and legacy controls are isolated', a
   await expect.poll(() => submitted).toBeDefined();
   expect(submitted).toMatchObject({ preset: 'hybrid_adaptive', torosu_density: 'more-dense', difficulty: 6.2 });
   await page.locator('#singleEngine').selectOption('traditional');
+  await page.locator('#legacyTools').evaluate(element => { element.open = true; });
   await expect(page.locator('#singleTraditionalSettings')).toBeVisible();
 });
 

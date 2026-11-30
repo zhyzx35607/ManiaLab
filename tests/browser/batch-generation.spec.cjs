@@ -82,6 +82,7 @@ test('batch-wide rice preset requires timing acknowledgement and downloads succe
   await expect(page.locator('#batchKeyLayout')).toHaveValue('7k_3_1_3');
   await page.locator('#batchEngine').selectOption('traditional');
   await page.locator('#batchPreset').selectOption('rice_stream');
+  await page.locator('#legacyTools').evaluate(element => { element.open = true; });
   await expect(page.locator('#batchDensity')).toHaveValue('8');
   await page.locator('#batchDensity').fill('17');
 
@@ -132,7 +133,8 @@ test('changing to a different rice preset shows the existing candidate as stale 
   const candidate=project.variants[project.active];
   expect(candidate.report.ln).toBeGreaterThan(0);
   await expect(page.locator('#preset')).toHaveValue('hybrid_adaptive');
-  await page.locator('#musical > .advanced-settings').evaluate(details=>{details.open=true;});
+  await page.locator('#legacyTools').evaluate(details=>{details.open=true;});
+  await page.locator('#singleTraditionalSettings').evaluate(details=>{details.open=true;});
   await page.locator('#ln_ratio').fill('0.35');
   await expect(page.locator('#preset')).toHaveValue('custom');
   await expect(page.locator('#candidateDraftStatus')).toContainText('只用于下一次生成');

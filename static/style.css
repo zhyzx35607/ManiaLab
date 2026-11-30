@@ -239,3 +239,18 @@ header{gap:16px}
 .metadata-tags{grid-column:1/-1}
 .metadata-actions{display:flex;flex-wrap:wrap;gap:8px}
 @media(max-width:540px){.metadata-fields{grid-template-columns:minmax(0,1fr)}}
+
+/* Keep long backend diagnostics inside the left workflow column. */
+.left,.left>* ,.left section,.left details,.batch-panel,.batch-generate,.batch-status,#batchStatus,#message{min-width:0}
+.batch-status,.batch-heading,.batch-item,.batch-item-copy,.batch-item-copy strong,.batch-item small,#batchStatus,#message{overflow-wrap:anywhere;word-break:break-word}
+.legacy-tools{margin-top:18px;padding:14px;background:#f4f6f8;border-color:#dce3ea;box-shadow:none}
+.legacy-tools>summary{font-size:12px;font-weight:650;color:#526173}
+.legacy-tools[open]>summary{margin-bottom:8px}
+.legacy-tools>.muted{margin-bottom:12px}
+.legacy-tools .legacy-dynamic-tools{min-width:0}
+.legacy-dynamic-tools>details,.legacy-dynamic-tools>div{margin:9px 0;padding:10px 12px;border:1px solid #e1e7ed;border-radius:8px;background:#fff}
+.legacy-traditional-settings{margin:10px 0;padding:11px;background:#fff;border-color:#e1e7ed;box-shadow:none}
+.legacy-traditional-settings>summary{font-size:12px;color:#526173}
+.v32-post-options{margin-top:6px}
+.message.error,#batchStatus .batch-heading{overflow-wrap:anywhere;word-break:break-word}
+.muted.error{color:#8a382d}

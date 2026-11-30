@@ -641,6 +641,26 @@ def test_tier2_query_filters_chinese_and_reserves_ln_mapsets_by_keycount():
     ) == {6, 10}
 
 
+def test_high_star_query_deepens_ranked_loved_keycount_search_without_changing_baseline():
+    baseline = dataset._sayobot_search_options(
+        "tier3", 7, page_size=100, max_pages_per_query=50,
+    )
+    deep = dataset._sayobot_search_options(
+        "tier3", 7, page_size=100, max_pages_per_query=50,
+        high_star=True, high_star_threshold=5.5,
+    )
+
+    assert baseline["statuses"] == deep["statuses"] == dataset.RANKED_STATUSES
+    assert baseline["max_pages_per_query"] == deep["max_pages_per_query"] == 50
+    assert baseline["keywords"] == ("", *dataset.KEYCOUNT_KEYWORDS[7])
+    assert deep["keywords"] != baseline["keywords"]
+    assert deep["keywords"][-1] == ""
+    assert any("Expert" in keyword for keyword in deep["keywords"])
+    assert any("6 star" in keyword for keyword in deep["keywords"])
+    assert any("9 star" in keyword for keyword in deep["keywords"])
+    assert len(deep["keywords"]) == len(set(deep["keywords"]))
+
+
 def test_tier2_ln_recovery_does_not_exceed_full_keycount_quota_with_rice():
     eligible, ln_only = dataset._tier2_keycount_eligibility(
         {6, 7},

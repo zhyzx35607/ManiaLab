@@ -24,6 +24,7 @@ def test_4050_runner_is_portable_and_reuses_local_cuda_runtime():
     assert "function Ensure-UV" in runner
     assert "uv pip install --python $python" in runner
     assert "function Install-PythonPackages" in runner
+    assert '"Mapperatorinator-v32-74f2258"' in runner
 
 
 def test_4050_training_card_uses_actual_script_and_output_paths():

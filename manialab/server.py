@@ -161,8 +161,11 @@ def create_app(resources, data_root):
             raise ValueError("BPM 或 Offset 无效")
         division = payload.get("division", detected.get("division", 4))
         if type(division) is not int or division not in DIVISIONS:
-            raise ValueError("拍内细分必须为 3、4、6、8、12 或 16")
-        unchanged = abs(bpm - detected["bpm"]) < .0001 and abs(offset - detected_offset) < .01 and division == detected.get("division", 4)
+            raise ValueError("拍内细分必须为 3、4、6、8、12、16 或 48")
+        # Subdivision is a snapping resolution choice, not evidence that the
+        # detected BPM/phase changed. In particular, 48-way V32 snapping must
+        # still accept a stable quarter-note clock and retain triplets.
+        unchanged = abs(bpm - detected["bpm"]) < .0001 and abs(offset - detected_offset) < .01
         clock = dict(bpm=bpm, offset=round(offset), division=division, audio_shift_ms=shift,
                      stable=unchanged and stable_audio_clock(detected))
         return detected | clock | {"meter": meter_for_clock(analysis, clock)}
