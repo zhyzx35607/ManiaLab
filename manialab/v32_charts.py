@@ -241,10 +241,14 @@ def clean_snapped_model_collisions(
     osu_text: str,
     *,
     model_keys: int,
+    grid_step_ms: float = 1.0,
 ) -> tuple[str, dict]:
-    """Drop duplicate same-lane attacks introduced by snapping model output."""
+    """Repair collisions introduced by snapping raw model output."""
     if type(model_keys) is not int or model_keys not in range(6, 11):
         raise ValueError("模型键数必须为 6–10")
+    if (isinstance(grid_step_ms, bool) or not isinstance(grid_step_ms, (int, float))
+            or not math.isfinite(grid_step_ms) or grid_step_ms <= 0):
+        raise ValueError("拍格间隔必须为正数")
     parsed = parse_osu(osu_text)
     if parsed["keys"] != model_keys:
         raise ValueError(
@@ -294,6 +298,49 @@ def clean_snapped_model_collisions(
         overfull_chords += len(chord) > model_keys
         kept.extend(selected)
 
+    # A snap can move a later attack onto a grid point inside an existing LN.
+    # Keep both attacks and shorten only the AI-produced hold tail.
+    repaired_rows = {}
+    trimmed_ln_tails = []
+    downgraded_holds = 0
+    step_ms = max(1, round(grid_step_ms))
+    lane_notes = defaultdict(list)
+    for index, note in kept:
+        lane_notes[note.lane].append((index, note))
+    for lane, rows in lane_notes.items():
+        rows.sort(key=lambda row: (row[1].start, row[0]))
+        for (_, note), (next_index, next_note) in zip(rows, rows[1:]):
+            if not note.hold or note.end < next_note.start:
+                continue
+            safe_end = next_note.start - step_ms
+            fields = note.raw.split(",")
+            if safe_end <= note.start:
+                kind = int(fields[3])
+                fields[3] = str((kind & ~128) | 1)
+                tail = fields[5].split(":", 1)
+                fields[5] = tail[1] if len(tail) > 1 and tail[1] else "0:0:0:0:"
+                downgraded_holds += 1
+                repaired_rows[id(note)] = ",".join(fields)
+                trimmed_ln_tails.append({
+                    "lane": lane,
+                    "start_ms": note.start,
+                    "next_start_ms": next_note.start,
+                    "old_end_ms": note.end,
+                    "new_end_ms": note.start,
+                    "downgraded_to_tap": True,
+                })
+                continue
+            fields[5] = str(safe_end) + ":" + fields[5].split(":", 1)[1]
+            repaired_rows[id(note)] = ",".join(fields)
+            trimmed_ln_tails.append({
+                "lane": lane,
+                "start_ms": note.start,
+                "next_start_ms": next_note.start,
+                "old_end_ms": note.end,
+                "new_end_ms": safe_end,
+                "downgraded_to_tap": False,
+            })
+
     removed = len(parsed["notes"]) - len(kept)
     report = {
         "model_keys": model_keys,
@@ -304,10 +351,14 @@ def clean_snapped_model_collisions(
         "capacity_objects_removed": capacity_objects,
         "collided_chords": collided_chord_count,
         "overfull_chords": overfull_chords,
+        "overlapping_ln_tails_trimmed": len(trimmed_ln_tails) - downgraded_holds,
+        "holds_downgraded_to_taps": downgraded_holds,
+        "ln_tail_repairs": trimmed_ln_tails[:100],
+        "ln_tail_repairs_truncated": len(trimmed_ln_tails) > 100,
         "details": collided_chords,
         "details_truncated": collided_chord_count > len(collided_chords),
     }
-    if not removed:
+    if not removed and not trimmed_ln_tails:
         return osu_text, report
 
     content = sections(osu_text)
@@ -318,6 +369,19 @@ def clean_snapped_model_collisions(
             key=lambda row: (row[1].start, row[1].lane, row[1].end, row[0]),
         )
     ]
+    if repaired_rows:
+        repaired_by_raw = {}
+        for _, note in kept:
+            repaired = repaired_rows.get(id(note))
+            if repaired is not None:
+                repaired_by_raw[id(note)] = repaired
+        content["HitObjects"] = [
+            repaired_by_raw.get(id(note), note.raw)
+            for _, note in sorted(
+                kept,
+                key=lambda row: (row[1].start, row[1].lane, row[1].end, row[0]),
+            )
+        ]
     result = _format_sections(content)
     verified = parse_osu(result)
     if len(verified["notes"]) != len(kept):

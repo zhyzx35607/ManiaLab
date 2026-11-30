@@ -192,6 +192,33 @@ def test_snapped_model_collision_cleanup_keeps_long_lns_and_unique_tracks():
     ]
 
 
+def test_snapped_model_collision_cleanup_trims_overlapping_ln_tails_without_dropping_attacks():
+    chart = _chart(keys=7)
+    rows = [
+        "36,192,500,128,0,1300:0:0:0:0:",
+        "36,192,1000,128,0,1200:0:0:0:0:",
+        "36,192,1004,1,0,0:0:0:0:",
+    ]
+    chart = chart.split("[HitObjects]", 1)[0] + "[HitObjects]\n" + "\n".join(rows) + "\n"
+
+    cleaned, report = v32_charts.clean_snapped_model_collisions(
+        chart,
+        model_keys=7,
+        grid_step_ms=8,
+    )
+    parsed = parse_osu(cleaned)
+    assert len(parsed["notes"]) == 3
+    assert [(note.start, note.end, note.hold) for note in parsed["notes"]] == [
+        (500, 992, True),
+        (1000, 1000, False),
+        (1004, 1004, False),
+    ]
+    assert report["removed_objects"] == 0
+    assert report["overlapping_ln_tails_trimmed"] == 1
+    assert report["holds_downgraded_to_taps"] == 1
+    assert validate(parsed["notes"], 7)["valid"]
+
+
 def test_reference_timing_shifts_into_excerpt_and_accepts_confirmed_clock():
     shifted, bpm, offset = v32_charts.shift_reference_timing(_chart(), segment_start_ms=3000)
     parsed = parse_osu(shifted)

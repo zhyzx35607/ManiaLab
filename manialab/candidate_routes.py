@@ -229,7 +229,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         payload.update(keys=keys, keysets=keysets)
         key_layout = payload.get("key_layout", DEFAULT_KEY_LAYOUTS[keys])
         difficulty = payload.get("difficulty", 5.5)
-        cfg_scale = payload.get("cfg_scale", 1.0)
+        cfg_scale = payload.get("cfg_scale", 1.6)
         scribe = payload.get("scribe", "zhyzx35607")
         suffix = payload.get("version_suffix", "")
         timing_confirmed = payload.get("timing_confirmed", False)
@@ -270,6 +270,19 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         leak_radar = payload.get("leak_radar", False)
         if type(leak_radar) is not bool:
             raise ValueError("疑似漏音书签雷达选项必须为布尔值")
+        star_lock_enabled = payload.get("star_lock_enabled", True)
+        paragraph_guard_enabled = payload.get("paragraph_guard_enabled", True)
+        symmetrical = payload.get("symmetrical", False)
+        negative_filters_enabled = payload.get("negative_filters_enabled", True)
+        if any(type(value) is not bool for value in (
+                star_lock_enabled, paragraph_guard_enabled, symmetrical,
+                negative_filters_enabled)):
+            raise ValueError("V32 自动锁星、段落护栏与标签开关必须为布尔值")
+        key_style = payload.get("key_style", "auto")
+        positive_descriptors = payload.get("positive_descriptors")
+        if (not isinstance(key_style, str)
+                or (positive_descriptors is not None and not isinstance(positive_descriptors, list))):
+            raise ValueError("V32 键型标签配置无效")
         settings_by_key = {}
         for keycount in keysets:
             settings = legacy_generation_settings(
@@ -334,6 +347,12 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 "anti_capsule_mode": anti_capsule_mode,
                 "motif_mode": motif_mode,
                 "leak_radar": leak_radar,
+                "star_lock_enabled": star_lock_enabled,
+                "paragraph_guard_enabled": paragraph_guard_enabled,
+                "key_style": key_style,
+                "positive_descriptors": positive_descriptors,
+                "negative_filters_enabled": negative_filters_enabled,
+                "symmetrical": symmetrical,
                 "lora_path": payload.get("lora_path"),
                 "timing": timing_payload,
                 "shared": shared_settings,
@@ -357,6 +376,11 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             analysis = state.get("analysis")
             if not isinstance(analysis, dict) or analysis.get("revision", 1) < 3:
                 raise ValueError(f"{state.get('title') or project_id} 尚未完成最新音频分析")
+            if not v32_engine and analysis.get("fast_timing_only"):
+                raise ValueError(
+                    f"{state.get('title') or project_id} 只有极速拍线结果；"
+                    "传统 CPU 生谱前请先补跑完整采音分析"
+                )
             audio_name = state.get("audio")
             if not audio_name:
                 raise ValueError(f"{state.get('title') or project_id} 没有可用于导出的音频")
@@ -394,6 +418,12 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     "anti_capsule_mode": anti_capsule_mode,
                     "motif_mode": motif_mode,
                     "leak_radar": leak_radar,
+                    "star_lock_enabled": star_lock_enabled,
+                    "paragraph_guard_enabled": paragraph_guard_enabled,
+                    "key_style": key_style,
+                    "positive_descriptors": positive_descriptors,
+                    "negative_filters_enabled": negative_filters_enabled,
+                    "symmetrical": symmetrical,
                     "lora_path": payload.get("lora_path"),
                     "timing_confirmed": timing_confirmed,
                     "metadata": item_payload["metadata"],
@@ -625,6 +655,10 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         payload = {**payload, "mode": mode, "keys": keysets[0], "keysets": keysets}
 
         def operation(state, progress, cancelled):
+            analysis = state.get("analysis")
+            if mode == "audio" and isinstance(analysis, dict) \
+                    and analysis.get("fast_timing_only"):
+                raise ValueError("当前只有极速拍线结果；传统 CPU 生谱前请先补跑完整采音分析")
             candidate_ids = []
             reports = []
             for index, keys in enumerate(keysets):

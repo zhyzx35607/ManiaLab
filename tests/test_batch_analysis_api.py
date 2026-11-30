@@ -80,7 +80,9 @@ def test_batch_analysis_reports_independent_results_with_max_two_active(tmp_path
         assert [item["status"] for item in result["items"]] == [
             "done", "error", "done", *(["done"] * 17)]
         assert result["items"][1]["message"] == "synthetic decode error"
-        assert result["items"][0]["result"] == {"candidates": 0}
+        assert result["items"][0]["result"] == {
+            "candidates": 0, "fast_timing_only": False,
+        }
         assert 1 < peak <= 2
         projects = app.extensions["projects"]
         assert all(projects.load(song["id"])["analysis"]["revision"] == 1

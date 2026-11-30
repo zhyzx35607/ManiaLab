@@ -16,9 +16,9 @@ from scipy.signal import resample_poly
 _FEATURE_SAMPLE_RATE = 12_000
 _PHRASE_LENGTHS_BEATS = (16, 8)  # Four bars first, then two-bar phrases.
 _BAR_BEATS = 4
-_ONSET_TICKS_PER_BEAT = 48
 _MIN_AUDIO_SIMILARITY = 0.86
-_MIN_NOTE_ONSET_TOLERANCE_MS = 28.0
+_MIN_NOTE_ONSET_TOLERANCE_MS = 35.0
+_MIN_ONSET_MATCH_RATIO = 0.65
 _MINIJACK_WINDOW_MS = 80
 
 
@@ -215,40 +215,72 @@ def _section_notes(
     *,
     start_ms: float,
     end_ms: float,
-) -> tuple[list[tuple[int, Any]], bool]:
+) -> tuple[list[tuple[int, Any]], set[int]]:
+    """Return in-phrase notes and notes whose LN crosses either boundary.
+
+    Boundary holds remain untouched in the output, but no longer invalidate
+    otherwise reusable attacks elsewhere in the phrase.
+    """
     selected: list[tuple[int, Any]] = []
+    boundary_holds: set[int] = set()
     for index, note in enumerate(notes):
         start, end = int(_value(note, "start")), int(_value(note, "end"))
         if start_ms <= start < end_ms:
-            if end > end_ms:
-                return [], False
             selected.append((index, note))
+            if end > start and end > end_ms:
+                boundary_holds.add(index)
         elif start < start_ms < end or start < end_ms < end:
-            return [], False
-    return selected, True
+            boundary_holds.add(index)
+    return selected, boundary_holds
 
 
 def _onset_groups(
     selected: list[tuple[int, Any]],
     *,
     section_start_ms: float,
-    beat_ms: float,
+    boundary_holds: set[int] | None = None,
 ) -> dict[int, list[tuple[int, Any]]]:
+    """Group eligible attacks by their relative chart time.
+
+    Do not snap to a fixed 1/48 grid here: real generated phrases can carry
+    small timing residuals. Source/target groups are aligned within 35ms by
+    `_match_onsets` instead.
+    """
     groups: dict[int, list[tuple[int, Any]]] = defaultdict(list)
+    boundary_holds = boundary_holds or set()
     for index, note in selected:
-        relative_beats = (int(_value(note, "start")) - section_start_ms) / beat_ms
-        tick = int(round(relative_beats * _ONSET_TICKS_PER_BEAT))
-        snapped_ms = section_start_ms + tick * beat_ms / _ONSET_TICKS_PER_BEAT
-        if abs(int(_value(note, "start")) - snapped_ms) > max(
-            _MIN_NOTE_ONSET_TOLERANCE_MS,
-            beat_ms / _ONSET_TICKS_PER_BEAT * 1.25,
-        ):
-            # Off-grid notes cannot safely be associated by ordinal position.
-            return {}
-        groups[tick].append((index, note))
+        if index in boundary_holds:
+            continue
+        relative_ms = int(round(int(_value(note, "start")) - section_start_ms))
+        groups[relative_ms].append((index, note))
     for group in groups.values():
         group.sort(key=lambda item: int(_value(item[1], "lane")))
     return groups
+
+
+def _match_onsets(
+    source_groups: dict[int, list[tuple[int, Any]]],
+    target_groups: dict[int, list[tuple[int, Any]]],
+    *,
+    tolerance_ms: float = _MIN_NOTE_ONSET_TOLERANCE_MS,
+) -> list[tuple[int, int]]:
+    """Align target attacks with source attacks by phrase-relative time."""
+    if not math.isfinite(float(tolerance_ms)) or tolerance_ms <= 0:
+        raise ValueError("乐段起音匹配容差必须为正")
+    source_times = sorted(source_groups)
+    unused = set(source_times)
+    matches = []
+    for target_time in sorted(target_groups):
+        source_time = min(
+            unused,
+            key=lambda candidate: (abs(candidate - target_time), candidate),
+            default=None,
+        )
+        if source_time is None or abs(source_time - target_time) > tolerance_ms:
+            continue
+        unused.remove(source_time)
+        matches.append((source_time, target_time))
+    return matches
 
 
 def _new_minijack_pairs(notes: list[Any]) -> set[tuple[int, int]]:
@@ -304,6 +336,8 @@ def apply_motifs(
     offset_ms: float,
     keycount: int,
     mode: str = "mirror",
+    onset_tolerance_ms: float = _MIN_NOTE_ONSET_TOLERANCE_MS,
+    minimum_match_ratio: float = _MIN_ONSET_MATCH_RATIO,
 ) -> tuple[list[Any], dict[str, Any]]:
     """Reuse lane shapes across audio-repeated phrases when chart timing agrees.
 
@@ -315,17 +349,27 @@ def apply_motifs(
         raise ValueError("motif mode must be off, mirror, or repeat")
     if type(keycount) is not int or keycount < 1:
         raise ValueError("motif keycount must be a positive integer")
+    if (not math.isfinite(float(onset_tolerance_ms))
+            or onset_tolerance_ms <= 0 or onset_tolerance_ms > 100):
+        raise ValueError("乐段起音匹配容差必须在 0–100ms 之间")
+    if (not math.isfinite(float(minimum_match_ratio))
+            or not 0 < minimum_match_ratio <= 1):
+        raise ValueError("乐段最小起音命中率必须在 0–1 之间")
     original = list(notes)
     report: dict[str, Any] = {
         "mode": mode,
         "detected_repeats": 0,
         "reused_sections": 0,
         "reused_notes": 0,
+        "reused_onsets": 0,
         "mirrored_sections": 0,
         "repeat_sections": 0,
         "skipped_onset_mismatch": 0,
         "skipped_boundary_holds": 0,
         "skipped_conflicts": 0,
+        "partial_sections": 0,
+        "minimum_match_ratio": float(minimum_match_ratio),
+        "onset_tolerance_ms": float(onset_tolerance_ms),
         "analysis_ms": 0.0,
         "motifs": [],
     }
@@ -352,52 +396,82 @@ def apply_motifs(
         source_start = float(motif["source_start_ms"])
         target_start = float(motif["target_start_ms"])
         duration_ms = float(motif["phrase_beats"]) * beat_ms
-        source_notes, source_complete = _section_notes(
+        source_notes, source_boundary_holds = _section_notes(
             original,
             start_ms=source_start,
             end_ms=source_start + duration_ms,
         )
-        target_notes, target_complete = _section_notes(
+        target_notes, target_boundary_holds = _section_notes(
             original,
             start_ms=target_start,
             end_ms=target_start + duration_ms,
         )
-        if not source_complete or not target_complete:
-            report["skipped_boundary_holds"] += 1
+        report["skipped_boundary_holds"] += len(
+            source_boundary_holds | target_boundary_holds
+        )
+        source_groups = _onset_groups(
+            source_notes,
+            section_start_ms=source_start,
+            boundary_holds=source_boundary_holds,
+        )
+        target_groups = _onset_groups(
+            target_notes,
+            section_start_ms=target_start,
+            boundary_holds=target_boundary_holds,
+        )
+        if not source_groups or not target_groups:
+            report["skipped_onset_mismatch"] += 1
             continue
-        source_groups = _onset_groups(source_notes, section_start_ms=source_start, beat_ms=beat_ms)
-        target_groups = _onset_groups(target_notes, section_start_ms=target_start, beat_ms=beat_ms)
-        if not source_groups or not target_groups or {
-            tick: len(group) for tick, group in source_groups.items()
-        } != {
-            tick: len(group) for tick, group in target_groups.items()
-        }:
+        onset_matches = _match_onsets(
+            source_groups,
+            target_groups,
+            tolerance_ms=onset_tolerance_ms,
+        )
+        match_ratio = len(onset_matches) / max(1, len(target_groups))
+        motif["matched_onsets"] = len(onset_matches)
+        motif["target_onsets"] = len(target_groups)
+        motif["onset_match_ratio"] = round(match_ratio, 5)
+        if match_ratio < minimum_match_ratio:
             report["skipped_onset_mismatch"] += 1
             continue
 
-        candidate_replacements: dict[int, Any] = {}
-        for tick, source_group in source_groups.items():
-            target_group = target_groups[tick]
+        motif_replacements: dict[int, Any] = {}
+        reused_onsets = 0
+        conflict_onsets = 0
+        for source_time, target_time in onset_matches:
+            source_group = source_groups[source_time]
+            target_group = target_groups[target_time]
             source_lanes = [int(_value(note, "lane")) for _, note in source_group]
             if mode == "mirror":
                 source_lanes = [keycount - 1 - lane for lane in source_lanes]
+            onset_replacements: dict[int, Any] = {}
+            # Mapping by lane order allows a partially matching chord to reuse
+            # its common attacks while leaving unmatched target notes intact.
             for (target_index, target_note), lane in zip(target_group, source_lanes):
                 if not 0 <= lane < keycount:
-                    candidate_replacements.clear()
-                    break
-                candidate_replacements[target_index] = _copy_lane(target_note, lane)
-            if not candidate_replacements and target_group:
-                break
-        if not candidate_replacements or not _mapping_is_safe(
-            original,
-            {**replacements, **candidate_replacements},
-            baseline_minijacks=baseline_minijacks,
-        ):
+                    continue
+                onset_replacements[target_index] = _copy_lane(target_note, lane)
+            if not onset_replacements:
+                continue
+            if not _mapping_is_safe(
+                original,
+                {**replacements, **motif_replacements, **onset_replacements},
+                baseline_minijacks=baseline_minijacks,
+            ):
+                conflict_onsets += 1
+                continue
+            motif_replacements.update(onset_replacements)
+            reused_onsets += 1
+        if not motif_replacements:
             report["skipped_conflicts"] += 1
             continue
-        replacements.update(candidate_replacements)
+        if reused_onsets < len(target_groups):
+            report["partial_sections"] += 1
+        replacements.update(motif_replacements)
         report["reused_sections"] += 1
-        report["reused_notes"] += len(candidate_replacements)
+        report["reused_notes"] += len(motif_replacements)
+        report["reused_onsets"] += reused_onsets
+        report["skipped_conflicts"] += conflict_onsets
         if mode == "mirror":
             report["mirrored_sections"] += 1
         else:

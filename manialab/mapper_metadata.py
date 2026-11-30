@@ -15,6 +15,21 @@ PRESETS = {
     "ln_focus": ("LN Focus", "LN long note longnote noodle shield release coordination 协调 面条 放手 盾"),
     "torosu_remap": ("Torosu Remap", "remap torosu"),
 }
+
+V32_STYLE_VERSION_NAMES = {
+    "style/LN release": "LN Release",
+    "style/LN coordination": "LN Coordination",
+    "style/LN density": "LN Density",
+    "style/LN mixed ": "LN Mixed",
+    "style/chordjack": "Chordjack",
+    "skillset/speedjack": "Speedjack",
+    "style/jumpstream": "Jumpstream",
+    "style/handstream": "Handstream",
+    "style/chordstream": "Chordstream",
+    "style/generic hybrid": "Generic Hybrid",
+    "tech/technical hybrid": "Technical Hybrid",
+    "style/mixed rice": "Mixed Rice",
+}
 TEXT_FIELDS = ("Title", "TitleUnicode", "Artist", "ArtistUnicode", "Creator", "Version", "Source", "Tags", "Background")
 DIFFICULTY_FIELDS = ("OverallDifficulty", "HPDrainRate")
 LANG_TAGS = {"zh": "中文 Chinese cpop Mandopop 华语", "ja": "Japanese J-Pop", "ko": "Korean K-Pop"}
@@ -173,6 +188,22 @@ def _v32_version(variant, notes, preset, suffix):
     if isinstance(sr, bool) or not isinstance(sr, (int, float)):
         sr = 0
     pieces = [preset_name, f'{model}+{lora}', route, f'{sr:.1f}sr', f'LN{round(ratio * 100)}%']
+    key_style = details.get('key_style')
+    style_name = None
+    if isinstance(key_style, str) and key_style != 'auto':
+        from .v32_descriptors import KEY_STYLE_DESCRIPTORS
+
+        style_name = V32_STYLE_VERSION_NAMES.get(KEY_STYLE_DESCRIPTORS.get(key_style, ''))
+    elif key_style == 'auto':
+        descriptors = details.get('descriptors', ())
+        if isinstance(descriptors, (list, tuple)):
+            style_name = next((
+                V32_STYLE_VERSION_NAMES[item]
+                for item in descriptors
+                if item in V32_STYLE_VERSION_NAMES
+            ), None)
+    if style_name:
+        pieces.insert(3, style_name)
     torosu = details.get('torosu') if isinstance(details.get('torosu'), dict) else {}
     density = torosu.get('density') or (variant.get('settings') or {}).get('torosu_density')
     if density and density != 'none':

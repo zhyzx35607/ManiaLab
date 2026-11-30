@@ -227,6 +227,88 @@ def test_command_selects_both_model_variants_and_forwards_controls(tmp_path):
         assert MODEL_SPECS[variant]["revision"][:7] in str(engine.model_directory(variant))
 
 
+def test_command_forwards_native_descriptors_negative_tags_year_and_cfg(tmp_path):
+    engine = V32Engine(
+        tmp_path / "data", tmp_path / "resources",
+        mapper_repo=tmp_path / "mapper", python=tmp_path / "python.exe",
+    )
+    plan = DevicePlan("cuda", "RTX 4050", 6.0, "bf16", True, 1, 6)
+    descriptors = (
+        "expression/repetition", "style/clean", "expression/progression",
+        "style/LN mixed ",
+    )
+    negatives = ("style/messy", "expression/chaotic", "gimmick/LN inverse")
+    command = engine.build_command(
+        model_variant="v32",
+        audio_path=tmp_path / "song.wav",
+        reference_chart=tmp_path / "timing.osu",
+        output_dir=tmp_path / "out",
+        keycount=10,
+        difficulty=7.5,
+        hold_note_ratio=0.55,
+        cfg_scale=1.6,
+        device_plan=plan,
+        descriptors=descriptors,
+        negative_descriptors=negatives,
+        year=2024,
+    )
+
+    def override(name):
+        value = next(item.split("=", 1)[1] for item in command if item.startswith(name + "="))
+        return json.loads(value)
+
+    assert "cfg_scale=1.600" in command
+    assert "year=2024" in command
+    assert override("descriptors") == list(descriptors)
+    assert override("negative_descriptors") == list(negatives)
+
+
+def test_engine_defaults_to_preset_descriptors_and_cfg_1_6():
+    options = V32Engine.validate_options(
+        model_variant="v32-mini",
+        generation_strategy="7k_to_torosu",
+        torosu_density="dense",
+        difficulty=5.5,
+        hold_note_ratio=0.3,
+        mania_column_temperature=1.0,
+        lora_path=None,
+        keys=10,
+        preset="ln_focus",
+    )
+
+    assert options["cfg_scale"] == 1.6
+    assert options["year"] == 2024
+    assert "style/LN release" in options["descriptors"]
+    assert "expression/repetition" in options["descriptors"]
+    assert "style/messy" in options["negative_descriptors"]
+    assert "gimmick/LN inverse" in options["negative_descriptors"]
+
+
+@pytest.mark.parametrize(
+    "values,message",
+    [
+        ({"year": 2023}, "year=2024"),
+        ({"descriptors": ["style/not-real"]}, "不支持的 V32 descriptor"),
+        ({"negative_descriptors": "style/messy"}, "descriptor 字符串序列"),
+        ({"key_style": "not-a-style"}, "键型风格"),
+    ],
+)
+def test_engine_rejects_unsafe_or_invalid_descriptor_inputs(values, message):
+    options = {
+        "model_variant": "v32-mini",
+        "generation_strategy": "native",
+        "torosu_density": "none",
+        "difficulty": 5.5,
+        "hold_note_ratio": 0.3,
+        "mania_column_temperature": 1.0,
+        "lora_path": None,
+        "keys": 10,
+    }
+    options.update(values)
+    with pytest.raises(ValueError, match=message):
+        V32Engine.validate_options(**options)
+
+
 def test_hydra_paths_keep_unicode_and_escape_quotes(tmp_path):
     engine = V32Engine(
         tmp_path / "data", tmp_path / "resources",

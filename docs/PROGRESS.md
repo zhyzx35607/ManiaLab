@@ -1,6 +1,6 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-11-30。阶段 #01–#09A 与 beta.1–beta.4 已完成；当前工单为阶段 #09.5，目标发布 beta.5 Workbench UI/键型/全曲乐段/V32 采音升级。严禁重拉 Sayobot 大数据、启动训练或触碰现有 LoRA 数据集与 RTX 4050 套件。
+更新：2026-11-30。阶段 #01–#09A 与 beta.1–beta.5 已完成；当前工单为阶段 #10，目标发布 beta.6 Workbench V32 标签/记忆点/锁星/极速拍线升级。严禁重拉 Sayobot 大数据、启动训练或触碰现有 LoRA 数据集与 RTX 4050 套件。
 
 ## 当前基线
 
@@ -152,3 +152,17 @@
 - 最终本地全量 pytest `2771 passed, 76 skipped, 1 warning`（247.79s）；全量 Playwright `112 passed`（3.7m）。外部 V32 上游音频格式限制已在候选报告和本记录如实标注。
 - 本机 `workbench` 便携包及离线 EXE 校验通过；包内 Torosu、FFmpeg、V32 安装器、LoRA 能力与 6–10K 导出均通过验证。
 - 本地验收后 C/D 盘可用空间为 20.11/83.00 GiB；所有便携构建、验证、pytest、Playwright 与真实音乐包均在 D 盘或忽略目录，训练数据目录未改动。
+
+## 阶段 #10（Workbench Beta 6）
+
+- 基于 `main`/`12ae7d8` 的唯一分支为 `feat/beta6-chimera-descriptors-calibration`；唯一 worktree 为 `D:\project\ManiaLab`。本轮不重拉 Sayobot、不启动训练、不触碰 LoRA kit。
+- V32 descriptor/negative descriptor/`year=2024`/`CFG=1.6` 已接入 presets、CLI、路由和单曲/批量 UI；`style/LN mixed ` 精确尾随空格保留。Rosu-pp 本地星级依赖锁为 `rosu-pp-py==4.0.2`，导出 Version 标注键型风格。
+- V32 单曲/批量切到 Fast Timing Only；传统 CPU 模式提供补跑完整采音，后端拒绝使用极速结果进行传统生谱。低置信极速 Timing 可供 V32 生成，并记录门禁绕过状态。
+- AI 拍格碰撞清理会退缩同轨重叠 LN 尾一个拍格或保留起音降 tap，记录修剪数。自动锁星严格超 `±1★`/`±25pp` 最多补跑一次并保留较优候选。
+- 温和段落护栏用逐拍 RMS 与 4 小节聚合；仅在明显倒挂、存在未覆盖拍格证据、轨道安全并且 Rosu 局部星级变化 `<=0.5★` 时补少量 tap。其余情况不改谱并在 report 记录原因。
+- 真实《探故知》201.6 秒 V32-mini 7K 全曲推理完成：固定 revision、`year=2024`、`CFG=1.6` 与精确 `style/LN mixed ` 生效；推理 `953.5s`、峰值 RSS `1,384,738,816` bytes（`1,320.59 MiB`）。原始输出 1,949 物件 / 1,876 LN；清理 5 个零长度 LN 并修复同轨尾端后为 1,949 / 1,863，结构有效、零离线。
+- 全曲 V32 谱上记忆点复用实测 `6` 段 / `158` 物件 / `103` 起音；29 个不安全起音组合被拒绝，复用输出时刻/LN 起止保持且零成品冲突。四难度包 `workspace_exp/phase10/full-song-v32/Tan Gu Zhi - Beta6 Full Song V32 Motif A-B.osz` CRC 通过，pill `224→220`；capsule reducer 未移动轨道（`notes_moved=0`），真实音乐质量仍待 osu! 实打。
+- 20 秒 CPU `v32-mini` 短测耗时 `145.75s`、峰值 RSS `1,104,220,160` bytes（`1,053.07 MiB`），整曲线性估算约 `24分29秒`；全曲实跑 `15分53.5秒`，超过 3 分钟警戒，已如实记录。
+- 最终全量 pytest `2,839 passed, 76 skipped, 1 warning`（264.89s）；批量分析响应新增的 `fast_timing_only=false` 回归断言已同步。全量 Playwright `116 passed`（约 3.9m）。
+- 本机 Workbench Beta 6 新 run 的便携包与离线 EXE verifier/关停检查通过；V32 安装器状态、FFmpeg、Torosu 与 6–10K 导出均确认，PyInstaller 收入 `rosu_pp_py.cp312-win_amd64.pyd`。精确发布资产 SHA/体积以 tag Windows CI 构建为准。
+- C 盘仍高于 5 GiB 停止线；pytest、Playwright、模型与便携构建都在 D 盘忽略目录。Windows PR CI、合并、beta.6 tag CI 与公开 Pre-Release 尚待完成。

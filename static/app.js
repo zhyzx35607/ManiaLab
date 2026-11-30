@@ -14,6 +14,7 @@ const timingLocations=document.createElement('div');timingLocations.id='timingLo
 let state = null, keys = 10, view = 'chart', busy = false, jobId = null, displayed = [], hitboxes = [], selected = null, manualTime = 0, audioContext = null, lastAudioTime = 0, projectLoadRequest = 0, auditionUrl = null, auditionRequest = 0, playbackSourceRequest = 0, playbackMetadataHandler = null;
 let batchJobId = null, batchImported = [], batchSnapshot = null;
 let batchAnalysisSnapshot = null;
+let batchFastTimingProjectIds = new Set();
 let batchImporting = false, batchGenerationSubmitting = false, batchCancelRequested = false, batchPhase = 'analysis';
 let readyBatchProjectIds = new Set(), previewController=null, localLoras=[];
 const customLoraChecks = new Map();
@@ -107,6 +108,35 @@ function syncKeysetTargets(name,active){
 function options(el,items){el.replaceChildren(...items.map(([value,text])=>{const o=document.createElement('option');o.value=value;o.textContent=text;return o;}));}
 function showTempoChoices(){options($('tempoCandidates'),[['','选择其他节拍解释…'],...tempoChoices.map((c,i)=>[i,`${c.precision_suggestion?'精确候选 · ':''}${c.bpm} BPM · 偏移 ${c.offset} ms · 匹配 ${(c.coverage*100).toFixed(0)}%${c.precision_suggestion?` · 取整漂移约 ${c.rounding_drift_ms}ms`:''}`])]);}
 function variant(){return state&&state.active>=0?state.variants[state.active]:null;}
+function batchWorkflowSelected(){return document.querySelector('[data-work-mode="batch"]')?.getAttribute('aria-selected')==='true';}
+function fastTimingOnly(analysis=state?.analysis){return analysis?.fast_timing_only===true;}
+function setV32OnlyOptionVisibility(id,visible){
+  const control=$(id);if(!control)return;
+  const wrapper=control.closest('label')||control.parentElement;
+  wrapper?.classList.toggle('hidden',!visible);
+  control.disabled=busy||!visible;
+}
+function positiveDescriptors(prefix){
+  const result=[];
+  for(const [id,descriptor] of [
+    ['PositiveRepetition','expression/repetition'],
+    ['PositiveClean','style/clean'],
+    ['PositiveProgression','expression/progression'],
+  ])if($(`${prefix}${id}`)?.checked)result.push(descriptor);
+  if($(`${prefix}Symmetrical`)?.checked)result.push('style/symmetrical');
+  return result;
+}
+function v32UiOptions(prefix){
+  const single=prefix==='v32';
+  return {
+    key_style:$(`${prefix}KeyStyle`)?.value||'auto',
+    positive_descriptors:positiveDescriptors(prefix),
+    symmetrical:!!$(`${prefix}Symmetrical`)?.checked,
+    negative_filters_enabled:$(`${prefix}SafetyFilters`)?.checked??true,
+    star_lock_enabled:$(single?'starLockEnabled':'batchStarLockEnabled')?.checked??true,
+    paragraph_guard_enabled:$(single?'paragraphGuardEnabled':'batchParagraphGuardEnabled')?.checked??true,
+  };
+}
 function candidateExportUrl(kind,v){
   return `/api/projects/${state.id}/export/${kind}?candidate_id=${encodeURIComponent(v?.candidate_id||'')}`;
 }
@@ -391,6 +421,7 @@ async function refreshRecent(){
     updateSingleEngineControls();
   }
   if(!batchEngineTouched)$('batchEngine').value=v32GenerateAvailable?'v32-mini':'traditional';
+  updateAnalysisControls();
   updateBatchControls();
   $('v32Status').textContent=v32StatusText(v32EngineStatus);
   const device=v32EngineStatus?.device||{},deviceType=typeof device==='string'?device:device.type;
@@ -417,12 +448,14 @@ function setMode(){const remap=$('mode').value==='remap';$('musical').classList.
 function updateGenerationButtons(){
   const blocked=busy||!state,remap=$('mode').value==='remap';
   const engine=$('singleEngine').value,issue=singleLoraIssue(engine),customPath=$('v32LoraPath').value.trim();
+  const needsFullAnalysis=engine==='traditional'&&fastTimingOnly();
   $('loraEffectiveStatus').classList.toggle('error',!!issue);
   $('loraEffectiveStatus').textContent=issue?.message||(engine==='traditional'&&selectedSingleLora()
     ?'当前选择传统 CPU 引擎，不会挂载 V32 LoRA。'
     :selectedSingleLora()?`本次将挂载：${localLoras.find(item=>item.path===selectedSingleLora())?.label||selectedSingleLora()}`:'本次未使用 LoRA（base 模型）');
   $('verifySingleLora').disabled=busy||!customPath||engine==='traditional'||pendingLoraChecks.has(customPath);
-  $('generate').disabled=$('another').disabled=blocked||!!issue||(!remap&&engine!=='traditional'&&!v32GenerateAvailable);
+  $('generate').disabled=$('another').disabled=blocked||!!issue||needsFullAnalysis||(!remap&&engine!=='traditional'&&!v32GenerateAvailable);
+  $('regenerate').disabled=blocked||!!issue||needsFullAnalysis;
   $('v32Generate').disabled=blocked||remap||!!issue||!v32GenerateAvailable;
 }
 function setLocalLoraOptions(items){
@@ -453,7 +486,7 @@ function updateMetadataControls(){
 function setBusy(value){
   if(value)projectLoadRequest++;
   busy=value;
-  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchDivision','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32Generate','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
+  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchCompleteAnalysis','batchDivision','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32Generate','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine','starLockEnabled','batchStarLockEnabled','paragraphGuardEnabled','batchParagraphGuardEnabled','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
   $('engineInstall').disabled=value||!mapperInstallAvailable;$('engineGenerate').disabled=value||!mapperGenerateAvailable;
   $('v32Install').disabled=value||!v32EngineStatus?.install_available||(
     !!v32EngineStatus?.runtime_available&&!v32EngineStatus?.runtime_needs_cuda
@@ -475,7 +508,7 @@ async function runJob(action,payload,form=false){
   if(!state)throw Error('请先导入素材');if(busy)return;const projectId=state.id;setBusy(true);
   try{const job=await api(`/api/projects/${projectId}/${action}`,payload,form);jobId=job.id;
     while(true){const j=await api('/api/jobs/'+jobId);$('progress').value=j.progress;$('jobText').textContent=j.message;
-      if(['done','error','cancelled'].includes(j.status)){if(j.status==='error')throw Error(j.message);if(j.status==='done'){loadState(await api('/api/projects/'+projectId));const v=variant();msg(action==='provided-stems'?'独立声轨已保存。点击分析音频，逐乐器检查采音与音乐分段。':action==='analyze'?`已提取 ${state.analysis.candidates.length} 个采音候选。切换「采音证据」试听检查。`:action==='structure'?`已划分 ${state.analysis.structure.segments.length} 个音乐段落，请检查声部表达方案。`:action==='plan'?'编排建议已应用，点击生成即可试谱。':action==='engine-install'?'原模型运行环境已安装。首次生成将自动下载 mania 权重。':action==='v32-install'?'V32 独立运行环境已准备完成；已自动选择 CUDA 或 CPU。':action==='v32-generate'?v?`V32 候选已保存到项目历史（${v.settings?.keys??10}K · ${v.report?.notes??v.notes?.length??0} 个物件）。请检查当前候选并使用 .osu/.osz 导出。`:'V32 任务完成，项目已刷新。':`${v.report.notes} 个物件，${v.report.ln} 个 LN；${v.report.valid?'结构检查通过':`发现 ${v.report.issue_count} 项结构冲突，请先检查`}。${v.selection.message||''}\n编排耗时 ${j.elapsed_seconds??v.elapsed_seconds??'未知'} 秒。${v.selection.feasible_ln_ratio!==undefined?` 可达 LN 比例${v.selection.maximum_proven?'上限':'（已求得）'} ${(v.selection.feasible_ln_ratio*100).toFixed(1)}%。`:''}`);if(j.cleanup_failed)msg($('message').textContent+' '+j.message,true);}else msg(j.message);return j.status;}
+      if(['done','error','cancelled'].includes(j.status)){if(j.status==='error')throw Error(j.message);if(j.status==='done'){loadState(await api('/api/projects/'+projectId));const v=variant();msg(action==='provided-stems'?'独立声轨已保存。点击分析音频，逐乐器检查采音与音乐分段。':action==='analyze'?fastTimingOnly()?`极速拍线已完成：${state.analysis.tempo?.bpm??'未知'} BPM · ${state.analysis.tempo?.offset??'未知'} ms Offset，耗时 ${state.analysis.elapsed_seconds??'未知'} 秒；未运行 Basic Pitch。`:`已提取 ${state.analysis.candidates.length} 个采音候选。切换「采音证据」试听检查。`:action==='structure'?`已划分 ${state.analysis.structure.segments.length} 个音乐段落，请检查声部表达方案。`:action==='plan'?'编排建议已应用，点击生成即可试谱。':action==='engine-install'?'原模型运行环境已安装。首次生成将自动下载 mania 权重。':action==='v32-install'?'V32 独立运行环境已准备完成；已自动选择 CUDA 或 CPU。':action==='v32-generate'?v?`V32 候选已保存到项目历史（${v.settings?.keys??10}K · ${v.report?.notes??v.notes?.length??0} 个物件）。请检查当前候选并使用 .osu/.osz 导出。`:'V32 任务完成，项目已刷新。':`${v.report.notes} 个物件，${v.report.ln} 个 LN；${v.report.valid?'结构检查通过':`发现 ${v.report.issue_count} 项结构冲突，请先检查`}。${v.selection.message||''}\n编排耗时 ${j.elapsed_seconds??v.elapsed_seconds??'未知'} 秒。${v.selection.feasible_ln_ratio!==undefined?` 可达 LN 比例${v.selection.maximum_proven?'上限':'（已求得）'} ${(v.selection.feasible_ln_ratio*100).toFixed(1)}%。`:''}`);if(j.cleanup_failed)msg($('message').textContent+' '+j.message,true);}else msg(j.message);return j.status;}
       await new Promise(r=>setTimeout(r,550));
     }
   }finally{jobId=null;setBusy(false);}
@@ -500,10 +533,49 @@ async function runGlobalV32Install(){
     }
   }finally{jobId=null;setBusy(false);}
 }
-function analysisRequestOptions({batch=false}={}){
-  const engine=$('analysisEngine').value;
-  if(batch&&!['basic','deep','deep6','deep4piano'].includes(engine))throw Error('批量分析仅支持快速、四声部、主声部钢琴或完整六声部音频分析。');
-  return {settings:settings(),engine,piano_engine:window.pianoSelection?.()||'general',...(window.instrumentSelection?.()||{instrument_engine:'general',allow_predicted_releases:false}),...(window.guitarSelection?.()||{guitar_engine:'general',allow_guitar_predicted_releases:false}),audio_shift_ms:clockShift()};
+function analysisRequestOptions({batch=false,fullAnalysis=false}={}){
+  const selectedGenerator=batch?$('batchEngine').value:$('singleEngine').value;
+  const engine=!fullAnalysis&&selectedGenerator!=='traditional'?'fast_timing':$('analysisEngine').value;
+  const request={settings:settings(),engine,audio_shift_ms:clockShift()};
+  if(engine==='fast_timing')return request;
+  if(batch&&!['basic','deep','deep6','deep4piano'].includes(engine))throw Error('批量分析仅支持混音采音、四声部、主声部钢琴或完整六声部音频分析。');
+  return {...request,piano_engine:window.pianoSelection?.()||'general',...(window.instrumentSelection?.()||{instrument_engine:'general',allow_predicted_releases:false}),...(window.guitarSelection?.()||{guitar_engine:'general',allow_guitar_predicted_releases:false})};
+}
+function updateAnalysisControls(){
+  const batch=batchWorkflowSelected();
+  const fast=batch?$('batchEngine').value!=='traditional':$('singleEngine').value!=='traditional';
+  const fastAnalysis=fastTimingOnly();
+  document.querySelectorAll('.v32-native-controls').forEach(element=>element.classList.toggle('hidden',!fast));
+  for(const id of ['v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','starLockEnabled','paragraphGuardEnabled'])
+    setV32OnlyOptionVisibility(id,fast);
+  for(const id of ['batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters','batchStarLockEnabled','batchParagraphGuardEnabled'])
+    setV32OnlyOptionVisibility(id,fast);
+  $('analysisEngine').closest('.field').classList.toggle('hidden',fast);
+  $('separationStatus').classList.toggle('hidden',fast);
+  $('fastTimingNote').textContent=fast
+    ?'仅估计 BPM / Offset 与波形，不运行 Basic Pitch；请试听确认拍线。'
+    :fastAnalysis
+      ?'当前项目只有极速拍线；传统 CPU 生谱已停用。请补跑完整传统采音后再生成。'
+      :'传统 CPU 将运行完整采音分析（Basic Pitch，可选分轨），耗时高于极速拍线。';
+  $('analyze').textContent=fast?'V32 极速测拍线':fastAnalysis?'补跑完整传统采音':'运行完整传统采音';
+  $('batchFastTimingNote').textContent=fast
+    ?'V32 / V32-mini 仅测 BPM / Offset 与波形，不运行 Basic Pitch。'
+    :'传统 CPU 将为每首歌曲运行完整采音；仅重分析极速结果时可用补跑按钮。';
+  $('batchAnalyze').textContent=fast?'导入并开始批量极速测拍线':'导入并开始批量完整采音';
+  updateBatchControls();
+}
+async function refreshBatchFastTimingProjects(snapshot){
+  const next=new Set();
+  const items=(snapshot?.items||[]).filter(item=>item.status==='done'&&batchProjectId(item));
+  await Promise.all(items.map(async item=>{
+    const projectId=batchProjectId(item),result=item.result||{};
+    if(result.fast_timing_only===true||item.fast_timing_only===true){next.add(projectId);return;}
+    if(result.fast_timing_only===false||item.fast_timing_only===false)return;
+    const project=await api(`/api/projects/${encodeURIComponent(projectId)}`).catch(()=>null);
+    if(project?.analysis?.fast_timing_only===true)next.add(projectId);
+  }));
+  batchFastTimingProjectIds=next;
+  updateBatchControls();
 }
 function updateBatchAvailability(){
   const input=$('batchFiles'),button=$('batchAnalyze'),summary=$('batchFileSummary');
@@ -558,7 +630,11 @@ function updateBatchControls(){
   const generationItems=batchPhase==='generation'?batchSnapshot?.items||[]:[];
   const generated=generationItems.filter(item=>item.status==='done'&&batchCandidateIds(item).length);
   controls.classList.toggle('hidden',!ready.length&&!generated.length);
-  $('batchGenerate').disabled=busy||!ready.length||batchResultsOnly||!!batchLoraIssue();
+  const fastOnlyReady=ready.some(item=>batchFastTimingProjectIds.has(batchProjectId(item)));
+  const needsCompleteAnalysis=$('batchEngine').value==='traditional'&&fastOnlyReady;
+  $('batchGenerate').disabled=busy||!ready.length||batchResultsOnly||!!batchLoraIssue()||needsCompleteAnalysis;
+  $('batchCompleteAnalysis').classList.toggle('hidden',!needsCompleteAnalysis||batchResultsOnly);
+  $('batchCompleteAnalysis').disabled=busy||!needsCompleteAnalysis||batchResultsOnly;
   const downloadDisabled=busy||!generated.length;
   const items=generated.map(item=>`${item.project||item.project_id}:${batchCandidateIds(item).join('+')}`).join(',');
   for(const [id,endpoint] of [['batchDownloadPack','export-pack'],['batchDownloadAll','export-osz']]){
@@ -581,13 +657,13 @@ function updateBatchControls(){
     ?`本次将挂载：${batchLoraInfo?.label||batchLora}`
     :'本次未使用 LoRA（base 模型）');
   $('verifyBatchLora').disabled=busy||!$('batchLoraPath').value.trim()||!v32Selected||pendingLoraChecks.has($('batchLoraPath').value.trim());
-  const batchMode=document.querySelector('[data-work-mode="batch"]')?.getAttribute('aria-selected')==='true';
+  const batchMode=batchWorkflowSelected();
   $('batchTraditionalSettings').classList.toggle('hidden',$('batchEngine').value!=='traditional'||!batchMode);
   $('batchDensityOut').textContent=$('batchDensity').value;
 }
-async function batchUnstableTimingTitles(items){
+async function batchUnstableTimingTitles(items,{allowFastTiming=false}={}){
   const projects=await Promise.all(items.map(item=>api('/api/projects/'+encodeURIComponent(item.project||item.project_id))));
-  return projects.filter(project=>!project.analysis?.tempo?.stable).map(project=>project.title||project.id);
+  return projects.filter(project=>!project.analysis?.tempo?.stable&&!(allowFastTiming&&project.analysis?.fast_timing_only===true)).map(project=>project.title||project.id);
 }
 let reconnectingBatch=false;
 async function refreshBatchHistory(){
@@ -631,6 +707,7 @@ async function reconnectPersistentBatch(jobIdToWatch){
   const analysis=initial.resume_kind==='analysis';
   batchPhase=analysis?'analysis':'generation';
   if(analysis){
+    batchFastTimingProjectIds=new Set();
     batchImported=(initial.items||[]).map(item=>({id:item.project,title:item.title}));
     batchAnalysisSnapshot=null;
   }else{
@@ -658,6 +735,7 @@ async function reconnectPersistentBatch(jobIdToWatch){
     }
     if(analysis){
       batchAnalysisSnapshot=current;batchPhase='analysis';
+      await refreshBatchFastTimingProjects(batchAnalysisSnapshot);
     }
     msg(`已恢复${analysis?'分析':'生成'}进度：${(current.items||[]).filter(item=>item.status==='done').length}/${current.items?.length||0} 首完成。`);
   }catch(error){
@@ -675,6 +753,10 @@ async function resumePersistentBatch(jobIdToResume){
   const analysis=previous.resume_kind==='analysis';
   const completedBefore=(previous.items||[]).filter(item=>item.status==='done');
   batchPhase=analysis?'analysis':'generation';
+  if(analysis){
+    batchImported=(previous.items||[]).map(item=>({id:item.project||item.project_id,title:item.title}));
+    batchFastTimingProjectIds=new Set();
+  }
   batchAnalysisSnapshot=analysis?null:{items:(previous.items||[]).map(item=>({
     ...item,
     status:item.status==='done'?'done':item.status==='error'?'error':'interrupted',
@@ -710,6 +792,7 @@ async function resumePersistentBatch(jobIdToResume){
     for(const item of completedBefore)merged.set(item.project||item.project_id,item);
     batchAnalysisSnapshot={...current,items:[...merged.values()]};batchPhase='analysis';
     renderBatchStatus(batchAnalysisSnapshot);
+    await refreshBatchFastTimingProjects(batchAnalysisSnapshot);
     msg(`批量分析续跑结束：${(batchAnalysisSnapshot.items||[]).filter(item=>item.status==='done').length}/${batchAnalysisSnapshot.items?.length||0} 首成功。`,current.status==='error');
     await refreshRecent();
     return current.status;
@@ -729,7 +812,7 @@ function setWorkflowMode(mode){
   panel.hidden=!batch;
   if(batch)panel.open=true;
   if(!batch)panel.open=false;
-  $('batchFiles').disabled=busy;updateGenerationButtons();updateBatchControls();
+  $('batchFiles').disabled=busy;updateAnalysisControls();updateGenerationButtons();updateBatchControls();
 }
 function moveLegacyToolPanels(){
   const target=$('legacyDynamicTools'),anchor=$('analysisEngine')?.closest('label');
@@ -782,6 +865,7 @@ function updateSingleEngineControls(){
   $('v32PanelControls').classList.toggle('hidden',engine==='traditional');
   $('singleTraditionalSettings').classList.toggle('hidden',engine!=='traditional');
   if(!divisionTouched)$('division').value=engine==='traditional'?'4':'48';
+  updateAnalysisControls();
   updateLoraEffectiveStatus();
   updateGenerationButtons();
 }
@@ -900,12 +984,56 @@ async function monitorBatchGeneration(batch,total){
     await new Promise(resolve=>setTimeout(resolve,650));
   }
 }
+function mergeBatchAnalysisSnapshot(snapshot){
+  const merged=new Map((batchAnalysisSnapshot?.items||[]).map(item=>[batchProjectId(item),item]));
+  for(const item of snapshot.items||[])merged.set(batchProjectId(item),item);
+  return {...snapshot,items:[...merged.values()]};
+}
+async function monitorBatchAnalysis(batch,total){
+  batchJobId=batch.id;jobId=batch.id;batchSnapshot=batch;renderBatchStatus(batch);
+  if(batchCancelRequested){
+    try{await api('/api/jobs/'+encodeURIComponent(batchJobId)+'/cancel',{});}
+    catch(error){msg('批量任务已提交，但取消请求暂未送达；仍在继续监控任务。',true);}
+  }
+  let pollFailures=0;
+  while(true){
+    let current;
+    try{current=await api('/api/jobs/'+encodeURIComponent(batchJobId));}
+    catch(error){
+      pollFailures++;
+      const permanent=Number.isInteger(error.status)&&error.status<500&&![408,429].includes(error.status);
+      if(permanent||pollFailures>=6){
+        const message=permanent
+          ?'批量任务状态请求被拒绝（HTTP '+error.status+'），已停止监控。已导入的项目仍保留，可在最近项目中单独打开；任务是否仍在后台运行暂时无法确认。'
+          :'连接连续失败，已停止监控批量任务。已导入的项目仍保留，可在最近项目中单独打开；任务是否仍在后台运行暂时无法确认。';
+        renderBatchStatus({status:'error',message,items:batchSnapshot?.items||[]});msg(message,true);return 'error';
+      }
+      $('jobText').textContent='连接暂时中断，正在恢复批量任务状态…';
+      msg('批量任务已提交；进度暂时无法读取，正在重试。你仍可点击“取消”。',true);
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      continue;
+    }
+    pollFailures=0;$('progress').value=current.progress||0;$('jobText').textContent=current.message||'正在批量分析…';
+    renderBatchStatus(current);
+    if(['done','error','cancelled','interrupted'].includes(current.status)){
+      batchAnalysisSnapshot=mergeBatchAnalysisSnapshot(current);batchPhase='analysis';
+      renderBatchStatus(batchAnalysisSnapshot);
+      await refreshBatchFastTimingProjects(batchAnalysisSnapshot);
+      const succeeded=(current.items||[]).filter(item=>item.status==='done').length;
+      const hasFailed=(current.items||[]).some(item=>item.status==='error');
+      let summary='批量分析结束：'+succeeded+'/'+total+' 首成功。'+(hasFailed?'失败的歌曲仍可在下方单独打开。':'');
+      try{await refreshRecent();}catch(error){summary+=' 最近项目列表暂未刷新，可稍后重新打开。';}
+      msg(summary,current.status==='error');return current.status;
+    }
+    await new Promise(resolve=>setTimeout(resolve,650));
+  }
+}
 async function runBatchAnalysis(files){
   if(busy)return;
   batchResultsOnly=false;
   if(files.length<2||files.length>20)throw Error('批量分析请一次选择 2–20 首音频。');
   if(files.some(file=>! /\.(mp3|wav|flac|ogg|m4a|opus|aac)$/i.test(file.name)))throw Error('批量分析仅支持 MP3、WAV、FLAC、OGG、M4A、OPUS、AAC 音频。');
-  batchImported=[];batchSnapshot=null;batchAnalysisSnapshot=null;batchPhase='analysis';batchImporting=true;batchCancelRequested=false;
+  batchImported=[];batchSnapshot=null;batchAnalysisSnapshot=null;batchFastTimingProjectIds=new Set();batchPhase='analysis';batchImporting=true;batchCancelRequested=false;
   $('batchGeneratedDownloads').replaceChildren();
   $('batchTimingConfirmed').checked=false;
   setBusy(true);$('jobText').textContent='正在逐首导入歌曲…';$('progress').value=0;
@@ -932,48 +1060,49 @@ async function runBatchAnalysis(files){
     if(batchCancelRequested)return cancelImport();
     $('jobText').textContent='开始并行分析 '+batchImported.length+' 首歌曲…';
     const batch=await api('/api/batch/analyze',{projects:batchImported.map(project=>project.id),...analysisRequestOptions({batch:true}),max_parallel:2});
-    batchJobId=batch.id;jobId=batch.id;batchImporting=false;
-    renderBatchStatus(batch);
-    if(batchCancelRequested){
-      try{await api('/api/jobs/'+encodeURIComponent(batchJobId)+'/cancel',{});}
-      catch(error){msg('批量任务已提交，但取消请求暂未送达；仍在继续监控任务。',true);}
-    }
-    let pollFailures=0;
-    while(true){
-      let current;
-      try{current=await api('/api/jobs/'+encodeURIComponent(batchJobId));}
-      catch(error){
-        pollFailures++;
-        const permanent=Number.isInteger(error.status)&&error.status<500&&![408,429].includes(error.status);
-        if(permanent||pollFailures>=6){
-          const message=permanent
-            ?'批量任务状态请求被拒绝（HTTP '+error.status+'），已停止监控。已导入的项目仍保留，可在最近项目中单独打开；任务是否仍在后台运行暂时无法确认。'
-            :'连接连续失败，已停止监控批量任务。已导入的项目仍保留，可在最近项目中单独打开；任务是否仍在后台运行暂时无法确认。';
-          renderBatchStatus({status:'error',message,items:batchSnapshot?.items||[]});msg(message,true);return 'error';
-        }
-        $('jobText').textContent='连接暂时中断，正在恢复批量任务状态…';
-        msg('批量任务已提交；进度暂时无法读取，正在重试。你仍可点击“取消”。',true);
-        await new Promise(resolve=>setTimeout(resolve,1500));
-        continue;
-      }
-      pollFailures=0;
-      $('progress').value=current.progress||0;$('jobText').textContent=current.message||'正在批量分析…';
-      renderBatchStatus(current);
-      if(['done','error','cancelled'].includes(current.status)){
-        batchAnalysisSnapshot=current;
-        const succeeded=(current.items||[]).filter(item=>item.status==='done').length;
-        const hasFailed=(current.items||[]).some(item=>item.status==='error');
-        let summary='批量分析结束：'+succeeded+'/'+batchImported.length+' 首成功。'+(hasFailed?'失败的歌曲仍可在下方单独打开。':'');
-        try{await refreshRecent();}catch(error){summary+=' 最近项目列表暂未刷新，可稍后重新打开。';}
-        msg(summary,current.status==='error');return current.status;
-      }
-      await new Promise(resolve=>setTimeout(resolve,650));
-    }
+    batchImporting=false;
+    return await monitorBatchAnalysis(batch,batchImported.length);
   }catch(error){
     if(importedItems.length)renderBatchStatus({status:'error',message:'批量任务未能完整启动：'+error.message,items:importedItems});
     throw error;
   }finally{
     batchImporting=false;batchCancelRequested=false;batchJobId=null;jobId=null;setBusy(false);$('batchFiles').value='';updateBatchAvailability();
+  }
+}
+async function runBatchCompleteAnalysis(){
+  if(busy)return;
+  const projects=[...batchFastTimingProjectIds];
+  if(!projects.length)throw Error('当前批次没有待补跑完整采音的极速拍线项目。');
+  const options=analysisRequestOptions({batch:true,fullAnalysis:true});
+  batchPhase='analysis';batchCancelRequested=false;batchResultsOnly=false;
+  batchGenerationAttemptIds=new Set();
+  setBusy(true);$('jobText').textContent='正在补跑完整传统采音…';$('progress').value=0;
+  try{
+    if(projects.length===1){
+      const projectId=projects[0],job=await api(`/api/projects/${encodeURIComponent(projectId)}/analyze`,options);
+      batchJobId=job.id;jobId=job.id;
+      while(true){
+        const current=await api('/api/jobs/'+encodeURIComponent(job.id));
+        $('progress').value=current.progress||0;$('jobText').textContent=current.message||'正在补跑完整传统采音…';
+        if(['done','error','cancelled'].includes(current.status)){
+          if(current.status==='error')throw Error(current.message||'完整采音失败');
+          const projectState=await api(`/api/projects/${encodeURIComponent(projectId)}`);
+          const oldItems=batchAnalysisSnapshot?.items||[];
+          const old=oldItems.find(item=>batchProjectId(item)===projectId)||{};
+          batchAnalysisSnapshot=mergeBatchAnalysisSnapshot({status:current.status,items:[{
+            ...old,project:projectId,status:current.status==='done'?'done':current.status,
+            result:{...(old.result||{}),fast_timing_only:projectState.analysis?.fast_timing_only===true},
+          }]});
+          renderBatchStatus(batchAnalysisSnapshot);await refreshBatchFastTimingProjects(batchAnalysisSnapshot);
+          msg('已完成这首歌曲的完整传统采音。');return current.status;
+        }
+        await new Promise(resolve=>setTimeout(resolve,650));
+      }
+    }
+    const batch=await api('/api/batch/analyze',{projects,...options,max_parallel:2});
+    return await monitorBatchAnalysis(batch,projects.length);
+  }finally{
+    batchJobId=null;jobId=null;batchCancelRequested=false;setBusy(false);
   }
 }
 async function runBatchGeneration(){
@@ -987,6 +1116,7 @@ async function runBatchGeneration(){
   const engine=$('batchEngine').value;
   const payload={projects:ready.map(item=>item.project||item.project_id),preset:$('batchPreset').value,
     engine,model_variant:engine==='traditional'?undefined:engine,keys,keysets,key_layout,
+    ...v32UiOptions('batch'),
     division:Number($('batchDivision').value),
     generation_strategy:$('batchStrategy').value,
     density:Number($('batchDensity').value),torosu_density:$('batchTorosuDensity').value,
@@ -1008,7 +1138,7 @@ async function runBatchGeneration(){
   batchGenerationSubmitting=true;batchCancelRequested=false;
   setBusy(true);$('jobText').textContent='正在检查歌曲拍线…';$('progress').value=0;
   try{
-    const unstable=await batchUnstableTimingTitles(ready);
+    const unstable=await batchUnstableTimingTitles(ready,{allowFastTiming:engine!=='traditional'});
     if(batchCancelRequested){msg('批量生成已取消，分析结果保留。');return 'cancelled';}
     if(unstable.length&&!payload.timing_confirmed)
       throw Error(`以下歌曲的自动 Timing 不稳定：${unstable.join('、')}。检查并试听后，或勾选“对拍线不稳定的歌曲也使用自动估计继续生成”再统一生成。`);
@@ -1055,6 +1185,7 @@ async function generate(region){
       torosu_keep_jacks:currentSettings.torosu_keep_jacks,torosu_ln_mode:$('v32LnMode').value,
       anti_capsule_mode:$('antiCapsuleMode').value,motif_mode:$('motifMode').value,
       leak_radar:$('leakRadar').checked,
+      ...v32UiOptions('v32'),
       lora_path:$('v32LoraPath').value.trim()||$('v32LoraSelect').value||null,
       metadata:{creator:$('singleScribe').value.trim()||'zhyzx35607',version_suffix:$('singleVersionSuffix').value.trim()},
       timing_confirmed:$('timingConfirmed').checked,
@@ -1064,6 +1195,7 @@ async function generate(region){
   }
   const payload={...(preset==='custom'?{}:{preset}),...(!remap?{keysets}:{}),settings:{...settings(),keys:primaryKeys,key_layout:primaryLayout},mode:$('mode').value,bpm:Number($('bpm').value),
     offset:Number($('offset').value),division:Number($('division').value),audio_shift_ms:clockShift(),
+    ...v32UiOptions('v32'),
     snap:true,timing_confirmed:$('timingConfirmed').checked,
     metadata:{creator:$('singleScribe').value.trim()||'zhyzx35607',version_suffix:$('singleVersionSuffix').value.trim()},
     ...(region?{region}:{})};
@@ -1101,6 +1233,7 @@ $('files').onchange=guarded(e=>importFiles(e.target.files));
 $('batchFiles').onchange=updateBatchAvailability;
 $('batchFiles').disabled=false;
 $('batchAnalyze').onclick=guarded(()=>runBatchAnalysis([...$('batchFiles').files]));
+$('batchCompleteAnalysis').onclick=guarded(()=>runBatchCompleteAnalysis());
 $('batchGenerate').onclick=guarded(()=>runBatchGeneration());
 for(const id of ['batchDownloadPack','batchDownloadAll'])$(id).onclick=()=>msg('正在准备批量谱包；服务端逐首打包，不会在浏览器中缓存全部音频。');
 document.querySelectorAll('[name="batchKeyset"]').forEach(input=>input.onchange=()=>{updateBatchKeyLayout();updateBatchControls();});
@@ -1116,7 +1249,7 @@ $('refreshBatchLoras').onclick=guarded(()=>refreshLocalLoras());
 $('batchTorosuDensity').onchange=updateBatchControls;
 $('batchTorosuLnMode').onchange=updateBatchControls;
 $('batchHoldRatio').oninput=()=>{$('batchHoldRatioOut').textContent=`${Math.round(Number($('batchHoldRatio').value)*100)}%`;};
-$('batchEngine').onchange=()=>{batchEngineTouched=true;updateBatchControls();if($('batchEngine').value!=='traditional'&&!v32GenerateAvailable)msg('顶部 V32 状态未就绪；准备环境后即可运行 V32 批量。',true);};
+$('batchEngine').onchange=()=>{batchEngineTouched=true;updateAnalysisControls();if($('batchEngine').value!=='traditional'&&!v32GenerateAvailable)msg('顶部 V32 状态未就绪；准备环境后即可运行 V32 批量。',true);};
 $('batchDivision').onchange=()=>{batchDivisionTouched=true;updateBatchControls();};
 $('batchStrategy').onchange=updateBatchControls;
 $('batchKeyLayout').onchange=updateBatchControls;
@@ -1186,6 +1319,14 @@ $('v32HoldRatio').oninput=updateV32Outputs;$('v32Temperature').oninput=updateV32
 $('v32Generate').onclick=guarded(()=>{$('singleEngine').value=$('v32Model').value;updateSingleEngineControls();return generate();});
 $('preset').onchange=()=>applyGenerationPreset($('preset').value);
 $('singleEngine').onchange=()=>{singleEngineTouched=true;updateSingleEngineControls();};
+$('starLockEnabled')?.addEventListener('change',updateGenerationButtons);
+$('batchStarLockEnabled')?.addEventListener('change',updateBatchControls);
+$('paragraphGuardEnabled')?.addEventListener('change',updateGenerationButtons);
+$('batchParagraphGuardEnabled')?.addEventListener('change',updateBatchControls);
+for(const id of ['v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters'])
+  $(id)?.addEventListener('change',updateGenerationButtons);
+for(const id of ['batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters'])
+  $(id)?.addEventListener('change',updateBatchControls);
 $('v32Model').onchange=()=>{$('singleEngine').value=$('v32Model').value;singleEngineTouched=true;updateSingleEngineControls();};
 $('v32LoraSelect').onchange=()=>{if($('v32LoraSelect').value)$('v32LoraPath').value='';updateLoraEffectiveStatus();};
 $('v32LoraPath').oninput=updateLoraEffectiveStatus;

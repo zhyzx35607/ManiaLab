@@ -9,6 +9,7 @@ from .chart_workspace import audio_work
 from .stems import VOICES
 from .storage import AUDIO, safe_path
 from .task_service import MAX_BATCH_SIZE
+from .fast_timing import analyze_fast_timing
 
 
 def register_analysis_routes(app, *, projects, task_service, resources, current_audio, submit,
@@ -26,7 +27,7 @@ def register_analysis_routes(app, *, projects, task_service, resources, current_
         allow_guitar_releases = payload.get("allow_guitar_predicted_releases", False)
         instrument_engine = payload.get("instrument_engine", "general")
         allow_releases = payload.get("allow_predicted_releases", False)
-        if analysis_engine not in ("basic", "deep", "deep6", "deep4piano", "provided"):
+        if analysis_engine not in ("basic", "deep", "deep6", "deep4piano", "provided", "fast_timing"):
             raise ValueError("采音引擎无效")
         if piano_engine not in ("general", "specialist"):
             raise ValueError("钢琴采音方式无效")
@@ -71,7 +72,13 @@ def register_analysis_routes(app, *, projects, task_service, resources, current_
 
         def operation(state, progress, cancelled):
             work = audio_work(projects.path(pid), state)
-            if analysis_engine in ("deep", "deep6", "deep4piano", "provided"):
+            if analysis_engine == "fast_timing":
+                if state.get("mode") != "audio":
+                    raise ValueError("极速拍线只支持音频项目")
+                state["analysis"] = analyze_fast_timing(
+                    current_audio(state), work, progress, cancelled,
+                )
+            elif analysis_engine in ("deep", "deep6", "deep4piano", "provided"):
                 selected_separator = (
                     services.ProvidedStemSeparator(state.get("provided_stems"))
                     if analysis_engine == "provided"
@@ -112,7 +119,10 @@ def register_analysis_routes(app, *, projects, task_service, resources, current_
             # with the previously selected candidate's BPM / Offset.
             if state["mode"] == "audio":
                 state["active"] = -1
-            return {"candidates": len(state["analysis"]["candidates"])}
+            return {
+                "candidates": len(state["analysis"].get("candidates", [])),
+                "fast_timing_only": bool(state["analysis"].get("fast_timing_only")),
+            }
 
         identity = dict(
             engine=analysis_engine, piano_engine=piano_engine,

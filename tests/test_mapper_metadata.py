@@ -77,6 +77,38 @@ def test_v32_version_records_generation_context_in_ascii_and_manual_version_wins
     assert metadata.effective_metadata(state, variant, notes, 10)["Version"] == "My Hand Edited Version"
 
 
+@pytest.mark.parametrize(
+    ("key_style", "descriptors", "expected"),
+    [
+        ("ln_release", ["style/LN release"], "LN Release"),
+        ("auto", ["expression/repetition", "style/generic hybrid"], "Generic Hybrid"),
+        ("ln_mixed", ["style/LN mixed "], "LN Mixed"),
+    ],
+)
+def test_v32_version_marks_selected_native_key_style(key_style, descriptors, expected):
+    variant = {
+        "preset": "hybrid_adaptive",
+        "settings": {"keys": 10},
+        "report": {"v32": {
+            "model_variant": "v32-mini",
+            "generation_strategy": "7k_to_torosu",
+            "target_keys": 10,
+            "difficulty": 5.5,
+            "key_style": key_style,
+            "descriptors": descriptors,
+        }},
+    }
+    value = metadata.effective_metadata(
+        {"title": "Track", "artist": "Artist", "audio": "track.mp3"},
+        variant,
+        [Note(0, 0)],
+        10,
+    )
+
+    assert expected in value["Version"]
+    assert value["Version"].isascii()
+
+
 def test_generated_background_event_is_separate_from_template_comment_and_overrides_apply():
     from pathlib import Path
     from manialab.domain import export_osu, parse_osu, sections, values
