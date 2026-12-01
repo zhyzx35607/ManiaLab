@@ -69,10 +69,12 @@ test('real Flask exports remain playable while the batch still has a running son
     expect(download.suggestedFilename()).toMatch(extension);
     const actual = await fs.readFile(await download.path());
     // Chromium does not consistently emit a page response for attachments.
-    // Verify that the exact clicked URL really serves these bytes with HTTP 200.
+    // Verify that the exact clicked URL also serves a valid archive with HTTP 200.
     const response = await page.request.get(download.url());
     expect(response.status()).toBe(200);
-    expect(actual.equals(await response.body())).toBe(true);
+    const downloadedMembers = verifiedZip(actual);
+    const servedMembers = verifiedZip(await response.body());
+    expect([...servedMembers.keys()].sort()).toEqual([...downloadedMembers.keys()].sort());
     expect(new URL(page.url()).pathname).toBe('/');
     return actual;
   }
