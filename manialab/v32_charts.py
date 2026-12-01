@@ -10,12 +10,19 @@ import numpy as np
 from .domain import export_osu, parse_osu, sections, validate
 
 
-def sanitize_zero_length_model_holds(osu_text: str) -> tuple[str, dict]:
+def sanitize_zero_length_model_holds(
+    osu_text: str,
+    *,
+    error_context: str | None = None,
+) -> tuple[str, dict]:
     """Keep an invalid V32 hold's attack as a tap instead of dropping it."""
     content = sections(osu_text)
     lines = content.get("HitObjects")
-    if lines is None:
-        raise ValueError("Mapperatorinator 输出缺少 HitObjects")
+    if lines is None or not any(line.strip() for line in lines):
+        message = "Mapperatorinator 输出缺少有效 HitObjects"
+        if error_context:
+            message += f"；{error_context}"
+        raise ValueError(message)
     downgraded = []
     repaired = []
     for line_number, line in enumerate(lines, start=1):
@@ -429,11 +436,14 @@ def enforce_minimum_ln_gap(
 
     The local red line at the next attack determines the minimum release gap;
     the red line at the hold start determines whether a shortened hold remains
-    long enough to keep. Endpoints are rounded down to a clean beat subdivision
-    so rounding can never consume the required release gap.
+    long enough to keep. Endpoints are placed on the closest integer-ms
+    serialization of a clean beat subdivision that preserves the release gap.
     """
-    if type(division) is not int or division not in (4, 12):
-        raise ValueError("LN 放手门禁仅支持干净的 1/4 或 1/12 拍格")
+    from .timing import DIVISIONS
+
+    if type(division) is not int or division not in DIVISIONS:
+        allowed = ", ".join(map(str, DIVISIONS))
+        raise ValueError(f"LN 放手门禁仅支持项目定义的拍格细分：{allowed}")
     if type(allow_fl_n) is not bool:
         raise ValueError("FLN 豁免必须为布尔值")
     if type(minimum_gap_floor_ms) is not int or minimum_gap_floor_ms < 75:
@@ -507,8 +517,11 @@ def enforce_minimum_ln_gap(
             target_end = next_note.start - min_gap_ms
             grid_offset, beat_length = local_redline(target_end)
             tick_ms = beat_length / division
-            aligned_end = math.floor((target_end - grid_offset) / tick_ms + 1e-9) * tick_ms + grid_offset
-            new_end = min(target_end, math.floor(aligned_end + 1e-9))
+            grid_index = math.floor((target_end - grid_offset) / tick_ms + 1e-9)
+            new_end = round(grid_index * tick_ms + grid_offset)
+            if new_end > target_end:
+                grid_index -= 1
+                new_end = round(grid_index * tick_ms + grid_offset)
             _, _, hold_beat_length = local_limits(note.start)
             min_hold_ms = max(round(hold_beat_length / 4), minimum_hold_floor_ms)
 

@@ -145,9 +145,9 @@ def test_v32_options_resolve_preset_values_and_overrides():
     assert options["generation_strategy"] == "7k_to_torosu"
     assert options["torosu_keep_jacks"] is False
     assert options["torosu_ln_mode"] == "keep"
-    assert options["year"] == 2024
-    assert "style/mixed rice" in options["descriptors"]
-    assert "gimmick/LN inverse" in options["negative_descriptors"]
+    assert options["year"] is None
+    assert options["descriptors"] is None
+    assert options["negative_descriptors"] is None
 
 
 def test_v32_preset_options_resolve_requested_descriptor_style_and_cfg_override():
@@ -182,7 +182,7 @@ def test_v32_preset_options_accepts_positive_tag_selection_and_negative_filter_t
 
     assert "expression/repetition" in options["descriptors"]
     assert "style/symmetrical" in options["descriptors"]
-    assert options["negative_descriptors"] == []
+    assert options["negative_descriptors"] is None
     assert options["year"] == 2024
 
     with pytest.raises(ValueError, match="不使用 V32"):

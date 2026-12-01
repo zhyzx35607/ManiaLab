@@ -102,9 +102,8 @@
                 <option value="7k_to_torosu">7K → 目标键数</option><option value="native">原生目标键数</option>
               </select></label>
               <label class="field v32-native-controls">测拍来源<select id="batchTimingSource">
-                <option value="v32_auto" selected>V32 原生测拍（极速；仅八度歧义时单轮回退）</option>
+                <option value="local_timing" selected>本地 Timing（使用当前 BPM / Offset）</option>
                 <option value="v32_super">V32 超级测拍（高精度，较慢）</option>
-                <option value="manual">锁定各曲已确认拍线</option>
               </select></label>
               <label class="field">一键预设<select id="batchPreset">
                 <option value="rice_stream">切指偏米 · rice_stream</option>
@@ -140,11 +139,11 @@
                   <option value="chordstream">多押切 · Chordstream</option><option value="generic_hybrid">综合混合</option>
                   <option value="technical_hybrid">技术混合</option>
                 </select></label>
-                <label class="check"><input id="batchPositiveRepetition" type="checkbox" checked />反复记忆点</label>
-                <label class="check"><input id="batchPositiveClean" type="checkbox" checked />干净清爽</label>
-                <label class="check"><input id="batchPositiveProgression" type="checkbox" checked />段落递进</label>
+                <label class="check"><input id="batchPositiveRepetition" type="checkbox" />反复记忆点</label>
+                <label class="check"><input id="batchPositiveClean" type="checkbox" />干净清爽</label>
+                <label class="check"><input id="batchPositiveProgression" type="checkbox" />段落递进</label>
                 <label class="check"><input id="batchSymmetrical" type="checkbox" />对称配置</label>
-                <label class="check"><input id="batchSafetyFilters" type="checkbox" checked />屏蔽杂乱、混乱与非 FLN 反键</label>
+                <label class="check"><input id="batchSafetyFilters" type="checkbox" />屏蔽杂乱、混乱与非 FLN 反键</label>
               </div>
               <label class="check v32-native-controls"><input id="batchStarLockEnabled" type="checkbox" />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
               <label class="check v32-native-controls"><input id="batchParagraphGuardEnabled" type="checkbox" />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
@@ -156,6 +155,8 @@
               <button id="verifyBatchLora" class="quiet full" type="button">验证 LoRA 底座</button>
               <button id="refreshBatchLoras" class="quiet full" type="button">刷新本机 LoRA</button>
               <p id="batchLoraStatus" class="muted compact" aria-live="polite">未使用 LoRA</p>
+              <label class="check hidden"><input id="batchForceLoraDescriptors" type="checkbox" />强制向 LoRA 注入已选标签</label>
+              <p id="batchLoraDescriptorHint" class="muted compact hidden">LoRA 默认不注入已选标签或年份；勾选后才注入已选标签。</p>
               <div class="batch-options">
                 <label class="field">统一谱师名<input id="batchScribe" type="text" maxlength="64" value="zhyzx35607" /></label>
                 <label class="field">预设版本后缀<input id="batchVersionSuffix" type="text" maxlength="48" placeholder="例如 stream-v1" /></label>
@@ -275,7 +276,7 @@
           ><button id="checkTiming" class="secondary full">检查整曲拍线</button>
           <p id="tempoNote" class="muted">
             自动 Timing
-            不可靠时需先校准。可粘贴分析Timing的结果；试听确认后生成。严格重定轨保留原始变速。
+            本地 Timing 如有波动，可调整 BPM / Offset 或粘贴参考结果；试听可辅助核对，生成无需额外确认。严格重定轨保留原始变速。
           </p>
           <p id="timingReport" class="muted"></p>
         </section>
@@ -791,11 +792,10 @@
               <label class="field">CFG 防发散<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
               </div>
               <label class="field v32-native-controls">测拍来源<select id="v32TimingSource" aria-describedby="v32TimingHint">
-                <option value="v32_auto" selected>V32 原生测拍（极速；仅八度歧义时单轮回退）</option>
+                <option value="local_timing" selected>本地 Timing（使用当前 BPM / Offset）</option>
                 <option value="v32_super">V32 超级测拍（高精度，较慢）</option>
-                <option value="manual">锁定当前手动拍线</option>
               </select></label>
-              <p id="v32TimingHint" class="muted compact hidden" role="status">请在「02 拍线」试听并勾选确认后生成。</p>
+              <p id="v32TimingHint" class="muted compact hidden" role="status">本地拍线有波动；仍可直接生成，也可调整 BPM / Offset 或粘贴参考 Timing。</p>
               <div class="v32-options v32-native-controls">
                 <label class="field">原生键型<select id="v32KeyStyle">
                   <option value="auto" selected>跟随预设</option>
@@ -806,11 +806,11 @@
                   <option value="chordstream">多押切 · Chordstream</option><option value="generic_hybrid">综合混合</option>
                   <option value="technical_hybrid">技术混合</option>
                 </select></label>
-                <label class="check"><input id="v32PositiveRepetition" type="checkbox" checked />反复记忆点</label>
-                <label class="check"><input id="v32PositiveClean" type="checkbox" checked />干净清爽</label>
-                <label class="check"><input id="v32PositiveProgression" type="checkbox" checked />段落递进</label>
+                <label class="check"><input id="v32PositiveRepetition" type="checkbox" />反复记忆点</label>
+                <label class="check"><input id="v32PositiveClean" type="checkbox" />干净清爽</label>
+                <label class="check"><input id="v32PositiveProgression" type="checkbox" />段落递进</label>
                 <label class="check"><input id="v32Symmetrical" type="checkbox" />对称配置</label>
-                <label class="check"><input id="v32SafetyFilters" type="checkbox" checked />屏蔽杂乱、混乱与非 FLN 反键</label>
+                <label class="check"><input id="v32SafetyFilters" type="checkbox" />屏蔽杂乱、混乱与非 FLN 反键</label>
               </div>
               <label class="range-field">LN 比例 <output id="v32HoldRatioOut">55%</output>
                 <input id="v32HoldRatio" type="range" min="0" max=".85" step=".05" value=".55" />
@@ -837,6 +837,8 @@
               <label class="field">自定义 LoRA 路径（可选）<input id="v32LoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
               <button id="verifySingleLora" class="quiet full" type="button">验证 LoRA 底座</button>
               <p id="loraEffectiveStatus" class="muted compact" aria-live="polite">本次未使用 LoRA</p>
+              <label class="check hidden"><input id="v32ForceLoraDescriptors" type="checkbox" />强制向 LoRA 注入已选标签</label>
+              <p id="v32LoraDescriptorHint" class="muted compact hidden">LoRA 默认不注入已选标签或年份；勾选后才注入已选标签。</p>
               <button id="v32Generate" class="primary full" disabled>生成 V32 候选</button>
             </div>
           </details>

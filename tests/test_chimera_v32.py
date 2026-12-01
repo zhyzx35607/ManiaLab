@@ -9,6 +9,7 @@ from scipy.io import wavfile
 
 from manialab import chimera_v32, v32_audio, v32_charts, v32_packaging
 from manialab.domain import parse_osu, validate
+from manialab.timing import DIVISIONS, grid_report
 
 
 def _chart(keys=10, audio="source.wav"):
@@ -129,6 +130,23 @@ def test_zero_length_model_ln_keeps_its_attack_as_a_tap():
     assert not parsed["notes"][0].hold
     assert parsed["notes"][0].raw.endswith(",2:2:-1:30:")
     assert validate(parsed["notes"], 10)["valid"]
+
+
+def test_empty_model_output_error_keeps_generation_diagnostics(tmp_path):
+    empty = _chart().split("[HitObjects]", 1)[0] + "[HitObjects]\n"
+    context = (
+        "模型=v32-mini；LoRA=adapter-10k；标签=无；BPM=190；"
+        f"inference.log={tmp_path / 'inference.log'}"
+    )
+
+    with pytest.raises(ValueError) as error:
+        v32_charts.sanitize_zero_length_model_holds(
+            empty, error_context=context,
+        )
+
+    message = str(error.value)
+    assert "缺少有效 HitObjects" in message
+    assert context in message
 
 
 def test_native_10k_collision_repair_preserves_object_count_and_timing():
@@ -262,7 +280,7 @@ def test_minimum_ln_gap_uses_clean_constant_timing_grid_and_downgrades_short_hol
     assert report["holds_downgraded_to_taps"] == 1
     assert report["violations_after"] == 0
     assert [(note.start, note.end, note.hold) for note in parsed["notes"]] == [
-        (1000, 1666, True),
+        (1000, 1667, True),
         (1800, 1800, False),
         (2000, 2000, False),
         (2100, 2100, False),
@@ -294,6 +312,34 @@ def test_minimum_ln_gap_uses_local_redline_for_variable_tempo_grid_and_spacing()
     assert hold.end + report["repairs"][0]["minimum_gap_ms"] <= next_note.start
     assert report["repairs"][0]["minimum_gap_ms"] == 75
     assert report["violations_after"] == 0
+
+
+@pytest.mark.parametrize("bpm", [190, 132, 137.5, 93])
+@pytest.mark.parametrize("division", DIVISIONS)
+def test_minimum_ln_gap_rounds_trimmed_tail_to_fractional_grid(bpm, division):
+    beat_length = 60000 / bpm
+    tick_ms = beat_length / division
+    start_ms = round(80 * tick_ms)
+    next_start_ms = round(110 * tick_ms)
+    chart = _chart(keys=7).replace(
+        "1000,500,4,2,0,70,1,0",
+        f"0,{beat_length:.12f},4,2,0,70,1,0",
+    )
+    chart = chart.split("[HitObjects]", 1)[0] + "[HitObjects]\n" + "\n".join([
+        f"36,192,{start_ms},128,0,{next_start_ms}:0:0:0:0:",
+        f"36,192,{next_start_ms},1,0,0:0:0:0:",
+    ]) + "\n"
+
+    cleaned, report = v32_charts.enforce_minimum_ln_gap(chart, division=division)
+    notes = parse_osu(cleaned)["notes"]
+    grid = grid_report(notes, {"bpm": bpm, "offset": 0, "division": division})
+
+    assert report["gaps_repaired"] == 1
+    assert report["violations_after"] == 0
+    assert grid["off_grid"] == 0
+    assert grid["max_error_ms"] <= 0.5
+    assert notes[0].hold is True
+    assert notes[0].end + report["repairs"][0]["minimum_gap_ms"] <= notes[1].start
 
 
 def test_minimum_ln_gap_can_be_disabled_only_for_explicit_fln():

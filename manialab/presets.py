@@ -279,7 +279,7 @@ def v32_preset_options(
     key_style: str = "auto",
     symmetrical: bool = False,
     positive_descriptors=None,
-    negative_filters_enabled: bool = True,
+    negative_filters_enabled: bool = False,
 ) -> dict:
     """Build V32 request fields from the canonical preset and user overrides."""
     if type(keys) is not int or keys not in DEFAULT_KEY_LAYOUTS:
@@ -321,8 +321,14 @@ def v32_preset_options(
         ),
         torosu_ln_mode=ln_mode,
         key_style=descriptors["key_style"],
-        descriptors=list(descriptors["descriptors"]),
-        negative_descriptors=list(descriptors["negative_descriptors"]),
+        descriptors=(
+            list(descriptors["descriptors"])
+            if descriptors["descriptors"] is not None else None
+        ),
+        negative_descriptors=(
+            list(descriptors["negative_descriptors"])
+            if descriptors["negative_descriptors"] is not None else None
+        ),
         year=descriptors["year"],
     )
     return values

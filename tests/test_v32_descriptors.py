@@ -44,17 +44,18 @@ def test_ln_mixed_trailing_space_survives_hydra_safe_serialization():
     assert '"style/LN mixed"' not in serialized
 
 
-def test_defaults_include_quality_memory_point_and_safety_descriptors():
+def test_auto_defaults_do_not_inject_any_descriptor_or_year():
     result = build_v32_descriptors("auto", preset="hybrid_adaptive")
 
     assert DEFAULT_POSITIVE_DESCRIPTORS == (
         "expression/repetition", "style/clean", "expression/progression",
     )
     assert DEFAULT_NEGATIVE_DESCRIPTORS == ("style/messy", "expression/chaotic")
-    assert all(item in result["descriptors"] for item in DEFAULT_POSITIVE_DESCRIPTORS)
-    assert all(item in result["negative_descriptors"] for item in DEFAULT_NEGATIVE_DESCRIPTORS)
-    assert INVERSE_DESCRIPTOR in result["negative_descriptors"]
-    assert result["year"] == 2024
+    assert result["descriptors"] is None
+    assert result["negative_descriptors"] is None
+    assert result["year"] is None
+    assert result["positive_selection_explicit"] is False
+    assert result["negative_selection_explicit"] is False
 
 
 @pytest.mark.parametrize(
@@ -66,21 +67,23 @@ def test_defaults_include_quality_memory_point_and_safety_descriptors():
         ("ln_focus", "style/LN release"),
     ],
 )
-def test_auto_style_follows_named_preset(preset, expected):
+def test_auto_style_does_not_translate_preset_to_an_unrequested_descriptor(preset, expected):
     result = build_v32_descriptors("auto", preset=preset)
 
-    assert expected in result["descriptors"]
+    assert result["descriptors"] is None
     assert result["key_style"] == "auto"
 
 
 def test_symmetry_is_optional_and_fl_n_does_not_block_inverse():
     plain = build_v32_descriptors("auto")
     symmetric = build_v32_descriptors("auto", symmetrical=True)
-    fln = build_v32_descriptors("ln_mixed", torosu_ln_mode="fln")
+    fln = build_v32_descriptors(
+        "ln_mixed", torosu_ln_mode="fln", negative_filters_enabled=True,
+    )
 
-    assert "style/symmetrical" not in plain["descriptors"]
+    assert plain["descriptors"] is None
     assert symmetric["descriptors"].count("style/symmetrical") == 1
-    assert INVERSE_DESCRIPTOR in plain["negative_descriptors"]
+    assert plain["negative_descriptors"] is None
     assert INVERSE_DESCRIPTOR not in fln["negative_descriptors"]
 
 
@@ -90,7 +93,7 @@ def test_disabling_negative_filters_removes_all_automatic_negative_tags():
         negative_filters_enabled=False,
     )
 
-    assert result["negative_descriptors"] == ()
+    assert result["negative_descriptors"] is None
 
 
 def test_positive_selection_replaces_recommendations_without_removing_key_style():
@@ -99,6 +102,28 @@ def test_positive_selection_replaces_recommendations_without_removing_key_style(
 
     assert selected["descriptors"] == ("style/clean", "style/LN mixed ")
     assert all_unchecked["descriptors"] == ("style/LN mixed ",)
+    assert selected["year"] == all_unchecked["year"] == 2024
+
+
+def test_explicitly_empty_auto_selection_is_distinguished_without_emitting_tags():
+    absent = build_v32_descriptors("auto", positive_descriptors=None)
+    explicitly_empty = build_v32_descriptors("auto", positive_descriptors=[])
+
+    assert absent["positive_selection_explicit"] is False
+    assert explicitly_empty["positive_selection_explicit"] is True
+    assert explicitly_empty["descriptors"] is None
+    assert explicitly_empty["negative_descriptors"] is None
+    assert explicitly_empty["year"] is None
+
+
+def test_only_explicit_negative_filter_toggle_adds_safety_tags():
+    enabled = build_v32_descriptors("auto", negative_filters_enabled=True)
+
+    assert enabled["descriptors"] is None
+    assert enabled["negative_descriptors"] == (
+        *DEFAULT_NEGATIVE_DESCRIPTORS, INVERSE_DESCRIPTOR,
+    )
+    assert enabled["year"] is None
 
 
 @pytest.mark.parametrize("bad", ["", "style/not-a-real-style", None, 3, [], {}])

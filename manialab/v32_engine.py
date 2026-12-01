@@ -387,12 +387,13 @@ class V32Engine:
         preset: str | None = None,
         descriptors=None,
         negative_descriptors=None,
-        year: int = 2024,
+        year: int | None = None,
         key_style: str = "auto",
         symmetrical: bool = False,
         positive_descriptors=None,
-        negative_filters_enabled: bool = True,
-        timing_source: str = "v32_auto",
+        negative_filters_enabled: bool = False,
+        force_lora_descriptors: bool = False,
+        timing_source: str = "manual",
     ) -> dict:
         V32Engine._model_spec(model_variant)
         if cfg_scale is None:
@@ -433,30 +434,53 @@ class V32Engine:
             from .presets import canonical_preset_id
 
             preset = canonical_preset_id(preset)
-        if type(year) is not int or year != 2024:
+        if year is not None and (type(year) is not int or year != 2024):
             raise ValueError("当前 V32 版本仅支持固定 year=2024")
+        if type(force_lora_descriptors) is not bool:
+            raise ValueError("LoRA descriptor 覆盖选项必须为布尔值")
         if timing_source not in ("v32_auto", "v32_super", "manual"):
             raise ValueError("timing_source 必须为 v32_auto、v32_super 或 manual")
+        normalized_lora = None
+        if lora_path:
+            normalized_lora = Path(lora_path).expanduser().resolve()
+            if not all(
+                (normalized_lora / name).is_file()
+                for name in ("adapter_config.json", "adapter_model.safetensors")
+            ):
+                raise ValueError("LoRA 目录缺少 adapter_config.json 或 adapter_model.safetensors")
         style_defaults = build_v32_descriptors(
             key_style,
             preset=preset or "hybrid_adaptive",
             torosu_ln_mode=torosu_ln_mode,
             symmetrical=symmetrical,
             positive_descriptors=positive_descriptors,
+            negative_descriptors=negative_descriptors,
             negative_filters_enabled=negative_filters_enabled,
         )
         descriptors = (
-            tuple(style_defaults["descriptors"])
+            style_defaults["descriptors"]
             if descriptors is None else descriptors
         )
         negative_descriptors = (
-            tuple(style_defaults["negative_descriptors"])
+            style_defaults["negative_descriptors"]
             if negative_descriptors is None else negative_descriptors
         )
-        hydra_descriptor_list(descriptors)
-        hydra_descriptor_list(negative_descriptors)
-        descriptors = tuple(descriptors)
-        negative_descriptors = tuple(negative_descriptors)
+        if descriptors:
+            hydra_descriptor_list(descriptors)
+            descriptors = tuple(descriptors)
+        else:
+            descriptors = None
+        if negative_descriptors:
+            hydra_descriptor_list(negative_descriptors)
+            negative_descriptors = tuple(negative_descriptors)
+        else:
+            negative_descriptors = None
+        if year is None and descriptors is not None:
+            year = 2024
+        if normalized_lora and not force_lora_descriptors:
+            descriptors = None
+            negative_descriptors = None
+            year = None
         for name, value, low, high in (
             ("difficulty", difficulty, 0, 15),
             ("cfg_scale", cfg_scale, 0.5, 3.0),
@@ -470,14 +494,6 @@ class V32Engine:
             raise ValueError("cfg_scale 必须以 0.1 为步进")
         if device not in ("auto", "cpu", "cuda"):
             raise ValueError("device 必须为 auto、cpu 或 cuda")
-        normalized_lora = None
-        if lora_path:
-            normalized_lora = Path(lora_path).expanduser().resolve()
-            if not all(
-                (normalized_lora / name).is_file()
-                for name in ("adapter_config.json", "adapter_model.safetensors")
-            ):
-                raise ValueError("LoRA 目录缺少 adapter_config.json 或 adapter_model.safetensors")
         return {
             "model_variant": model_variant,
             "generation_strategy": generation_strategy,
@@ -496,6 +512,7 @@ class V32Engine:
             "hold_note_ratio": float(hold_note_ratio),
             "mania_column_temperature": float(mania_column_temperature),
             "lora_path": normalized_lora,
+            "force_lora_descriptors": force_lora_descriptors,
             "device": device,
             "timing_source": timing_source,
         }
@@ -520,14 +537,15 @@ class V32Engine:
         seed: int = 20261126,
         descriptors=None,
         negative_descriptors=None,
-        year: int = 2024,
+        year: int | None = None,
         key_style: str = "auto",
         preset: str | None = None,
         torosu_ln_mode: str = "keep",
         symmetrical: bool = False,
         positive_descriptors=None,
-        negative_filters_enabled: bool = True,
-        timing_source: str = "v32_auto",
+        negative_filters_enabled: bool = False,
+        force_lora_descriptors: bool = False,
+        timing_source: str = "manual",
         auto_timing_fallback: bool = False,
     ) -> list[str]:
         spec = self._model_spec(model_variant)
@@ -549,8 +567,10 @@ class V32Engine:
             raise ValueError("hold_note_ratio 必须在 0–0.85 之间")
         if not math.isfinite(mania_column_temperature) or not 0.1 <= mania_column_temperature <= 2:
             raise ValueError("mania_column_temperature 必须在 0.1–2 之间")
-        if type(year) is not int or year != 2024:
+        if year is not None and (type(year) is not int or year != 2024):
             raise ValueError("当前 V32 版本仅支持固定 year=2024")
+        if type(force_lora_descriptors) is not bool:
+            raise ValueError("LoRA descriptor 覆盖选项必须为布尔值")
         if timing_source not in ("v32_auto", "v32_super", "manual"):
             raise ValueError("timing_source 必须为 v32_auto、v32_super 或 manual")
         if type(auto_timing_fallback) is not bool or (
@@ -563,14 +583,24 @@ class V32Engine:
             torosu_ln_mode=torosu_ln_mode,
             symmetrical=symmetrical,
             positive_descriptors=positive_descriptors,
+            negative_descriptors=negative_descriptors,
             negative_filters_enabled=negative_filters_enabled,
         )
         if descriptors is None:
             descriptors = style_defaults["descriptors"]
         if negative_descriptors is None:
             negative_descriptors = style_defaults["negative_descriptors"]
-        descriptor_arg = hydra_descriptor_list(descriptors)
-        negative_descriptor_arg = hydra_descriptor_list(negative_descriptors)
+        if year is None and descriptors:
+            year = 2024
+        if lora_path and not force_lora_descriptors:
+            descriptors = None
+            negative_descriptors = None
+            year = None
+        descriptor_arg = hydra_descriptor_list(descriptors) if descriptors else None
+        negative_descriptor_arg = (
+            hydra_descriptor_list(negative_descriptors)
+            if negative_descriptors else None
+        )
 
         def hydra_path(value: str | Path) -> str:
             return json.dumps(Path(value).resolve().as_posix(), ensure_ascii=False)
@@ -593,9 +623,6 @@ class V32Engine:
             f"hold_note_ratio={hold_note_ratio:.4f}",
             f"difficulty={difficulty:.3f}",
             f"cfg_scale={cfg_scale:.3f}",
-            f"year={year}",
-            f"descriptors={descriptor_arg}",
-            f"negative_descriptors={negative_descriptor_arg}",
             f"mania_column_temperature={mania_column_temperature:.3f}",
             f"device={device_plan.device}",
             f"precision={device_plan.precision}",
@@ -616,6 +643,12 @@ class V32Engine:
             f"seed={seed}",
             "hitsounded=false",
         ]
+        if year is not None:
+            command.append(f"year={year}")
+        if descriptor_arg is not None:
+            command.append(f"descriptors={descriptor_arg}")
+        if negative_descriptor_arg is not None:
+            command.append(f"negative_descriptors={negative_descriptor_arg}")
         if timing_source == "v32_super":
             command.append("timer_iterations=6")
         elif auto_timing_fallback:
@@ -873,12 +906,13 @@ class V32Engine:
         preset: str | None = None,
         descriptors=None,
         negative_descriptors=None,
-        year: int = 2024,
+        year: int | None = None,
         key_style: str = "auto",
         symmetrical: bool = False,
         positive_descriptors=None,
-        negative_filters_enabled: bool = True,
-        timing_source: str = "v32_auto",
+        negative_filters_enabled: bool = False,
+        force_lora_descriptors: bool = False,
+        timing_source: str = "manual",
         auto_timing_fallback: bool = False,
     ) -> dict:
         if generation_strategy is None:
@@ -905,6 +939,7 @@ class V32Engine:
             symmetrical=symmetrical,
             positive_descriptors=positive_descriptors,
             negative_filters_enabled=negative_filters_enabled,
+            force_lora_descriptors=force_lora_descriptors,
             timing_source=timing_source,
         )
         if not (self.mapper_repo / "inference.py").is_file():
@@ -952,6 +987,7 @@ class V32Engine:
             symmetrical=symmetrical,
             positive_descriptors=positive_descriptors,
             negative_filters_enabled=negative_filters_enabled,
+            force_lora_descriptors=options["force_lora_descriptors"],
             timing_source=options["timing_source"],
             auto_timing_fallback=auto_timing_fallback,
         )
@@ -1010,8 +1046,13 @@ class V32Engine:
             ),
             "lora_loaded": lora_loaded,
             "lora_path": str(options["lora_path"]) if options["lora_path"] else None,
-            "descriptors": list(options["descriptors"]),
-            "negative_descriptors": list(options["negative_descriptors"]),
+            "descriptors": (
+                list(options["descriptors"]) if options["descriptors"] is not None else None
+            ),
+            "negative_descriptors": (
+                list(options["negative_descriptors"])
+                if options["negative_descriptors"] is not None else None
+            ),
             "year": options["year"],
             "key_style": options["key_style"],
             "cfg_scale": options["cfg_scale"],
