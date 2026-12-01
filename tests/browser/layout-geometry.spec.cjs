@@ -60,6 +60,20 @@ async function assertGeometry(page, mode, viewport) {
       documentWidth: document.documentElement.scrollWidth,
       overlaps,
       outOfViewport,
+      batchDownloads: [...document.querySelectorAll('.batch-item [data-batch-download]')].map(link => {
+        const rect = link.getBoundingClientRect();
+        const item = link.closest('.batch-item').getBoundingClientRect();
+        const style = getComputedStyle(link);
+        return {
+          text: link.textContent,
+          height: rect.height,
+          insideItem: rect.left >= item.left && rect.right <= item.right
+            && rect.top >= item.top && rect.bottom <= item.bottom,
+          whiteSpace: style.whiteSpace,
+          wordBreak: style.wordBreak,
+          writingMode: style.writingMode,
+        };
+      }),
     };
   });
 
@@ -69,13 +83,37 @@ async function assertGeometry(page, mode, viewport) {
     .toEqual([]);
   expect(result.overlaps, `${mode} ${viewport.width}: same-parent controls/panels must not overlap`)
     .toEqual([]);
+  for (const button of result.batchDownloads) {
+    expect(button.height, `${mode} ${viewport.width}: ${button.text} stays one line`)
+      .toBeLessThanOrEqual(36);
+    expect(button.insideItem, `${mode} ${viewport.width}: ${button.text} stays inside its card`)
+      .toBe(true);
+    expect(button.whiteSpace).toBe('nowrap');
+    expect(button.wordBreak).toBe('keep-all');
+    expect(button.writingMode).toBe('horizontal-tb');
+  }
 }
 
 async function addBatchErrorAndDownloadState(page) {
   await page.locator('#batchGenerateControls').evaluate(element => {
     element.classList.remove('hidden');
   });
-  await page.locator('#batchStatus').evaluate(element => {
+  await page.evaluate(() => {
+    busy = true;
+    batchPhase = 'generation';
+    renderBatchStatus({
+      status: 'running', batch: true, progress: 50, generation_total: 4,
+      items: [
+        { project: 'layout-single', title: '下载 OSZ 按钮布局测试歌曲', status: 'done', progress: 100,
+          result: { candidate_id: 'a'.repeat(32) } },
+        { project: 'layout-multi', title: '超长中文曲名测试批量下载按钮不被挤压', status: 'done', progress: 100,
+          result: { candidate_ids: ['b'.repeat(32), 'c'.repeat(32)] } },
+        { project: 'layout-running', title: '仍在生成的歌曲', status: 'running', progress: 40 },
+        { project: 'layout-failed', title: '失败歌曲', status: 'error', progress: 100, error: '合成路径 D:\\\\audio-cache\\\\song failed' },
+      ],
+    });
+  });
+  await page.locator('#batchStatus .batch-heading').evaluate(element => {
     element.textContent = '生成失败：D:\\audio-cache\\' + 'very-long-unbroken-cache-path-'.repeat(8)
       + '\\song-output.osz';
   });
@@ -126,7 +164,17 @@ test('single and batch workspaces have zero sibling overlap at release viewports
     await addBatchErrorAndDownloadState(page);
     await expect(page.locator('#batchDownloadPack')).toBeVisible();
     await expect(page.locator('#batchDownloadAll')).toBeVisible();
-    await expect(page.locator('.batch-download-link')).toHaveCount(3);
+    await expect(page.locator('#batchStatus .batch-item')).toHaveCount(4);
+    await expect(page.locator('#batchStatus .batch-item [data-batch-download]')).toHaveCount(2);
+    await expect(page.locator('#batchStatus .batch-item').nth(0).locator('[data-batch-download]'))
+      .toHaveAttribute('aria-disabled', 'false');
+    await expect(page.locator('#batchStatus .batch-item').nth(2).locator('[data-batch-download]'))
+      .toHaveCount(0);
+    await expect(page.locator('#batchStatus .batch-item').nth(0).locator('[data-open-project]'))
+      .toBeDisabled();
+    await expect(page.locator('#batchGeneratedDownloads .batch-download-link')).toHaveCount(3);
+    await expect(page.locator('#batchStatus .batch-item [data-batch-download]').first())
+      .toHaveAttribute('download', '');
     await assertGeometry(page, 'batch', viewport);
   }
 });

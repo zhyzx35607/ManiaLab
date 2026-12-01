@@ -131,7 +131,7 @@ def _audio_export_project(tmp_path, *, candidate_mode='audio', source_sha256=Non
 
 
 @pytest.mark.parametrize('kind', ['json', 'osu', 'osz'])
-def test_export_rejects_an_old_tabs_candidate(tmp_path, kind):
+def test_export_by_candidate_id_keeps_the_requested_saved_variant(tmp_path, kind):
     app, first, headers, base, _, _, _ = _audio_export_project(tmp_path)
     try:
         pid = base.rsplit('/', 1)[1]
@@ -146,21 +146,26 @@ def test_export_rejects_an_old_tabs_candidate(tmp_path, kind):
         new_id = state['variants'][1]['candidate_id']
         route = f'{base}/export/{kind}'
         old_link = f'{route}?candidate_id={old_id}'
-        assert first.get(old_link).status_code == 200
+        original_old = first.get(old_link)
+        assert original_old.status_code == 200
 
         second = app.test_client()
         selected = second.post(base + '/variant', headers=headers,
                                json={'index': 1, 'candidate_id': new_id})
         assert selected.status_code == 200, selected.json
-        stale = first.get(old_link)
-        assert stale.status_code == 400
-        assert '刷新' in stale.json['error']
-        assert 'Content-Disposition' not in stale.headers
+        requested_old = first.get(old_link)
+        assert requested_old.status_code == 200, requested_old.json
+        assert _export_snapshot('/export/' + kind, requested_old) == _export_snapshot(
+            '/export/' + kind, original_old,
+        )
 
         fresh = second.get(route, query_string={'candidate_id': new_id})
         current = first.get(route)
         assert fresh.status_code == current.status_code == 200
         assert _export_snapshot('/export/' + kind, fresh) == _export_snapshot('/export/' + kind, current)
+        missing = second.get(route, query_string={'candidate_id': 'f' * 32})
+        assert missing.status_code == 400
+        assert '候选' in missing.json['error']
     finally:
         app.extensions['executor'].shutdown()
 
@@ -197,6 +202,21 @@ def test_multi_candidate_osz_contains_one_shared_audio_and_all_difficulties(tmp_
             assert {chart['keys'] for chart in parsed} == {6, 7}
             assert {chart['general']['AudioFilename'] for chart in parsed} == {audios[0]}
             assert archive.read(audios[0]) == music
+
+        single = client.get(base + '/export/osz', query_string={
+            'candidate_ids': ids[1],
+        })
+        precise = client.get(base + '/export/osz', query_string={
+            'candidate_id': ids[1],
+        })
+        assert single.status_code == precise.status_code == 200
+        assert 'Multi-Keyset' not in single.headers['Content-Disposition']
+        for exported in (single, precise):
+            with zipfile.ZipFile(io.BytesIO(exported.data)) as archive:
+                assert archive.testzip() is None
+                charts = [name for name in archive.namelist() if name.endswith('.osu')]
+                assert len(charts) == 1
+                assert parse_osu(archive.read(charts[0]).decode('utf-8'))['keys'] == 7
     finally:
         app.extensions['executor'].shutdown()
 
@@ -247,13 +267,15 @@ def test_analysis_export_can_require_that_no_candidate_is_selected(tmp_path):
         assert response.status_code == 200
         assert response.json['variant'] is None
         candidate_id = state['variants'][0]['candidate_id']
-        assert client.get(route, query_string={'candidate_id': candidate_id}).status_code == 400
+        requested = client.get(route, query_string={'candidate_id': candidate_id})
+        assert requested.status_code == 200
+        assert requested.json['variant']['candidate_id'] == candidate_id
 
         state['active'] = 0
         projects.save(state)
         stale = client.get(analysis_link)
         assert stale.status_code == 400
-        assert '刷新' in stale.json['error']
+        assert '候选' in stale.json['error']
         assert client.get(route).json['variant']['candidate_id'] == candidate_id
     finally:
         app.extensions['executor'].shutdown()

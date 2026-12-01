@@ -50,7 +50,8 @@ async function openV32Project(page, { canInstall = false, separationAvailable = 
 
 test('V32 controls submit the selected model and generation settings through the task queue', async ({ page }) => {
   const projectId = await openV32Project(page);
-  await page.locator('#timingConfirmed').uncheck();
+  await page.locator('#v32TimingSource').selectOption('v32_auto');
+  await expect(page.locator('#timingConfirmed')).not.toBeChecked();
   let submitted;
   await page.route(`**/api/projects/${projectId}/v32-generate`, async route => {
     submitted = route.request().postDataJSON();

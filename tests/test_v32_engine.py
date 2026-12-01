@@ -226,14 +226,15 @@ def test_command_selects_both_model_variants_and_forwards_controls(tmp_path):
         assert "hydra.run.dir=" in " ".join(command)
         assert any(arg.startswith("lora_path=") for arg in command)
         assert MODEL_SPECS[variant]["revision"][:7] in str(engine.model_directory(variant))
-        assert "super_timing=true" in command
-        assert "super_timing_fast_loop=true" in command
+        assert "super_timing=false" in command
+        assert "super_timing_fast_loop=false" in command
+        assert not any(item.startswith("timer_iterations=") for item in command)
         assert "resnap_events=true" in command
         assert "in_context=[NONE]" in command
         assert "output_type=[TIMING,MAP]" in command
 
 
-def test_timing_source_selects_native_v32_or_locked_manual_context(tmp_path):
+def test_timing_source_selects_fast_native_super_or_locked_manual_context(tmp_path):
     engine = V32Engine(
         tmp_path / "data", tmp_path / "resources",
         mapper_repo=tmp_path / "mapper", python=tmp_path / "python.exe",
@@ -253,15 +254,37 @@ def test_timing_source_selects_native_v32_or_locked_manual_context(tmp_path):
     automatic = engine.build_command(**base, device_plan=cpu)
     assert "in_context=[NONE]" in automatic
     assert "output_type=[TIMING,MAP]" in automatic
-    assert "super_timing=true" in automatic
+    assert "super_timing=false" in automatic
     assert "super_timing_fast_loop=false" in automatic
     assert "resnap_events=true" in automatic
+    assert not any(item.startswith("timer_iterations=") for item in automatic)
     assert "auto_select_gamemode_model=false" in automatic
 
     gpu_automatic = engine.build_command(**base, device_plan=gpu)
     assert "in_context=[NONE]" in gpu_automatic
     assert "output_type=[TIMING,MAP]" in gpu_automatic
-    assert "super_timing_fast_loop=true" in gpu_automatic
+    assert "super_timing=false" in gpu_automatic
+    assert "super_timing_fast_loop=false" in gpu_automatic
+
+    gpu_parallel = DevicePlan("cuda", "RTX 4050", 10.0, "bf16", True, 2, 6)
+    super_timing = engine.build_command(
+        **base, device_plan=gpu_parallel, timing_source="v32_super",
+    )
+    assert "in_context=[NONE]" in super_timing
+    assert "output_type=[TIMING,MAP]" in super_timing
+    assert "super_timing=true" in super_timing
+    assert "timer_iterations=6" in super_timing
+    assert "super_timing_fast_loop=false" in super_timing
+    assert "max_batch_size=2" in super_timing
+
+    octave_fallback = engine.build_command(
+        **base, device_plan=cpu, timing_source="v32_auto", auto_timing_fallback=True,
+    )
+    assert "in_context=[NONE]" in octave_fallback
+    assert "output_type=[TIMING,MAP]" in octave_fallback
+    assert "super_timing=true" in octave_fallback
+    assert "timer_iterations=1" in octave_fallback
+    assert "resnap_events=true" in octave_fallback
 
     manual = engine.build_command(
         **base, device_plan=cpu, timing_source="manual",
@@ -284,6 +307,19 @@ def test_timing_source_is_validated_and_defaults_to_v32_auto():
         lora_path=None,
         keys=7,
     )
+
+    super_options = V32Engine.validate_options(
+        model_variant="v32-mini",
+        generation_strategy="native",
+        torosu_density="none",
+        difficulty=5.5,
+        hold_note_ratio=0.3,
+        mania_column_temperature=1.0,
+        lora_path=None,
+        keys=7,
+        timing_source="v32_super",
+    )
+    assert super_options["timing_source"] == "v32_super"
     assert options["timing_source"] == "v32_auto"
     with pytest.raises(ValueError, match="timing_source"):
         V32Engine.validate_options(

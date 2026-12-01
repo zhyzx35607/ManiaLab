@@ -656,6 +656,113 @@ def test_v32_auto_uses_and_preserves_native_multi_redline_timing(route_app, monk
     assert exported_timing == native_timing
 
 
+def test_v32_super_source_is_accepted_and_preserves_its_native_timing(route_app):
+    import manialab.v32_routes as routes
+
+    options, confirmed = routes._request_options(
+        {
+            "timing_source": "v32_super",
+            "keys": 7,
+            "generation_strategy": "native",
+        },
+        route_app["engine"],
+    )
+    assert confirmed is False
+    assert options["timing_source"] == "v32_super"
+
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32-generate",
+        json={
+            "timing_source": "v32_super",
+            "keys": 7,
+            "generation_strategy": "native",
+        },
+    )
+    assert response.status_code == 200, response.json
+    result = _wait_job(route_app["client"], response.json["id"])
+    assert result["status"] == "done", result
+
+    assert route_app["engine"].calls[-1]["timing_source"] == "v32_super"
+    state = route_app["projects"].load(route_app["project_id"])
+    candidate = state["variants"][state["active"]]
+    assert candidate["timing_source"] == "v32_super"
+    assert candidate["native_timing_points"]
+    assert candidate["report"]["grid"]["native_timing"] is True
+    exported = route_app["client"].get(
+        f"/api/projects/{route_app['project_id']}/export/osu"
+    )
+    assert exported.status_code == 200, exported.json
+    assert [
+        line for line in parse_osu(exported.data.decode("utf-8"))["timing"]
+        if line.strip()
+    ] == candidate["native_timing_points"]
+
+
+def test_v32_auto_uses_single_pass_super_on_fast_timing_octave_ambiguity(route_app):
+    state = route_app["projects"].load(route_app["project_id"])
+    state["analysis"]["fast_timing_only"] = True
+    state["analysis"]["tempo"] = {
+        "bpm": 300,
+        "offset": 3,
+        "stable": False,
+        "candidates": [
+            {"bpm": 300, "score": .5544, "coverage": .5844, "median_error_ms": 9},
+            {"bpm": 150, "score": .4623, "coverage": .6332, "median_error_ms": 20},
+        ],
+    }
+    route_app["projects"].save(state)
+
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32-generate",
+        json={"timing_source": "v32_auto", "keys": 7, "generation_strategy": "native"},
+    )
+    assert response.status_code == 200, response.json
+    job = _wait_job(route_app["client"], response.json["id"])
+    assert job["status"] == "done", job
+    assert route_app["engine"].calls[-1]["timing_source"] == "v32_auto"
+    assert route_app["engine"].calls[-1]["auto_timing_fallback"] is True
+
+    state = route_app["projects"].load(route_app["project_id"])
+    candidate = state["variants"][state["active"]]
+    report = candidate["report"]["v32"]
+    assert candidate["timing_source"] == "v32_auto"
+    assert report["timing_generator"] == "single_pass_super_fallback"
+    assert report["timing_fallback"]["kind"] == "octave_ambiguous_fast_timing"
+
+
+def test_v32_auto_without_native_redlines_fails_with_super_or_manual_fallback(
+    route_app, monkeypatch,
+):
+    import manialab.v32_routes as routes
+
+    engine = route_app["engine"]
+    original_generate = engine.generate
+
+    def generate_without_timing(**kwargs):
+        result = original_generate(**kwargs)
+        path = Path(result["map"])
+        parts = routes.sections(path.read_text(encoding="utf-8-sig"))
+        parts["TimingPoints"] = []
+        path.write_text(routes._format_sections(parts), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(engine, "generate", generate_without_timing)
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32-generate",
+        json={
+            "timing_source": "v32_auto",
+            "keys": 7,
+            "generation_strategy": "native",
+        },
+    )
+    assert response.status_code == 200, response.json
+    result = _wait_job(route_app["client"], response.json["id"])
+
+    assert result["status"] == "error"
+    assert "超级测拍或确认手动拍线" in result["message"]
+    assert route_app["projects"].load(route_app["project_id"])["active"] == 0
+
+
 def test_v32_manual_timing_requires_explicit_confirmation(route_app):
     response = route_app["client"].post(
         f"/api/projects/{route_app['project_id']}/v32-generate",

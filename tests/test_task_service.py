@@ -58,6 +58,30 @@ def test_successful_task_commits_snapshot_before_cleanup(task_store):
     assert not service.get(job["id"])["cancel"]
 
 
+def test_batch_active_projects_follow_each_subtask_state(task_store):
+    _projects, service = task_store
+    done_project = "a" * 32
+    running_project = "b" * 32
+    queued_project = "c" * 32
+    service.jobs["batch-job"] = {
+        "id": "batch-job",
+        "project": done_project,
+        "projects": [done_project, running_project, queued_project],
+        "batch": True,
+        "status": "running",
+        "items": [
+            {"project": done_project, "status": "done"},
+            {"project": running_project, "status": "running"},
+            {"project": queued_project, "status": "queued"},
+        ],
+    }
+
+    assert service.has_active_for(done_project) is False
+    assert service.has_active_for(running_project) is True
+    assert service.has_active_for(queued_project) is True
+    assert service.has_active_for("d" * 32) is False
+
+
 def test_submit_returns_a_stable_job_snapshot(task_store, monkeypatch):
     projects, service = task_store
     project_id = create_project(projects)

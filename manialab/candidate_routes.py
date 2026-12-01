@@ -283,8 +283,8 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             raise ValueError("V32 自动锁星、段落护栏与标签开关必须为布尔值")
         positive_descriptors = payload.get("positive_descriptors")
         timing_source = payload.get("timing_source", "v32_auto")
-        if timing_source not in ("v32_auto", "manual"):
-            raise ValueError("timing_source 必须为 v32_auto 或 manual")
+        if timing_source not in ("v32_auto", "v32_super", "manual"):
+            raise ValueError("timing_source 必须为 v32_auto、v32_super 或 manual")
         if (not isinstance(key_style, str)
                 or (positive_descriptors is not None and not isinstance(positive_descriptors, list))):
             raise ValueError("V32 键型标签配置无效")

@@ -47,7 +47,7 @@ from .v32_charts import (
     trim_air_ln_tails,
     enforce_minimum_ln_gap,
 )
-from .v32_timing import clock_from_timing_points
+from .v32_timing import clock_from_timing_points, fast_timing_octave_fallback
 from .separation import Separator
 from .torosu_bridge import analyze_osu_text, convert_osu_text, ln_shape_osu_text
 
@@ -216,8 +216,8 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     positive_descriptors = payload.get("positive_descriptors")
     negative_filters_enabled = payload.get("negative_filters_enabled", True)
     timing_source = payload.get("timing_source", "v32_auto")
-    if timing_source not in ("v32_auto", "manual"):
-        raise ValueError("timing_source 必须为 v32_auto 或 manual")
+    if timing_source not in ("v32_auto", "v32_super", "manual"):
+        raise ValueError("timing_source 必须为 v32_auto、v32_super 或 manual")
     if type(symmetrical) is not bool:
         raise ValueError("V32 对称键型选项必须为布尔值")
     if type(negative_filters_enabled) is not bool:
@@ -353,6 +353,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         year=base["year"],
         key_style=base["key_style"],
         symmetrical=symmetrical,
+        timing_source=timing_source,
     )
     key_layout = (
         DEFAULT_KEY_LAYOUTS[7]
@@ -951,12 +952,19 @@ def build_v32_operation(
         tempo = requested_tempo(payload, state)
         fast_timing_only = bool(analysis.get("fast_timing_only"))
         timing_source = options["timing_source"]
+        timing_fallback = (
+            fast_timing_octave_fallback(analysis)
+            if timing_source == "v32_auto" else None
+        )
+        auto_timing_fallback = timing_fallback is not None
         if timing_source == "manual" and not timing_confirmed:
             raise ValueError("手动 Timing 模式必须先锁定并确认当前拍线")
         if timing_source == "manual" and not (tempo.get("stable") or timing_confirmed):
             raise ValueError("当前自动 Timing 不可靠；请检查拍线并明确勾选 Timing 确认")
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
+        if auto_timing_fallback:
+            progress(4, "Fast Timing 存在 BPM 八度歧义；使用单轮 V32 测拍保留模型原生红线")
 
         target_keys = options["keys"]
         model_keys = options["model_keycount"]
@@ -1070,6 +1078,7 @@ def build_v32_operation(
             key_style=options["key_style"],
             symmetrical=options["symmetrical"],
             timing_source=timing_source,
+            auto_timing_fallback=auto_timing_fallback,
             lora_path=options["lora_path"],
             device="auto",
             progress=progress,
@@ -1086,7 +1095,7 @@ def build_v32_operation(
             )
         native_timing_points = (
             [line for line in parsed_model["timing"] if line.strip()]
-            if timing_source == "v32_auto"
+            if timing_source != "manual"
             else [
                 line for line in reference_parts.get("TimingPoints", [])
                 if line.strip()
@@ -1099,7 +1108,7 @@ def build_v32_operation(
         )
         reference_parts["TimingPoints"] = list(native_timing_points)
         reference = _format_sections(reference_parts)
-        if timing_source == "v32_auto":
+        if timing_source != "manual":
             native_chart, native_gap_report = enforce_minimum_ln_gap(
                 raw_chart,
                 allow_fl_n=options["torosu_ln_mode"] == "fln",
@@ -1107,7 +1116,7 @@ def build_v32_operation(
             snapped = native_chart
             grid_snap = {
                 "enabled": False,
-                "reason": "v32_native_super_timing_resnap_events",
+                "reason": "v32_native_resnap_events",
             }
             collision_grid_step = 1.0
         else:
@@ -1132,7 +1141,7 @@ def build_v32_operation(
             grid_bpm=tempo["bpm"] if timing_source == "manual" else None,
             grid_offset_ms=tempo["offset"],
             grid_division=tempo["division"] if timing_source == "manual" else 12,
-            native_timing_grid=timing_source == "v32_auto",
+            native_timing_grid=timing_source != "manual",
         )
         if options["torosu_ln_mode"] != "keep":
             progress(94, f"应用 Torosu {options['torosu_ln_mode']} LN 形状")
@@ -1273,7 +1282,7 @@ def build_v32_operation(
         else:
             report["grid"] = {
                 "native_timing": True,
-                "timing_source": "v32_auto",
+                "timing_source": timing_source,
                 "validation": "upstream_resnap_events",
                 "endpoints": sum(2 if note.hold else 1 for note in notes),
                 "off_grid": None,
@@ -1317,6 +1326,13 @@ def build_v32_operation(
             "difficulty": options["difficulty"],
             "cfg_scale": options["cfg_scale"],
             "timing_source": timing_source,
+            "timing_fallback": timing_fallback,
+            "timing_generator": (
+                "single_pass_super_fallback" if auto_timing_fallback
+                else "super" if timing_source == "v32_super"
+                else "native" if timing_source == "v32_auto"
+                else "manual"
+            ),
             "timing_points": len(native_timing_points),
             "key_style": options["key_style"],
             "descriptors": list(options["descriptors"]),
@@ -1325,9 +1341,9 @@ def build_v32_operation(
             "star_measurement": star_measurement,
             "paragraph_guard": paragraph_guard,
             "fast_timing_only": fast_timing_only,
-            "fast_timing_only_ignored_for_clock": timing_source == "v32_auto" and fast_timing_only,
+            "fast_timing_only_ignored_for_clock": timing_source != "manual" and fast_timing_only,
             "timing_confidence_gate_bypassed": bool(
-                timing_source == "v32_auto" and not tempo.get("stable") and not timing_confirmed
+                timing_source != "manual" and not tempo.get("stable") and not timing_confirmed
             ),
             "audio_input": "original_source",
             "model_keycount": model_keys,
@@ -1496,7 +1512,7 @@ def build_v32_operation(
                 else:
                     target_report["grid"] = {
                         "native_timing": True,
-                        "timing_source": "v32_auto",
+                        "timing_source": timing_source,
                         "validation": "upstream_resnap_events",
                         "endpoints": sum(2 if note.hold else 1 for note in target_notes),
                         "off_grid": None,

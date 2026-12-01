@@ -435,8 +435,8 @@ class V32Engine:
             preset = canonical_preset_id(preset)
         if type(year) is not int or year != 2024:
             raise ValueError("当前 V32 版本仅支持固定 year=2024")
-        if timing_source not in ("v32_auto", "manual"):
-            raise ValueError("timing_source 必须为 v32_auto 或 manual")
+        if timing_source not in ("v32_auto", "v32_super", "manual"):
+            raise ValueError("timing_source 必须为 v32_auto、v32_super 或 manual")
         style_defaults = build_v32_descriptors(
             key_style,
             preset=preset or "hybrid_adaptive",
@@ -528,6 +528,7 @@ class V32Engine:
         positive_descriptors=None,
         negative_filters_enabled: bool = True,
         timing_source: str = "v32_auto",
+        auto_timing_fallback: bool = False,
     ) -> list[str]:
         spec = self._model_spec(model_variant)
         if cfg_scale is None:
@@ -550,8 +551,12 @@ class V32Engine:
             raise ValueError("mania_column_temperature 必须在 0.1–2 之间")
         if type(year) is not int or year != 2024:
             raise ValueError("当前 V32 版本仅支持固定 year=2024")
-        if timing_source not in ("v32_auto", "manual"):
-            raise ValueError("timing_source 必须为 v32_auto 或 manual")
+        if timing_source not in ("v32_auto", "v32_super", "manual"):
+            raise ValueError("timing_source 必须为 v32_auto、v32_super 或 manual")
+        if type(auto_timing_fallback) is not bool or (
+            auto_timing_fallback and timing_source != "v32_auto"
+        ):
+            raise ValueError("自动 Timing 回退仅适用于 v32_auto")
         style_defaults = build_v32_descriptors(
             key_style,
             preset=preset or "hybrid_adaptive",
@@ -571,7 +576,10 @@ class V32Engine:
             return json.dumps(Path(value).resolve().as_posix(), ensure_ascii=False)
 
         model = Path(model_directory).resolve() if model_directory else self.model_directory(model_variant)
-        super_timing_fast_loop = timing_source == "v32_auto" and device_plan.device == "cuda"
+        use_super_timing = timing_source == "v32_super" or auto_timing_fallback
+        # Let the upstream super-timing generator use its batched path. The
+        # fast loop serializes timing chunks and is especially costly here.
+        super_timing_fast_loop = False
         command = [
             str(self.python),
             str(self.mapper_repo / "inference.py"),
@@ -593,7 +601,7 @@ class V32Engine:
             f"precision={device_plan.precision}",
             f"fast_decoder_loop={str(device_plan.fast_decoder_loop).lower()}",
             f"super_timing_fast_loop={str(super_timing_fast_loop).lower()}",
-            f"super_timing={str(timing_source == 'v32_auto').lower()}",
+            f"super_timing={str(use_super_timing).lower()}",
             "resnap_events=true",
             "use_server=false",
             "compile=false",
@@ -603,11 +611,15 @@ class V32Engine:
             f"beatmap_path={hydra_path(reference_chart)}",
             f"output_path={hydra_path(output_dir)}",
             f"hydra.run.dir={hydra_path(Path(output_dir) / 'hydra-logs')}",
-            "in_context=[NONE]" if timing_source == "v32_auto" else "in_context=[TIMING]",
-            "output_type=[TIMING,MAP]" if timing_source == "v32_auto" else "output_type=[MAP]",
+            "in_context=[TIMING]" if timing_source == "manual" else "in_context=[NONE]",
+            "output_type=[MAP]" if timing_source == "manual" else "output_type=[TIMING,MAP]",
             f"seed={seed}",
             "hitsounded=false",
         ]
+        if timing_source == "v32_super":
+            command.append("timer_iterations=6")
+        elif auto_timing_fallback:
+            command.append("timer_iterations=1")
         if end_ms is not None:
             command.extend((f"start_time={start_ms}", f"end_time={end_ms}"))
         if lora_path:
@@ -867,6 +879,7 @@ class V32Engine:
         positive_descriptors=None,
         negative_filters_enabled: bool = True,
         timing_source: str = "v32_auto",
+        auto_timing_fallback: bool = False,
     ) -> dict:
         if generation_strategy is None:
             generation_strategy = "native"
@@ -940,6 +953,7 @@ class V32Engine:
             positive_descriptors=positive_descriptors,
             negative_filters_enabled=negative_filters_enabled,
             timing_source=options["timing_source"],
+            auto_timing_fallback=auto_timing_fallback,
         )
         env = self._runtime_environment(create=True)
         env.update(
@@ -1009,6 +1023,10 @@ class V32Engine:
             "torosu_ln_mode": options["torosu_ln_mode"],
             "preset": options["preset"],
             "timing_source": options["timing_source"],
+            "auto_timing_fallback": auto_timing_fallback,
+            "timer_iterations": (
+                1 if auto_timing_fallback else 6 if timing_source == "v32_super" else None
+            ),
         }
         (output / "run-report.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2, default=str),
