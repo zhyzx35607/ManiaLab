@@ -39,7 +39,7 @@ test('legacy CPU tools are collected under one collapsed footer and diagnostics 
   await expect(page.locator('#legacyDynamicTools #instrumentDetector')).toHaveCount(1);
   await expect(page.locator('#legacyDynamicTools #guitarDetector')).toHaveCount(1);
   await expect(page.locator('#legacyDynamicTools #pianoSpecialist')).toHaveCount(1);
-  await expect(page.locator('#division')).toHaveValue('48');
+  await expect(page.locator('#division')).toHaveValue('12');
 
   const layout = await page.locator('#batchStatus').evaluate(node => ({
     minWidth: getComputedStyle(node).minWidth,
@@ -172,8 +172,8 @@ test('batch V32 preflights LoRA compatibility and forwards pattern controls', as
   await expect(page.locator('#batchStatus')).toContainText('2/2 首成功');
   await expect(page.locator('#batchGenerate')).toBeEnabled();
   await expect(page.locator('#batchAntiCapsuleMode')).toHaveValue('moderate');
-  await expect(page.locator('#batchMotifMode')).toHaveValue('mirror');
-  await expect(page.locator('#batchDivision')).toHaveValue('48');
+  await expect(page.locator('#batchMotifMode')).toHaveValue('off');
+  await expect(page.locator('#batchDivision')).toHaveValue('12');
 
   await page.locator('#batchEngine').selectOption('v32');
   await page.locator('#batchLora').selectOption('assets/lora/mini-adapter');
@@ -200,7 +200,7 @@ test('batch V32 preflights LoRA compatibility and forwards pattern controls', as
     anti_capsule_mode: 'strong',
     motif_mode: 'repeat',
     leak_radar: true,
-    division: 48,
+    division: 12,
     lora_path: 'custom/batch-adapter',
   });
 });

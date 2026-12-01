@@ -240,6 +240,12 @@ header{gap:16px}
 .metadata-actions{display:flex;flex-wrap:wrap;gap:8px}
 @media(max-width:540px){.metadata-fields{grid-template-columns:minmax(0,1fr)}}
 
+/* Keep links and buttons in download stacks on predictable block geometry. */
+button,.button{display:inline-flex;align-items:center;justify-content:center}
+button.full,.button.full{display:flex;width:100%}
+.batch-actions{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+.batch-actions>.full{margin-top:0}
+
 /* Keep long backend diagnostics inside the left workflow column. */
 .left,.left>* ,.left section,.left details,.batch-panel,.batch-generate,.batch-status,#batchStatus,#message{min-width:0}
 .batch-status,.batch-heading,.batch-item,.batch-item-copy,.batch-item-copy strong,.batch-item small,#batchStatus,#message{overflow-wrap:anywhere;word-break:break-word}

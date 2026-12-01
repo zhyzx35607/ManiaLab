@@ -63,6 +63,7 @@ def trim_air_ln_tails(
     grid_bpm: float | None = None,
     grid_offset_ms: float = 0,
     grid_division: int = 16,
+    native_timing_grid: bool = False,
 ) -> tuple[str, dict]:
     """Trim only LN tails followed by a sustained >150ms near-silent region."""
     if minimum_silence_ms < 150:
@@ -74,6 +75,8 @@ def trim_air_ln_tails(
         raise ValueError("LN 能量包络输入无效")
     if not 0 < relative_threshold < 1:
         raise ValueError("静音相对阈值无效")
+    if type(native_timing_grid) is not bool:
+        raise ValueError("原生 Timing 网格选项必须为布尔值")
     parsed = parse_osu(osu_text)
     window = max(1, round(sample_rate * window_ms / 1000))
     hop = max(1, round(sample_rate * hop_ms / 1000))
@@ -85,6 +88,21 @@ def trim_air_ln_tails(
     )
     threshold = max(1e-5, float(np.percentile(envelope, 95)) * relative_threshold)
     period = 60000 / grid_bpm / grid_division if grid_bpm and grid_bpm > 0 else None
+    redlines = []
+    if native_timing_grid:
+        for line in parsed["timing"]:
+            fields = line.split(",")
+            if len(fields) < 7 or fields[6].strip() != "1":
+                continue
+            try:
+                offset, beat_length = float(fields[0]), float(fields[1])
+            except ValueError:
+                continue
+            if math.isfinite(offset) and math.isfinite(beat_length) and beat_length > 0:
+                redlines.append((offset, beat_length))
+        if not redlines:
+            raise ValueError("原生 Timing 网格需要至少一条有效红线")
+        redlines.sort()
 
     replacements: dict[str, str] = {}
     trimmed = []
@@ -104,8 +122,17 @@ def trim_air_ln_tails(
         if silence < minimum_silence_ms:
             continue
         new_end = active_end
-        if period:
-            new_end = round((new_end - grid_offset_ms) / period) * period + grid_offset_ms
+        local_period = period
+        local_grid_offset = grid_offset_ms
+        if redlines:
+            local_grid_offset, beat_length = redlines[0]
+            for offset, local_beat_length in redlines:
+                if offset > active_end:
+                    break
+                local_grid_offset, beat_length = offset, local_beat_length
+            local_period = beat_length / grid_division
+        if local_period:
+            new_end = round((new_end - local_grid_offset) / local_period) * local_period + local_grid_offset
             new_end = int(round(new_end))
         if new_end <= note.start + 20 or new_end >= note.end:
             continue
@@ -152,6 +179,7 @@ def trim_air_ln_tails(
         "examined_lns": sum(note.hold for note in parsed["notes"]),
         "trimmed_lns": len(trimmed),
         "threshold_rms": threshold,
+        "timing_grid": "native-local-redline" if redlines else "fixed" if period else "none",
         "trims": trimmed,
     }
 
@@ -161,7 +189,7 @@ def validate_map_grid(
     *,
     bpm: float,
     offset_ms: float,
-    division: int = 48,
+    division: int = 12,
 ) -> dict:
     """Require all generated starts and LN releases to land on the clip clock."""
     from .timing import grid_report
@@ -184,7 +212,7 @@ def snap_chart_to_grid(
     *,
     bpm: float,
     offset_ms: float,
-    division: int = 48,
+    division: int = 12,
 ) -> tuple[str, dict]:
     """Snap generated starts and LN releases to the confirmed timing clock."""
     parsed = parse_osu(osu_text)
@@ -387,6 +415,193 @@ def clean_snapped_model_collisions(
     if len(verified["notes"]) != len(kept):
         raise ValueError("V32 拍格碰撞清理意外改变物件数")
     return result, report
+
+
+def enforce_minimum_ln_gap(
+    osu_text: str,
+    *,
+    division: int = 12,
+    allow_fl_n: bool = False,
+    minimum_gap_floor_ms: int = 75,
+    minimum_hold_floor_ms: int = 90,
+) -> tuple[str, dict]:
+    """Guarantee a playable release gap before each same-lane next object.
+
+    The local red line at the next attack determines the minimum release gap;
+    the red line at the hold start determines whether a shortened hold remains
+    long enough to keep. Endpoints are rounded down to a clean beat subdivision
+    so rounding can never consume the required release gap.
+    """
+    if type(division) is not int or division not in (4, 12):
+        raise ValueError("LN 放手门禁仅支持干净的 1/4 或 1/12 拍格")
+    if type(allow_fl_n) is not bool:
+        raise ValueError("FLN 豁免必须为布尔值")
+    if type(minimum_gap_floor_ms) is not int or minimum_gap_floor_ms < 75:
+        raise ValueError("最小放手空隙下限不得低于 75ms")
+    if type(minimum_hold_floor_ms) is not int or minimum_hold_floor_ms < 90:
+        raise ValueError("最小长条时值下限不得低于 90ms")
+
+    parsed = parse_osu(osu_text)
+    redlines = {}
+    for line in parsed["timing"]:
+        fields = line.split(",")
+        if len(fields) >= 7 and fields[6].strip() != "1":
+            continue
+        try:
+            offset = float(fields[0])
+            beat_length = float(fields[1])
+        except (IndexError, ValueError):
+            continue
+        if math.isfinite(offset) and math.isfinite(beat_length) and beat_length > 0:
+            redlines[offset] = beat_length
+    if not redlines:
+        raise ValueError("LN 放手门禁需要至少一条有效红线 TimingPoint")
+    ordered_redlines = sorted(redlines.items())
+
+    def local_redline(time_ms: int) -> tuple[float, float]:
+        selected = ordered_redlines[0]
+        for point in ordered_redlines:
+            if point[0] > time_ms:
+                break
+            selected = point
+        return selected
+
+    def local_limits(time_ms: int) -> tuple[int, float, float]:
+        offset, beat_length = local_redline(time_ms)
+        return (
+            max(round(beat_length / 4), minimum_gap_floor_ms),
+            offset,
+            beat_length,
+        )
+
+    if allow_fl_n:
+        return osu_text, {
+            "enabled": False,
+            "bypassed_for_fln": True,
+            "objects": len(parsed["notes"]),
+            "holds_checked": 0,
+            "gaps_repaired": 0,
+            "holds_downgraded_to_taps": 0,
+            "violations_after": 0,
+            "division": division,
+        }
+
+    by_lane = defaultdict(list)
+    for index, note in enumerate(parsed["notes"]):
+        by_lane[note.lane].append((index, note))
+    replacements = {}
+    repairs = []
+    holds_checked = 0
+    downgraded = 0
+
+    for lane, rows in by_lane.items():
+        rows.sort(key=lambda row: (row[1].start, row[0]))
+        for (_, note), (_, next_note) in zip(rows, rows[1:]):
+            if not note.hold:
+                continue
+            holds_checked += 1
+            min_gap_ms, _, _ = local_limits(next_note.start)
+            if note.end + min_gap_ms <= next_note.start:
+                continue
+
+            target_end = next_note.start - min_gap_ms
+            grid_offset, beat_length = local_redline(target_end)
+            tick_ms = beat_length / division
+            aligned_end = math.floor((target_end - grid_offset) / tick_ms + 1e-9) * tick_ms + grid_offset
+            new_end = min(target_end, math.floor(aligned_end + 1e-9))
+            _, _, hold_beat_length = local_limits(note.start)
+            min_hold_ms = max(round(hold_beat_length / 4), minimum_hold_floor_ms)
+
+            fields = note.raw.split(",")
+            kind = int(fields[3])
+            tail = fields[5].split(":")
+            old_end = note.end
+            if new_end - note.start < min_hold_ms:
+                fields[3] = str((kind & ~128) | 1)
+                fields[5] = ":".join(tail[1:]) if len(tail) > 1 else "0:0:0:0:"
+                replacements[note.raw] = ",".join(fields)
+                downgraded += 1
+                new_end = note.start
+                is_tap = True
+            else:
+                tail[0] = str(new_end)
+                fields[5] = ":".join(tail)
+                replacements[note.raw] = ",".join(fields)
+                is_tap = False
+            repairs.append({
+                "lane": lane,
+                "start_ms": note.start,
+                "next_start_ms": next_note.start,
+                "old_end_ms": old_end,
+                "new_end_ms": new_end,
+                "minimum_gap_ms": min_gap_ms,
+                "minimum_hold_ms": min_hold_ms,
+                "downgraded_to_tap": is_tap,
+                "grid_division": division,
+            })
+
+    if not replacements:
+        return osu_text, {
+            "enabled": True,
+            "bypassed_for_fln": False,
+            "objects": len(parsed["notes"]),
+            "holds_checked": holds_checked,
+            "gaps_repaired": 0,
+            "holds_downgraded_to_taps": 0,
+            "violations_after": 0,
+            "division": division,
+            "repairs": [],
+        }
+
+    content = sections(osu_text)
+    original_lines = content.get("HitObjects", [])
+    used = Counter()
+    output_lines = []
+    for line in original_lines:
+        if line not in replacements:
+            output_lines.append(line)
+            continue
+        ordinal = used[line]
+        used[line] += 1
+        output_lines.append(replacements[line] if ordinal == 0 else line)
+    content["HitObjects"] = output_lines
+    result = _format_sections(content)
+    verified = parse_osu(result)
+    if len(verified["notes"]) != len(parsed["notes"]):
+        raise ValueError("LN 放手门禁意外改变了物件数")
+
+    violations = []
+    verified_by_lane = defaultdict(list)
+    for note in verified["notes"]:
+        verified_by_lane[note.lane].append(note)
+    for lane, notes in verified_by_lane.items():
+        notes.sort(key=lambda note: (note.start, note.end))
+        for note, next_note in zip(notes, notes[1:]):
+            if not note.hold:
+                continue
+            min_gap_ms, _, _ = local_limits(next_note.start)
+            if note.end + min_gap_ms > next_note.start:
+                violations.append({
+                    "lane": lane,
+                    "end_ms": note.end,
+                    "next_start_ms": next_note.start,
+                    "minimum_gap_ms": min_gap_ms,
+                })
+    if violations:
+        raise ValueError("同轨 LN 最小放手空隙门禁未通过")
+
+    return result, {
+        "enabled": True,
+        "bypassed_for_fln": False,
+        "objects": len(verified["notes"]),
+        "holds_checked": holds_checked,
+        "gaps_repaired": len(repairs) - downgraded,
+        "holds_downgraded_to_taps": downgraded,
+        "violations_after": len(violations),
+        "division": division,
+        "repairs": repairs[:100],
+        "repairs_truncated": len(repairs) > 100,
+    }
 
 
 def repair_native_10k_collisions(osu_text: str) -> tuple[str, dict]:

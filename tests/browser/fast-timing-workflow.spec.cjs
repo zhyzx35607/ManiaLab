@@ -63,6 +63,12 @@ test('single V32 uses fast timing and traditional generation waits for full anal
 
   await page.goto('/');
   await expect(page.locator('#singleEngine')).toHaveValue('v32-mini');
+  await expect(page.locator('#v32KeyStyle')).toHaveValue('auto');
+  await expect(page.locator('#v32CfgScale')).toHaveValue('1.0');
+  await expect(page.locator('#motifMode')).toHaveValue('off');
+  await expect(page.locator('#starLockEnabled')).not.toBeChecked();
+  await expect(page.locator('#paragraphGuardEnabled')).not.toBeChecked();
+  await expect(page.locator('#division')).toHaveValue('12');
   await page.locator('#files').setInputFiles(audioFile('fast-single.wav'));
   await expect(page.locator('#projectTitle')).toHaveText('Fast single');
   await expect(page.locator('#analyze')).toHaveText('V32 极速测拍线');
@@ -71,8 +77,10 @@ test('single V32 uses fast timing and traditional generation waits for full anal
   await page.locator('#v32PositiveProgression').uncheck();
   await page.locator('#v32Symmetrical').check();
   await page.locator('#v32SafetyFilters').uncheck();
-  await expect(page.locator('#starLockEnabled')).toBeChecked();
-  await expect(page.locator('#paragraphGuardEnabled')).toBeChecked();
+  await expect(page.locator('#starLockEnabled')).not.toBeChecked();
+  await expect(page.locator('#paragraphGuardEnabled')).not.toBeChecked();
+  await page.locator('#starLockEnabled').check();
+  await page.locator('#paragraphGuardEnabled').check();
   await page.locator('#starLockEnabled').uncheck();
   await page.locator('#paragraphGuardEnabled').uncheck();
   await page.evaluate(() => {
@@ -107,7 +115,9 @@ test('single V32 uses fast timing and traditional generation waits for full anal
   await page.locator('#generate').click();
   await expect.poll(() => v32GenerationRequest).toBeDefined();
   expect(v32GenerationRequest).toMatchObject({
+    timing_source: 'v32_auto',
     key_style: 'ln_mixed',
+    cfg_scale: 1.5,
     positive_descriptors: ['expression/repetition', 'style/clean', 'style/symmetrical'],
     symmetrical: true,
     negative_filters_enabled: false,
@@ -179,18 +189,25 @@ test('batch V32 analysis uses fast timing, then full traditional analysis unlock
   expect(analysisRequests[0]).toMatchObject({ engine: 'fast_timing' });
   await expect(page.locator('#batchGenerate')).toBeEnabled();
   await expect(page.locator('#batchTimingConfirmed')).not.toBeChecked();
+  await expect(page.locator('#batchKeyStyle')).toHaveValue('auto');
+  await expect(page.locator('#batchCfgScale')).toHaveValue('1.0');
+  await expect(page.locator('#batchMotifMode')).toHaveValue('off');
+  await expect(page.locator('#batchDivision')).toHaveValue('12');
   await page.locator('#batchKeyStyle').selectOption('ln_coordination');
   await page.locator('#batchPositiveClean').uncheck();
   await page.locator('#batchSymmetrical').check();
   await page.locator('#batchSafetyFilters').uncheck();
-  await expect(page.locator('#batchStarLockEnabled')).toBeChecked();
-  await expect(page.locator('#batchParagraphGuardEnabled')).toBeChecked();
+  await expect(page.locator('#batchStarLockEnabled')).not.toBeChecked();
+  await expect(page.locator('#batchParagraphGuardEnabled')).not.toBeChecked();
+  await page.locator('#batchStarLockEnabled').check();
+  await page.locator('#batchParagraphGuardEnabled').check();
   await page.locator('#batchStarLockEnabled').uncheck();
   await page.locator('#batchParagraphGuardEnabled').uncheck();
   await page.locator('#batchGenerate').click();
   await expect.poll(() => generationRequest).toBeDefined();
   expect(generationRequest).toMatchObject({
     engine: 'v32-mini', key_style: 'ln_coordination',
+    timing_source: 'v32_auto', cfg_scale: 1.5,
     positive_descriptors: ['expression/repetition', 'expression/progression', 'style/symmetrical'],
     symmetrical: true, negative_filters_enabled: false,
     star_lock_enabled: false, paragraph_guard_enabled: false,

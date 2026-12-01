@@ -140,7 +140,7 @@ def test_v32_options_resolve_preset_values_and_overrides():
     assert options["keys"] == 8
     assert options["model_variant"] == "v32"
     assert options["difficulty"] == 6.2
-    assert options["cfg_scale"] == 1.6
+    assert options["cfg_scale"] == 1.0
     assert options["hold_note_ratio"] == 0.2
     assert options["generation_strategy"] == "7k_to_torosu"
     assert options["torosu_keep_jacks"] is False
@@ -163,6 +163,14 @@ def test_v32_preset_options_resolve_requested_descriptor_style_and_cfg_override(
     assert "style/LN mixed " in options["descriptors"]
     assert "style/symmetrical" in options["descriptors"]
     assert options["year"] == 2024
+
+
+def test_v32_preset_cfg_defaults_are_conservative_for_auto_and_guided_for_explicit_style():
+    automatic = v32_preset_options("hybrid_adaptive")
+    explicit = v32_preset_options("hybrid_adaptive", key_style="chordjack")
+
+    assert automatic["cfg_scale"] == 1.0
+    assert explicit["cfg_scale"] == 1.5
 
 
 def test_v32_preset_options_accepts_positive_tag_selection_and_negative_filter_toggle():

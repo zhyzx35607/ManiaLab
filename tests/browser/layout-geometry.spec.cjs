@@ -1,0 +1,132 @@
+const { test, expect } = require('@playwright/test');
+
+const viewports = [
+  { width: 1440, height: 900 },
+  { width: 1280, height: 800 },
+];
+
+async function openAllVisiblePanels(page) {
+  await page.locator('details').evaluateAll(details => {
+    details.forEach(detail => { detail.open = true; });
+  });
+}
+
+async function assertGeometry(page, mode, viewport) {
+  const result = await page.evaluate(() => {
+    const visible = element => {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden'
+        && rect.width > 0 && rect.height > 0;
+    };
+    const selectors = [
+      'main > .left', 'main > article', 'main > .right',
+      '.left > section', '.left > details', '.right > section',
+      'article > .project-head', 'article > .transport', 'article > details',
+      'article > .viewbar', 'article > .stage', 'article > .metrics',
+      'article > .versions', 'article > .job',
+      '.batch-status', '#batchGeneratedDownloads', '#message',
+      'button', 'a[href]', 'summary',
+      'input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"])',
+      'input[type="checkbox"]', 'input[type="radio"]', 'select', 'textarea',
+    ];
+    const elements = [...new Set(selectors.flatMap(selector =>
+      [...document.querySelectorAll(selector)]))].filter(visible);
+    const overlaps = [];
+    for (let i = 0; i < elements.length; i++) {
+      const a = elements[i];
+      const ar = a.getBoundingClientRect();
+      for (let j = i + 1; j < elements.length; j++) {
+        const b = elements[j];
+        if (a.parentElement !== b.parentElement) continue;
+        const br = b.getBoundingClientRect();
+        const width = Math.min(ar.right, br.right) - Math.max(ar.left, br.left);
+        const height = Math.min(ar.bottom, br.bottom) - Math.max(ar.top, br.top);
+        if (width > 0 && height > 0) {
+          overlaps.push({
+            a: `${a.tagName.toLowerCase()}#${a.id}.${a.className}`,
+            b: `${b.tagName.toLowerCase()}#${b.id}.${b.className}`,
+            area: width * height,
+          });
+        }
+      }
+    }
+    const outOfViewport = elements.filter(element => {
+      const rect = element.getBoundingClientRect();
+      return rect.left < 0 || rect.right > window.innerWidth;
+    }).map(element => `${element.tagName.toLowerCase()}#${element.id}.${element.className}`);
+    return {
+      viewportWidth: window.innerWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      overlaps,
+      outOfViewport,
+    };
+  });
+
+  expect(result.documentWidth, `${mode} ${viewport.width}: document must not overflow horizontally`)
+    .toBeLessThanOrEqual(viewport.width);
+  expect(result.outOfViewport, `${mode} ${viewport.width}: visible controls/panels must fit viewport`)
+    .toEqual([]);
+  expect(result.overlaps, `${mode} ${viewport.width}: same-parent controls/panels must not overlap`)
+    .toEqual([]);
+}
+
+async function addBatchErrorAndDownloadState(page) {
+  await page.locator('#batchGenerateControls').evaluate(element => {
+    element.classList.remove('hidden');
+  });
+  await page.locator('#batchStatus').evaluate(element => {
+    element.textContent = '生成失败：D:\\audio-cache\\' + 'very-long-unbroken-cache-path-'.repeat(8)
+      + '\\song-output.osz';
+  });
+  await page.locator('#message').evaluate(element => {
+    element.classList.add('error');
+    element.textContent = '打包失败：D:\\workspace\\' + 'deep-cache-component-'.repeat(9)
+      + '\\candidate-output.zip';
+  });
+  await page.locator('#batchDownloadPack').evaluate(element => {
+    element.classList.remove('hidden', 'disabled');
+    element.setAttribute('href', '#pack');
+    element.setAttribute('aria-disabled', 'false');
+  });
+  await page.locator('#batchDownloadAll').evaluate(element => {
+    element.classList.remove('hidden', 'disabled');
+    element.setAttribute('href', '#archive');
+    element.setAttribute('aria-disabled', 'false');
+  });
+  await page.locator('#batchGeneratedDownloads').evaluate(element => {
+    element.replaceChildren();
+    for (const name of [
+      'Track One · 7K · candidate export',
+      'Track Two · 10K · candidate export',
+      'A very long downloadable mapset title which should wrap cleanly in a narrow panel',
+    ]) {
+      const link = document.createElement('a');
+      link.className = 'batch-download-link';
+      link.href = '#candidate';
+      link.textContent = name;
+      element.append(link);
+    }
+  });
+}
+
+test('single and batch workspaces have zero sibling overlap at release viewports', async ({ page }) => {
+  for (const viewport of viewports) {
+    await page.setViewportSize(viewport);
+    await page.goto('/');
+    await expect(page.locator('#recent option')).toContainText(['UI synthetic']);
+    await page.locator('#recent').selectOption({ label: 'UI synthetic' });
+    await expect(page.locator('#projectTitle')).toHaveText('UI synthetic');
+    await openAllVisiblePanels(page);
+    await assertGeometry(page, 'single', viewport);
+
+    await page.locator('[data-work-mode="batch"]').click();
+    await expect(page.locator('[data-work-mode="batch"]')).toHaveAttribute('aria-selected', 'true');
+    await openAllVisiblePanels(page);
+    await addBatchErrorAndDownloadState(page);
+    await expect(page.locator('#batchDownloadPack')).toBeVisible();
+    await expect(page.locator('#batchDownloadAll')).toBeVisible();
+    await expect(page.locator('.batch-download-link')).toHaveCount(3);
+    await assertGeometry(page, 'batch', viewport);
+  }
+});

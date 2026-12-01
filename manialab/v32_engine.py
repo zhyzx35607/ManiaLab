@@ -379,7 +379,7 @@ class V32Engine:
         hold_note_ratio: float,
         mania_column_temperature: float,
         lora_path: str | Path | None,
-        cfg_scale: float = 1.6,
+        cfg_scale: float | None = None,
         device: str = "auto",
         keys: int = 10,
         torosu_keep_jacks: bool = True,
@@ -392,8 +392,11 @@ class V32Engine:
         symmetrical: bool = False,
         positive_descriptors=None,
         negative_filters_enabled: bool = True,
+        timing_source: str = "v32_auto",
     ) -> dict:
         V32Engine._model_spec(model_variant)
+        if cfg_scale is None:
+            cfg_scale = 1.0 if key_style == "auto" else 1.5
         if type(keys) is not int or keys not in range(6, 11):
             raise ValueError("目标键数必须为 6–10")
         if generation_strategy not in (
@@ -431,7 +434,9 @@ class V32Engine:
 
             preset = canonical_preset_id(preset)
         if type(year) is not int or year != 2024:
-            raise ValueError("V32 beta.6 仅支持固定 year=2024")
+            raise ValueError("当前 V32 版本仅支持固定 year=2024")
+        if timing_source not in ("v32_auto", "manual"):
+            raise ValueError("timing_source 必须为 v32_auto 或 manual")
         style_defaults = build_v32_descriptors(
             key_style,
             preset=preset or "hybrid_adaptive",
@@ -492,6 +497,7 @@ class V32Engine:
             "mania_column_temperature": float(mania_column_temperature),
             "lora_path": normalized_lora,
             "device": device,
+            "timing_source": timing_source,
         }
 
     def build_command(
@@ -505,7 +511,7 @@ class V32Engine:
         keycount: int,
         difficulty: float,
         hold_note_ratio: float,
-        cfg_scale: float = 1.6,
+        cfg_scale: float | None = None,
         mania_column_temperature: float = 0.8,
         lora_path: str | Path | None = None,
         device_plan: DevicePlan,
@@ -521,8 +527,11 @@ class V32Engine:
         symmetrical: bool = False,
         positive_descriptors=None,
         negative_filters_enabled: bool = True,
+        timing_source: str = "v32_auto",
     ) -> list[str]:
         spec = self._model_spec(model_variant)
+        if cfg_scale is None:
+            cfg_scale = 1.0 if key_style == "auto" else 1.5
         if type(keycount) is not int or keycount not in range(6, 11):
             raise ValueError("Mapperatorinator V32 键数必须为 6–10")
         if type(start_ms) is not int or start_ms < 0:
@@ -540,7 +549,9 @@ class V32Engine:
         if not math.isfinite(mania_column_temperature) or not 0.1 <= mania_column_temperature <= 2:
             raise ValueError("mania_column_temperature 必须在 0.1–2 之间")
         if type(year) is not int or year != 2024:
-            raise ValueError("V32 beta.6 仅支持固定 year=2024")
+            raise ValueError("当前 V32 版本仅支持固定 year=2024")
+        if timing_source not in ("v32_auto", "manual"):
+            raise ValueError("timing_source 必须为 v32_auto 或 manual")
         style_defaults = build_v32_descriptors(
             key_style,
             preset=preset or "hybrid_adaptive",
@@ -560,6 +571,7 @@ class V32Engine:
             return json.dumps(Path(value).resolve().as_posix(), ensure_ascii=False)
 
         model = Path(model_directory).resolve() if model_directory else self.model_directory(model_variant)
+        super_timing_fast_loop = timing_source == "v32_auto" and device_plan.device == "cuda"
         command = [
             str(self.python),
             str(self.mapper_repo / "inference.py"),
@@ -580,7 +592,9 @@ class V32Engine:
             f"device={device_plan.device}",
             f"precision={device_plan.precision}",
             f"fast_decoder_loop={str(device_plan.fast_decoder_loop).lower()}",
-            "super_timing_fast_loop=false",
+            f"super_timing_fast_loop={str(super_timing_fast_loop).lower()}",
+            f"super_timing={str(timing_source == 'v32_auto').lower()}",
+            "resnap_events=true",
             "use_server=false",
             "compile=false",
             "generate_positions=false",
@@ -589,8 +603,8 @@ class V32Engine:
             f"beatmap_path={hydra_path(reference_chart)}",
             f"output_path={hydra_path(output_dir)}",
             f"hydra.run.dir={hydra_path(Path(output_dir) / 'hydra-logs')}",
-            "in_context=[TIMING]",
-            "output_type=[MAP]",
+            "in_context=[NONE]" if timing_source == "v32_auto" else "in_context=[TIMING]",
+            "output_type=[TIMING,MAP]" if timing_source == "v32_auto" else "output_type=[MAP]",
             f"seed={seed}",
             "hitsounded=false",
         ]
@@ -829,7 +843,7 @@ class V32Engine:
         keycount: int,
         difficulty: float,
         hold_note_ratio: float,
-        cfg_scale: float = 1.6,
+        cfg_scale: float | None = None,
         mania_column_temperature: float = 0.8,
         lora_path: str | Path | None = None,
         device: str = "auto",
@@ -852,6 +866,7 @@ class V32Engine:
         symmetrical: bool = False,
         positive_descriptors=None,
         negative_filters_enabled: bool = True,
+        timing_source: str = "v32_auto",
     ) -> dict:
         if generation_strategy is None:
             generation_strategy = "native"
@@ -877,6 +892,7 @@ class V32Engine:
             symmetrical=symmetrical,
             positive_descriptors=positive_descriptors,
             negative_filters_enabled=negative_filters_enabled,
+            timing_source=timing_source,
         )
         if not (self.mapper_repo / "inference.py").is_file():
             raise UserVisibleTaskError(
@@ -923,6 +939,7 @@ class V32Engine:
             symmetrical=symmetrical,
             positive_descriptors=positive_descriptors,
             negative_filters_enabled=negative_filters_enabled,
+            timing_source=options["timing_source"],
         )
         env = self._runtime_environment(create=True)
         env.update(
@@ -991,6 +1008,7 @@ class V32Engine:
             "torosu_keep_jacks": options["torosu_keep_jacks"],
             "torosu_ln_mode": options["torosu_ln_mode"],
             "preset": options["preset"],
+            "timing_source": options["timing_source"],
         }
         (output / "run-report.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2, default=str),

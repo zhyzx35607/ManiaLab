@@ -229,7 +229,10 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         payload.update(keys=keys, keysets=keysets)
         key_layout = payload.get("key_layout", DEFAULT_KEY_LAYOUTS[keys])
         difficulty = payload.get("difficulty", 5.5)
-        cfg_scale = payload.get("cfg_scale", 1.6)
+        key_style = payload.get("key_style", "auto")
+        cfg_scale = payload.get("cfg_scale")
+        if cfg_scale is None:
+            cfg_scale = 1.0 if key_style == "auto" else 1.5
         scribe = payload.get("scribe", "zhyzx35607")
         suffix = payload.get("version_suffix", "")
         timing_confirmed = payload.get("timing_confirmed", False)
@@ -264,22 +267,24 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         anti_capsule_mode = payload.get("anti_capsule_mode", "moderate")
         if anti_capsule_mode not in ("off", "moderate", "strong"):
             raise ValueError("减胶囊档位必须为 off、moderate 或 strong")
-        motif_mode = payload.get("motif_mode", "mirror")
+        motif_mode = payload.get("motif_mode", "off")
         if motif_mode not in ("off", "mirror", "repeat"):
             raise ValueError("乐段记忆点模式必须为 off、mirror 或 repeat")
         leak_radar = payload.get("leak_radar", False)
         if type(leak_radar) is not bool:
             raise ValueError("疑似漏音书签雷达选项必须为布尔值")
-        star_lock_enabled = payload.get("star_lock_enabled", True)
-        paragraph_guard_enabled = payload.get("paragraph_guard_enabled", True)
+        star_lock_enabled = payload.get("star_lock_enabled", False)
+        paragraph_guard_enabled = payload.get("paragraph_guard_enabled", False)
         symmetrical = payload.get("symmetrical", False)
         negative_filters_enabled = payload.get("negative_filters_enabled", True)
         if any(type(value) is not bool for value in (
                 star_lock_enabled, paragraph_guard_enabled, symmetrical,
                 negative_filters_enabled)):
             raise ValueError("V32 自动锁星、段落护栏与标签开关必须为布尔值")
-        key_style = payload.get("key_style", "auto")
         positive_descriptors = payload.get("positive_descriptors")
+        timing_source = payload.get("timing_source", "v32_auto")
+        if timing_source not in ("v32_auto", "manual"):
+            raise ValueError("timing_source 必须为 v32_auto 或 manual")
         if (not isinstance(key_style, str)
                 or (positive_descriptors is not None and not isinstance(positive_descriptors, list))):
             raise ValueError("V32 键型标签配置无效")
@@ -350,6 +355,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 "star_lock_enabled": star_lock_enabled,
                 "paragraph_guard_enabled": paragraph_guard_enabled,
                 "key_style": key_style,
+                "timing_source": timing_source,
                 "positive_descriptors": positive_descriptors,
                 "negative_filters_enabled": negative_filters_enabled,
                 "symmetrical": symmetrical,
@@ -421,6 +427,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     "star_lock_enabled": star_lock_enabled,
                     "paragraph_guard_enabled": paragraph_guard_enabled,
                     "key_style": key_style,
+                    "timing_source": timing_source,
                     "positive_descriptors": positive_descriptors,
                     "negative_filters_enabled": negative_filters_enabled,
                     "symmetrical": symmetrical,

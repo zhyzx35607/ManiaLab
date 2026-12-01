@@ -6,6 +6,7 @@ let timingSections=[], tempoChoices=[], lastScheduledBeat=-Infinity,separatorAva
 let mapperInstallAvailable=false,mapperGenerateAvailable=false;
 let v32GenerateAvailable=false,v32EngineStatus=null;
 let singleEngineTouched=false,batchEngineTouched=false,divisionTouched=false,batchDivisionTouched=false;
+let singleCfgTouched=false,batchCfgTouched=false;
 let timingDiagnostics=null,timingRequest=0;
 let lastClockShift=22.5;
 let clockAnchor=22.5;
@@ -128,14 +129,28 @@ function positiveDescriptors(prefix){
 }
 function v32UiOptions(prefix){
   const single=prefix==='v32';
+  const keyStyle=$(`${prefix}KeyStyle`)?.value||'auto';
   return {
-    key_style:$(`${prefix}KeyStyle`)?.value||'auto',
+    timing_source:single&&$('timingConfirmed').checked?'manual':'v32_auto',
+    key_style:keyStyle,
+    cfg_scale:effectiveV32Cfg(prefix,keyStyle),
     positive_descriptors:positiveDescriptors(prefix),
     symmetrical:!!$(`${prefix}Symmetrical`)?.checked,
     negative_filters_enabled:$(`${prefix}SafetyFilters`)?.checked??true,
     star_lock_enabled:$(single?'starLockEnabled':'batchStarLockEnabled')?.checked??true,
     paragraph_guard_enabled:$(single?'paragraphGuardEnabled':'batchParagraphGuardEnabled')?.checked??true,
   };
+}
+function effectiveV32Cfg(prefix,keyStyle){
+  const id=prefix==='v32'?'v32CfgScale':'batchCfgScale';
+  const touched=prefix==='v32'?singleCfgTouched:batchCfgTouched;
+  return touched?Number($(id).value):keyStyle==='auto'?1.0:1.5;
+}
+function syncV32CfgDefault(prefix){
+  const touched=prefix==='v32'?singleCfgTouched:batchCfgTouched;
+  if(touched)return;
+  const keyStyle=$(`${prefix}KeyStyle`)?.value||'auto';
+  $(`${prefix}CfgScale`).value=keyStyle==='auto'?'1.0':'1.5';
 }
 function candidateExportUrl(kind,v){
   return `/api/projects/${state.id}/export/${kind}?candidate_id=${encodeURIComponent(v?.candidate_id||'')}`;
@@ -310,7 +325,7 @@ function loadState(s,{newAudioProject=false}={}){
   const tempo=v||s.analysis?.tempo;$('bpm').value=tempo?.bpm??120;$('offset').value=autoChartOffset((tempo?.offset??0)-(v||!s.analysis?0:clockShift()));
   clockAnchor=!v&&s.analysis?s.analysis.tempo.offset:Number($('offset').value)+clockShift();
   if(changed)$('auditionOffset').value=$('offset').value;$('timingConfirmed').checked=!!v?.timing_confirmed;
-  $('division').value=divisionTouched?(tempo?.division||$('division').value):$('singleEngine').value==='traditional'?(tempo?.division||4):48;
+  $('division').value=divisionTouched?(tempo?.division||$('division').value):$('singleEngine').value==='traditional'?(tempo?.division||4):12;
   tempoChoices=[...(s.analysis?.tempo?.candidates||[]),...(s.analysis?.tempo?.precise_candidates||[])].map(c=>({...c,audio_offset:c.offset,offset:autoChartOffset(c.offset-clockShift())}));showTempoChoices();
   renderOriginalTempoNote();clearTimingDiagnostics();
   if(v?.timing_diagnostics)showTimingDiagnostics(v.timing_diagnostics);
@@ -625,7 +640,7 @@ function updateBatchKeyLayout(){
 }
 function updateBatchControls(){
   const controls=$('batchGenerateControls');if(!controls)return;
-  if(!batchDivisionTouched)$('batchDivision').value=$('batchEngine').value==='traditional'?'4':'48';
+  if(!batchDivisionTouched)$('batchDivision').value=$('batchEngine').value==='traditional'?'4':'12';
   const ready=batchReadyItems();
   const generationItems=batchPhase==='generation'?batchSnapshot?.items||[]:[];
   const generated=generationItems.filter(item=>item.status==='done'&&batchCandidateIds(item).length);
@@ -864,7 +879,7 @@ function updateSingleEngineControls(){
   $('v32Model').value=engine==='v32'?'v32':'v32-mini';
   $('v32PanelControls').classList.toggle('hidden',engine==='traditional');
   $('singleTraditionalSettings').classList.toggle('hidden',engine!=='traditional');
-  if(!divisionTouched)$('division').value=engine==='traditional'?'4':'48';
+  if(!divisionTouched)$('division').value=engine==='traditional'?'4':'12';
   updateAnalysisControls();
   updateLoraEffectiveStatus();
   updateGenerationButtons();
@@ -1121,7 +1136,7 @@ async function runBatchGeneration(){
     generation_strategy:$('batchStrategy').value,
     density:Number($('batchDensity').value),torosu_density:$('batchTorosuDensity').value,
     torosu_ln_mode:$('batchTorosuLnMode').value,
-    difficulty:Number($('batchDifficulty').value),cfg_scale:Number($('batchCfgScale').value),hold_note_ratio:Number($('batchHoldRatio').value),
+    difficulty:Number($('batchDifficulty').value),cfg_scale:effectiveV32Cfg('batch',$('batchKeyStyle').value),timing_source:'v32_auto',hold_note_ratio:Number($('batchHoldRatio').value),
     anti_capsule_mode:$('batchAntiCapsuleMode').value,motif_mode:$('batchMotifMode').value,
     leak_radar:$('batchLeakRadar').checked,
     lora_path:$('batchLoraPath').value.trim()||$('batchLora').value||null,
@@ -1177,7 +1192,7 @@ async function generate(region){
     const result=await runJob('v32-generate',{
       preset:v32Preset,keys:primaryKeys,keysets,key_layout:primaryLayout,bpm:Number($('bpm').value),
       offset:Number($('offset').value),division:Number($('division').value),
-      audio_shift_ms:clockShift(),difficulty:Number($('v32Difficulty').value),cfg_scale:Number($('v32CfgScale').value),
+      audio_shift_ms:clockShift(),difficulty:Number($('v32Difficulty').value),cfg_scale:effectiveV32Cfg('v32',$('v32KeyStyle').value),
       model_variant:engine,generation_strategy:$('v32Strategy').value,
       hold_note_ratio:Number($('v32HoldRatio').value),
       mania_column_temperature:Number($('v32Temperature').value),
@@ -1319,6 +1334,8 @@ $('v32HoldRatio').oninput=updateV32Outputs;$('v32Temperature').oninput=updateV32
 $('v32Generate').onclick=guarded(()=>{$('singleEngine').value=$('v32Model').value;updateSingleEngineControls();return generate();});
 $('preset').onchange=()=>applyGenerationPreset($('preset').value);
 $('singleEngine').onchange=()=>{singleEngineTouched=true;updateSingleEngineControls();};
+$('v32CfgScale')?.addEventListener('input',()=>{singleCfgTouched=true;});
+$('batchCfgScale')?.addEventListener('input',()=>{batchCfgTouched=true;});
 $('starLockEnabled')?.addEventListener('change',updateGenerationButtons);
 $('batchStarLockEnabled')?.addEventListener('change',updateBatchControls);
 $('paragraphGuardEnabled')?.addEventListener('change',updateGenerationButtons);
@@ -1327,6 +1344,8 @@ for(const id of ['v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32Po
   $(id)?.addEventListener('change',updateGenerationButtons);
 for(const id of ['batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters'])
   $(id)?.addEventListener('change',updateBatchControls);
+$('v32KeyStyle')?.addEventListener('change',()=>syncV32CfgDefault('v32'));
+$('batchKeyStyle')?.addEventListener('change',()=>syncV32CfgDefault('batch'));
 $('v32Model').onchange=()=>{$('singleEngine').value=$('v32Model').value;singleEngineTouched=true;updateSingleEngineControls();};
 $('v32LoraSelect').onchange=()=>{if($('v32LoraSelect').value)$('v32LoraPath').value='';updateLoraEffectiveStatus();};
 $('v32LoraPath').oninput=updateLoraEffectiveStatus;

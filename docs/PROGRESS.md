@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-11-30。阶段 #01–#09A 与 beta.1–beta.5 已完成；当前工单为阶段 #10，目标发布 beta.6 Workbench。不得重拉 Sayobot、启动训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-01。阶段 #01–#10 与 beta.1–beta.6 已完成；当前工单为阶段 #11，目标发布 `v0.2.0-rc.1` Workbench。不得重拉 Sayobot、启动训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；当前分支 `feat/beta6-chimera-descriptors-calibration`，单一 PR #291。完成后合入 `main` 并删除本地临时分支，worktree 保持一条。
+- 唯一开发目录 `D:\project\ManiaLab`；阶段 #11 基于 `main/83a603c`，当前单一分支 `fix/v020-rc1-timing-ln-ui-polish`，待创建单一 PR。完成后合入 `main` 并删除本地临时分支，worktree 保持一条。
 - C 盘停止线为 5 GiB；pytest、Playwright、浏览器、模型缓存、临时文件、便携构建与验证输出均放在 D 盘忽略目录。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -41,4 +41,14 @@
 - 20 秒短测 145.75 秒、峰值 RSS 1,104,220,160 bytes，整曲估算约 24分29秒；本阶段全曲实测 15分53.5秒，已记录超过 3 分钟警戒。
 - 最终本地 pytest `2,839 passed, 76 skipped, 1 warning`；全量 Playwright `116 passed`。CI 浏览器用例修复了项目加载未等待导致的预设竞态，并明确覆盖传统 CPU 路径。
 - 本机 workbench ZIP `ManiaLab-0.2.0-beta.6-windows-x64-workbench.zip` 为 131,476,965 bytes，SHA-256 `8cae79f03976eb11269b8f341d4538cb2ff5405d5bc9c3ab51da55ea41847c12`。离线 EXE verifier 与关停检查通过，含 V32 安装器、FFmpeg、Torosu 和 6–10K 导出；对外发布以精确 tag CI 资产为准。
-- C/D 盘最后复核为 18.32/76.53 GiB。PR Windows CI、合并、beta.6 tag CI 与 GitHub Pre-Release 待完成；本轮不进入后续阶段。
+- `v0.2.0-beta.6` PR #291 已合入 `main/83a603c` 并于 2026-11-30 发布 Pre-Release。
+
+## 阶段 #11（Workbench RC 1）
+
+- 单曲/批量默认 `timing_source=v32_auto`；V32 命令显式使用 `super_timing=true`、`resnap_events=true`、`in_context=[NONE]`、`output_type=[TIMING,MAP]`，CPU/GPU 快速循环分别关闭/开启。手动确认模式仍以 `[TIMING]` 生成；候选及 `.osu/.osz` 保留完整原生红线，未确认的 Fast Timing 不覆盖红线，自动模式不做单 BPM 二次吸附。
+- 默认 12 等分、auto 键型 CFG 1.0 / 显式风格 1.5、适度减胶囊；自动锁星、记忆点和段落护栏默认关闭。所有非 FLN AI LN 经过当地红线最小放手间隔守护（`max(1/4拍,75ms)`）；空气尾裁切也按当地原生红线 1/12 格对齐。变速、短 LN 降 tap 与 FLN 豁免均有测试。
+- 批量按钮列与全页布局已修复；新增 Playwright 几何零重叠门禁，覆盖 `1440×900`、`1280×800` 单曲/批量、长错误和下载状态。
+- 真实《探故知》30 秒片段离线生成 7K+10K `.osz`：原生两条 150 BPM 红线（offset 377/1179ms）完整导出；每谱 264 物件 / 172 LN，同轨最小放手间隔 100ms、零违规；LN 间隔修剪 20/8 条，减胶囊 pill 30→3 / 22→0。ZIP CRC、音频 SHA-256 均通过。该输入空气尾裁切为 0 条；变速裁切由双红线专项测试覆盖。
+- 纯 CPU V32 推理耗时 `1411.33s`、峰值 RSS `887,525,376 bytes`（约 846.5 MiB）；30 秒输入已远超 3 分钟警戒，不在本机 CPU 上运行整曲。真实试听和 osu! 实打仍需人工确认。
+- 最新全量 pytest `2856 passed, 76 skipped, 1 warning`（297.43s）；全量 Playwright `117 passed, 0 skipped`（228.4s）。本机 Workbench 离线 EXE 验证通过；ZIP `131,474,393 bytes`，SHA-256 `ebbd367c3ca66a7289f223f8ec59bb7cbbe7524bdd8bc3d4adb42c3bd7181f98`，与 `SHA256SUMS.txt` 一致。
+- C/D 盘复核为 `18.04/72.19 GiB`。PR Windows CI、合并、`v0.2.0-rc.1` tag CI 与 GitHub Pre-Release 待完成；本轮不进入阶段 #12。

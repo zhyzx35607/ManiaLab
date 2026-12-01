@@ -201,6 +201,37 @@ def test_multi_candidate_osz_contains_one_shared_audio_and_all_difficulties(tmp_
         app.extensions['executor'].shutdown()
 
 
+def test_native_variable_timing_points_round_trip_through_osu_and_osz(tmp_path):
+    app, client, _, base, _, music, candidate = _audio_export_project(tmp_path)
+    redlines = [
+        "0,500,4,2,0,70,1,0",
+        "12000,400,3,2,0,70,1,0",
+        "14000,-50,4,2,0,70,0,0",
+    ]
+    try:
+        pid = base.rsplit('/', 1)[1]
+        projects = app.extensions['projects']
+        state = projects.load(pid)
+        state['variants'][0]['native_timing_points'] = redlines
+        state['variants'][0]['timing_source'] = 'v32_auto'
+        projects.save(state)
+
+        osu_response = client.get(base + '/export/osu')
+        osz_response = client.get(base + '/export/osz')
+        assert osu_response.status_code == 200, osu_response.json
+        assert osz_response.status_code == 200, osz_response.json
+        osu_chart = parse_osu(osu_response.get_data(as_text=True))
+        assert [line for line in osu_chart['timing'] if line] == redlines
+        with zipfile.ZipFile(io.BytesIO(osz_response.data)) as archive:
+            assert archive.testzip() is None
+            chart_name = next(name for name in archive.namelist() if name.endswith('.osu'))
+            archived = parse_osu(archive.read(chart_name).decode('utf-8-sig'))
+            assert [line for line in archived['timing'] if line] == redlines
+            assert archive.read('song.wav') == music
+    finally:
+        app.extensions['executor'].shutdown()
+
+
 def test_analysis_export_can_require_that_no_candidate_is_selected(tmp_path):
     app, client, _, base, _, _, _ = _audio_export_project(tmp_path)
     try:

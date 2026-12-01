@@ -177,6 +177,54 @@ def _candidate_osu_content(projects, resources, project_id, state, variant):
     if variant["mode"] == "remap":
         original = safe_path(base, state["original"]).read_text(encoding="utf-8-sig")
         folder = PurePosixPath(state["original"]).parent
+    native_timing_points = variant.get("native_timing_points")
+    if variant["mode"] == "audio" and native_timing_points is not None:
+        if (not isinstance(native_timing_points, list)
+                or any(not isinstance(line, str) for line in native_timing_points)):
+            raise ValueError("候选原生 TimingPoints 数据无效")
+        valid_redlines = 0
+        for line in native_timing_points:
+            fields = line.split(",")
+            if len(fields) < 2:
+                continue
+            try:
+                offset, beat_length = float(fields[0]), float(fields[1])
+            except ValueError:
+                continue
+            if math.isfinite(offset) and math.isfinite(beat_length) and beat_length > 0:
+                valid_redlines += 1
+        if not valid_redlines:
+            raise ValueError("V32 候选未包含有效原生 TimingPoints")
+        template_path = resources / "vendor" / "mapperatorinator" / "template.osu"
+        timing_context_text = export_osu(
+            [],
+            variant["settings"]["keys"],
+            template_path,
+            title=state.get("title", "Untitled"),
+            artist=state.get("artist", "Unknown"),
+            audio=state.get("audio") or "audio.ogg",
+            bpm=variant.get("bpm", 120),
+            offset=variant.get("offset", 0),
+            meter=variant.get("meter", 4),
+        )
+        timing_context = sections(timing_context_text)
+        timing_context["TimingPoints"] = list(native_timing_points)
+        general = timing_context.setdefault("General", [])
+        timing_context["General"] = [
+            line for line in general
+            if line.partition(":")[0].strip().casefold() != "audiofilename"
+        ] + [f"AudioFilename:{state.get('audio') or 'audio.ogg'}"]
+        editor = timing_context.setdefault("Editor", [])
+        timing_context["Editor"] = [
+            line for line in editor
+            if line.partition(":")[0].strip().casefold() != "beatdivisor"
+        ] + [f"BeatDivisor:{variant.get('division', 12)}"]
+        timing_context["HitObjects"] = []
+        original = "\n".join(
+            ["\n".join(timing_context.get("", ["osu file format v14"]))]
+            + [f"[{name}]\n" + "\n".join(body)
+               for name, body in timing_context.items() if name]
+        ) + "\n"
     track_metadata = effective_metadata(
         state, variant, notes, variant["settings"]["keys"], original=original,
         audio=state.get("audio"),
@@ -200,7 +248,10 @@ def _candidate_osu_content(projects, resources, project_id, state, variant):
         offset=variant["offset"],
         original=original,
         meter=variant.get("meter", 4),
-        grid_division=variant["division"] if variant["mode"] == "audio" else None,
+        grid_division=(
+            variant["division"]
+            if variant["mode"] == "audio" and native_timing_points is None else None
+        ),
         version=version,
         creator=metadata.get("creator") if isinstance(metadata.get("creator"), str) else "ManiaLab",
         track_metadata=track_metadata,
@@ -214,7 +265,14 @@ def _candidate_osu_content(projects, resources, project_id, state, variant):
             if isinstance(time, (int, float)) and math.isfinite(time)
         }),
     )
-    if variant.get("provided_timing"):
+    if native_timing_points is not None:
+        exported_timing = [
+            line for line in sections(content).get("TimingPoints", []) if line.strip()
+        ]
+        expected_timing = [line for line in native_timing_points if line.strip()]
+        if exported_timing != expected_timing:
+            raise ValueError("导出谱面没有完整保留 V32 原生 TimingPoints")
+    elif variant.get("provided_timing"):
         from .upstream import verify_fixed_timing
 
         verify_fixed_timing(content, variant["provided_timing"])
