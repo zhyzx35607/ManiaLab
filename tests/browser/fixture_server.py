@@ -272,6 +272,46 @@ def install_fixture_planner(app):
         return dict(waiting=waiting.is_set())
 
 
+def install_fixture_batch_export(app):
+    projects = app.extensions['projects']
+    tasks = app.extensions['task_service']
+
+    def generate_keys(keysets):
+        def generate(state, progress, cancelled):
+            candidate_ids = []
+            tempo = dict(bpm=120, offset=93, division=4, audio_shift_ms=22.5)
+            for keys in keysets:
+                generate_variant(state, dict(mode='audio', timing_confirmed=True),
+                    parameters({'keys': keys}), tempo, progress, cancelled)
+                candidate_ids.append(state['variants'][state['active']]['candidate_id'])
+            return dict(candidate_id=candidate_ids[0], candidate_ids=candidate_ids)
+        return generate
+
+    def hold_until_cancelled(_state, progress, cancelled):
+        progress(25, 'Waiting while the browser exports completed songs')
+        deadline = time.monotonic() + 60
+        while not cancelled() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        raise InterruptedError('Fixture generation cancelled')
+
+    @app.post('/__fixture/batch-export')
+    def start_fixture_batch_export():
+        entries, songs = [], []
+        for index, (title, operation) in enumerate((
+            ('UI export single', generate_keys((7,))),
+            ('UI export multiple', generate_keys((7, 10))),
+            ('UI export running', hold_until_cancelled),
+        )):
+            # Intentionally use the same source filename but different audio bytes.
+            pid = timing_fixture(projects, title, duration_seconds=12 + index)
+            audio_sha256 = projects.load(pid)['analysis']['audio_sha256']
+            entries.append(dict(project=pid, title=title, operation=operation))
+            songs.append(dict(id=pid, title=title, audio_sha256=audio_sha256))
+        job = tasks.submit_batch(entries, max_parallel=1,
+                                 persistent_spec={'kind': 'v32-generation'})
+        return dict(id=job['id'], songs=songs)
+
+
 def include_fixture_projects_in_recent(projects):
     fixture_ids = tuple(sorted(path.parent.name for path in projects.root.glob('*/state.json')))
     recent = projects.recent
@@ -331,6 +371,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='manialab-ui-') as work:
         app = create_app(ROOT, work)
         install_fixture_planner(app)
+        install_fixture_batch_export(app)
         projects = app.extensions['projects']
         pid, folder = projects.create()
         with wave.open(str(folder / 'files/synthetic.wav'), 'wb') as output:
@@ -375,7 +416,7 @@ def main():
         try:
             serve(app, host='127.0.0.1', port=args.port, threads=4)
         finally:
-            app.extensions['executor'].shutdown()
+            app.extensions['task_service'].shutdown()
 
 
 if __name__ == '__main__':

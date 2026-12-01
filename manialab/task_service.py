@@ -240,10 +240,21 @@ class ProjectTasks:
 
     def has_active_for(self, project_id):
         with self.lock:
-            return any((job.get("project") == project_id
-                        or project_id in job.get("projects", ()))
-                       and job["status"] in ("queued", "running")
-                       for job in self.jobs.values())
+            for job in self.jobs.values():
+                if job.get("status") not in ("queued", "running"):
+                    continue
+                if job.get("batch"):
+                    items = job.get("items")
+                    if isinstance(items, list):
+                        if any(item.get("project") == project_id
+                               and item.get("status") in ("queued", "running")
+                               for item in items if isinstance(item, dict)):
+                            return True
+                        continue
+                if (job.get("project") == project_id
+                        or project_id in job.get("projects", ())):
+                    return True
+            return False
 
     def ensure_project_idle(self, project_id):
         if self.has_active_for(project_id):

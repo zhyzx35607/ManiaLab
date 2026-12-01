@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-01。阶段 #01–#10 与 beta.1–beta.6 已完成；当前工单为阶段 #11，目标发布 `v0.2.0-rc.1` Workbench。不得重拉 Sayobot、启动训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-01。阶段 #01–#10 与 beta.1–beta.6 已完成；RC1 已发布，当前工单为阶段 #11.5，目标发布 `v0.2.0-rc.2` Workbench。不得重拉 Sayobot、启动训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；阶段 #11 基于 `main/83a603c`，当前单一分支 `fix/v020-rc1-timing-ln-ui-polish`，对应唯一 PR #292。合入 `main` 后删除本地临时分支，worktree 保持一条。
+- 唯一开发目录 `D:\project\ManiaLab`；阶段 #11.5 基于 `main/40285f8`，当前单一分支 `fix/v020-rc2-timing-batch-export-ui`，对应唯一 RC2 PR（待创建）。合入 `main` 后删除本地临时分支，worktree 保持一条。
 - C 盘停止线为 5 GiB；pytest、Playwright、浏览器、模型缓存、临时文件、便携构建与验证输出均放在 D 盘忽略目录。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -51,4 +51,11 @@
 - 真实《探故知》30 秒片段离线生成 7K+10K `.osz`：原生两条 150 BPM 红线（offset 377/1179ms）完整导出；每谱 264 物件 / 172 LN，同轨最小放手间隔 100ms、零违规；LN 间隔修剪 20/8 条，减胶囊 pill 30→3 / 22→0。ZIP CRC、音频 SHA-256 均通过。该输入空气尾裁切为 0 条；变速裁切由双红线专项测试覆盖。
 - 纯 CPU V32 推理耗时 `1411.33s`、峰值 RSS `887,525,376 bytes`（约 846.5 MiB）；30 秒输入已远超 3 分钟警戒，不在本机 CPU 上运行整曲。真实试听和 osu! 实打仍需人工确认。
 - 最新全量 pytest `2856 passed, 76 skipped, 1 warning`（297.43s）；全量 Playwright `117 passed, 0 skipped`（228.4s）。本机 Workbench 离线 EXE 验证通过；ZIP `131,474,393 bytes`，SHA-256 `ebbd367c3ca66a7289f223f8ec59bb7cbbe7524bdd8bc3d4adb42c3bd7181f98`，与 `SHA256SUMS.txt` 一致。
-- C/D 盘复核为 `18.04/72.19 GiB`。PR Windows CI、合并、`v0.2.0-rc.1` tag CI 与 GitHub Pre-Release 待完成；本轮不进入阶段 #12。
+- `v0.2.0-rc.1` 已合入 `main/40285f8` 并发布 Pre-Release。
+
+## 阶段 #11.5（Workbench RC 2）
+
+- `v32_auto` 无歧义时使用 `super_timing=false`、`in_context=[NONE]`、`output_type=[TIMING,MAP]`；仅当不稳定 Fast Timing 存在覆盖率更高的 150–180 BPM 候选且首位候选近似其两倍时，保留 `timing_source=v32_auto`、由 V32 自身执行 `timer_iterations=1` 的 Super Timing 回退；报告明确标为 `single_pass_super_fallback`。显式 `v32_super` 使用 6 轮，`manual` 锁定确认拍线。未修改 RC1 后处理，原生模型红线原样保留。
+- 同片段《探故知》30 秒 CPU 复测：RC1 推理 `1411.328s`；歧义回退推理 `147.156s`（`9.59×`），批次总耗时 `152.676s`，峰值 RSS `882,638,848 bytes`。V32 原生导出红线 `150 BPM @ 381ms` 与 `150 BPM @ 2781ms`；RC1 首红线 `150 BPM @ 377ms`，首 offset 相差 4ms。7K/10K 每谱 249 物件 / 179 LN，LN 最小间隙 100ms 且零违规，减胶囊 pill `25→1` / `14→0`；ZIP CRC、音频 SHA-256 通过。
+- 单曲/批量 Timing 三选项、运行中的已完成歌曲及部分合集下载、精确候选导出、批次活动项并发拦截与下载按钮双视口几何回归已加入实现和测试。真实 Flask 导出浏览器 E2E 通过；全量 pytest `2867 passed, 76 skipped, 1 warning`；全量 Playwright `118 passed`；Workbench 离线 EXE 与关停验证通过。Workbench ZIP `131,479,643 bytes`，SHA-256 `c3485106b28dbc31e37e758bd977a6bfd7460c31f2cdafc3ff7037fa99ef4a93`，与 `SHA256SUMS.txt` 一致。
+- 当前 C/D 盘可用空间约 `17.91/68.49 GiB`；缓存、测试、构建与真实歌曲 `.osz` 均在 D 盘忽略目录。未重拉 Sayobot、未启动训练、未改训练语料；PR Windows CI、合并、tag CI 与 RC2 Pre-Release 尚待完成。

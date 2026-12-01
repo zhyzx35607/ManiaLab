@@ -105,7 +105,18 @@ def test_zero_global_ln_ratio_overrides_saved_phrase_and_segment_preferences(tmp
             chart_name = next(name for name in archive.namelist() if name.endswith('.osu'))
             assert archive.read(chart_name) == chart.data
             assert archive.read('song.wav') == audio
-        assert client.get(project_url + '/export/osz?candidate_id=' + previous['candidate_id']).status_code == 400
+        previous_query = '?candidate_id=' + previous['candidate_id']
+        previous_chart = client.get(project_url + '/export/osu' + previous_query)
+        previous_package = client.get(project_url + '/export/osz' + previous_query)
+        assert previous_chart.status_code == previous_package.status_code == 200
+        previous_parsed = parse_osu(previous_chart.get_data(as_text=True))
+        assert sorted((note.start, note.end, note.lane) for note in previous_parsed['notes']) == sorted(
+            (note['start'], note['end'], note['lane']) for note in previous['notes']
+        )
+        with zipfile.ZipFile(io.BytesIO(previous_package.data)) as archive:
+            chart_name = next(name for name in archive.namelist() if name.endswith('.osu'))
+            assert archive.read(chart_name) == previous_chart.data
+            assert archive.read('song.wav') == audio
     finally:
         app.extensions['executor'].shutdown()
 

@@ -41,7 +41,7 @@ test('single V32 uses fast timing and traditional generation waits for full anal
   await mockV32Ready(page);
   let current = project('fast-single', 'Fast single');
   const requests = [];
-  let v32GenerationRequest;
+  const v32GenerationRequests=[];
   await page.route('**/api/import', route => route.fulfill({ json: current }));
   await page.route('**/api/projects/fast-single/analyze', async route => {
     requests.push(route.request().postDataJSON());
@@ -53,10 +53,10 @@ test('single V32 uses fast timing and traditional generation waits for full anal
     status: 'done', progress: 100, message: 'fixture analysis complete',
   } }));
   await page.route('**/api/projects/fast-single/v32-generate', async route => {
-    v32GenerationRequest = route.request().postDataJSON();
-    return route.fulfill({ json: { id: 'single-v32-generation' } });
+    v32GenerationRequests.push(route.request().postDataJSON());
+    return route.fulfill({ json: { id: `single-v32-generation-${v32GenerationRequests.length}` } });
   });
-  await page.route('**/api/jobs/single-v32-generation', route => route.fulfill({ json: {
+  await page.route(/\/api\/jobs\/single-v32-generation-\d+$/, route => route.fulfill({ json: {
     status: 'done', progress: 100, message: 'fixture V32 generation complete',
   } }));
   await page.route(/\/api\/projects\/fast-single$/, route => route.fulfill({ json: current }));
@@ -73,6 +73,8 @@ test('single V32 uses fast timing and traditional generation waits for full anal
   await expect(page.locator('#projectTitle')).toHaveText('Fast single');
   await expect(page.locator('#analyze')).toHaveText('V32 极速测拍线');
   await page.locator('.v32-panel').evaluate(element => { element.open = true; });
+  await expect(page.locator('#v32TimingSource')).toHaveValue('v32_auto');
+  await expect(page.locator('#v32TimingSource option')).toHaveCount(3);
   await page.locator('#v32KeyStyle').selectOption('ln_mixed');
   await page.locator('#v32PositiveProgression').uncheck();
   await page.locator('#v32Symmetrical').check();
@@ -113,8 +115,8 @@ test('single V32 uses fast timing and traditional generation waits for full anal
   await page.locator('#singleEngine').selectOption('v32-mini');
   await expect(page.locator('#timingConfirmed')).not.toBeChecked();
   await page.locator('#generate').click();
-  await expect.poll(() => v32GenerationRequest).toBeDefined();
-  expect(v32GenerationRequest).toMatchObject({
+  await expect.poll(() => v32GenerationRequests.length).toBe(1);
+  expect(v32GenerationRequests[0]).toMatchObject({
     timing_source: 'v32_auto',
     key_style: 'ln_mixed',
     cfg_scale: 1.5,
@@ -123,6 +125,23 @@ test('single V32 uses fast timing and traditional generation waits for full anal
     negative_filters_enabled: false,
     star_lock_enabled: false,
     paragraph_guard_enabled: false,
+  });
+
+  await page.locator('#v32TimingSource').selectOption('v32_super');
+  await expect(page.locator('#timingConfirmed')).not.toBeChecked();
+  await page.locator('#generate').click();
+  await expect.poll(() => v32GenerationRequests.length).toBe(2);
+  expect(v32GenerationRequests[1].timing_source).toBe('v32_super');
+
+  await page.locator('#v32TimingSource').selectOption('manual');
+  await expect(page.locator('#timingConfirmed')).not.toBeChecked();
+  await expect(page.locator('#generate')).toBeDisabled();
+  await page.locator('#timingConfirmed').check();
+  await expect(page.locator('#generate')).toBeEnabled();
+  await page.locator('#generate').click();
+  await expect.poll(() => v32GenerationRequests.length).toBe(3);
+  expect(v32GenerationRequests[2]).toMatchObject({
+    timing_source: 'manual', timing_confirmed: true,
   });
 });
 
@@ -189,6 +208,8 @@ test('batch V32 analysis uses fast timing, then full traditional analysis unlock
   expect(analysisRequests[0]).toMatchObject({ engine: 'fast_timing' });
   await expect(page.locator('#batchGenerate')).toBeEnabled();
   await expect(page.locator('#batchTimingConfirmed')).not.toBeChecked();
+  await expect(page.locator('#batchTimingSource')).toHaveValue('v32_auto');
+  await expect(page.locator('#batchTimingSource option')).toHaveCount(3);
   await expect(page.locator('#batchKeyStyle')).toHaveValue('auto');
   await expect(page.locator('#batchCfgScale')).toHaveValue('1.0');
   await expect(page.locator('#batchMotifMode')).toHaveValue('off');
@@ -212,6 +233,17 @@ test('batch V32 analysis uses fast timing, then full traditional analysis unlock
     symmetrical: true, negative_filters_enabled: false,
     star_lock_enabled: false, paragraph_guard_enabled: false,
   });
+
+  await page.locator('#batchTimingSource').selectOption('v32_super');
+  await page.locator('#batchGenerate').click();
+  await expect.poll(() => generationRequest.timing_source).toBe('v32_super');
+  await page.locator('#batchTimingSource').selectOption('manual');
+  await expect(page.locator('#batchTimingConfirmText')).toContainText('我已逐首试听并确认各曲的 BPM / Offset');
+  await expect(page.locator('#batchGenerate')).toBeDisabled();
+  await page.locator('#batchTimingConfirmed').check();
+  await page.locator('#batchGenerate').click();
+  await expect.poll(() => generationRequest.timing_source).toBe('manual');
+  expect(generationRequest.timing_confirmed).toBe(true);
 
   await page.locator('#batchEngine').selectOption('traditional');
   await expect(page.locator('#batchGenerate')).toBeDisabled();

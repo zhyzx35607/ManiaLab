@@ -375,60 +375,74 @@ def register_export_routes(app, projects, resources, current_audio):
     @app.get("/api/projects/<pid>/export/<kind>")
     def export(pid, kind):
         state = projects.load(pid)
-        variant = state["variants"][state["active"]] if state["active"] >= 0 else None
+        variants = state.get("variants", [])
+        active = state.get("active", -1)
+        variant = (variants[active] if isinstance(active, int)
+                   and 0 <= active < len(variants) else None)
         expected_id = request.args.get("candidate_id")
         requested_ids = request.args.get("candidate_ids")
+        if expected_id is not None and requested_ids is not None:
+            raise ValueError("只能指定 candidate_id 或 candidate_ids 其中一项")
+        variants_by_id = {
+            item.get("candidate_id"): item for item in variants
+            if isinstance(item, dict) and isinstance(item.get("candidate_id"), str)
+        }
         if requested_ids is not None:
             if kind != "osz":
                 raise ValueError("多候选导出仅支持 OSZ")
             candidate_ids = requested_ids.split(",")
-            if (not 2 <= len(candidate_ids) <= 5
+            if (not 1 <= len(candidate_ids) <= 5
                     or any(not _CANDIDATE_ID.fullmatch(value) for value in candidate_ids)
                     or len(set(candidate_ids)) != len(candidate_ids)):
-                raise ValueError("多难度候选列表无效（需要 2–5 个不同候选）")
-            by_id = {
-                item.get("candidate_id"): item
-                for item in state.get("variants", [])
-                if isinstance(item, dict) and isinstance(item.get("candidate_id"), str)
-            }
-            selected_variants = [by_id.get(value) for value in candidate_ids]
+                raise ValueError("候选列表无效（需要 1–5 个不同候选）")
+            selected_variants = [variants_by_id.get(value) for value in candidate_ids]
             if any(item is None for item in selected_variants):
-                raise ValueError("多难度候选已不存在，请刷新项目后重试")
+                raise ValueError("指定候选已不存在，请刷新项目后重试")
             if any(item.get("mode") != "audio" for item in selected_variants):
                 raise ValueError("多难度同包导出仅支持同一歌曲的音频候选")
             if len({item.get("source_audio_sha256") for item in selected_variants}) != 1:
                 raise ValueError("多难度候选的原始音频不同，不能打入同一谱集")
-            chart_data = [
-                _candidate_osu_content(projects, resources, pid, state, item)
-                for item in selected_variants
-            ]
-            first_content, base, folder = chart_data[0]
-            source_name = Path(state["audio"]).name
-            audio_name = (
-                source_name if _audio_basename(_audio_name(first_content)).name.casefold()
-                == source_name.casefold() else _choose_audio_name(first_content, set())
-            )
-            chart_contents = []
-            for content, _base, _folder in chart_data:
-                if _base != base or _folder != folder:
-                    raise ValueError("多难度候选的素材路径不一致")
-                chart_contents.append(_relink_audio(content, _audio_name(content), audio_name))
-            buffer = _build_osz_file(
-                projects, current_audio, pid, state, selected_variants[0],
-                chart_contents[0], base, folder, temp_dir=projects.root,
-                additional_charts=chart_contents[1:],
-            )
-            response = send_file(
-                buffer,
-                download_name=f"{_export_names(chart_contents[0])[0]} - Multi-Keyset.osz",
-                as_attachment=True,
-                mimetype="application/octet-stream",
-            )
-            response.call_on_close(buffer.close)
-            return response
-        current_id = variant["candidate_id"] if variant is not None else ""
-        if expected_id is not None and expected_id != current_id:
-            raise ValueError("当前候选已经改变，请刷新项目后再导出")
+            if len(selected_variants) == 1:
+                variant = selected_variants[0]
+            else:
+                chart_data = [
+                    _candidate_osu_content(projects, resources, pid, state, item)
+                    for item in selected_variants
+                ]
+                first_content, base, folder = chart_data[0]
+                source_name = Path(state["audio"]).name
+                audio_name = (
+                    source_name if _audio_basename(_audio_name(first_content)).name.casefold()
+                    == source_name.casefold() else _choose_audio_name(first_content, set())
+                )
+                chart_contents = []
+                for content, _base, _folder in chart_data:
+                    if _base != base or _folder != folder:
+                        raise ValueError("多难度候选的素材路径不一致")
+                    chart_contents.append(_relink_audio(content, _audio_name(content), audio_name))
+                buffer = _build_osz_file(
+                    projects, current_audio, pid, state, selected_variants[0],
+                    chart_contents[0], base, folder, temp_dir=projects.root,
+                    additional_charts=chart_contents[1:],
+                )
+                response = send_file(
+                    buffer,
+                    download_name=f"{_export_names(chart_contents[0])[0]} - Multi-Keyset.osz",
+                    as_attachment=True,
+                    mimetype="application/octet-stream",
+                )
+                response.call_on_close(buffer.close)
+                return response
+        elif expected_id is not None:
+            if expected_id == "":
+                if variant is not None:
+                    raise ValueError("当前候选已经改变，请刷新项目后再导出")
+            elif not _CANDIDATE_ID.fullmatch(expected_id):
+                raise ValueError("候选身份无效")
+            else:
+                variant = variants_by_id.get(expected_id)
+                if variant is None:
+                    raise ValueError("指定候选已不存在，请刷新项目后重试")
         if kind == "json":
             if not state.get("analysis") and variant is None:
                 raise ValueError("请先分析音频或生成候选，再下载分析 JSON")

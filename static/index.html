@@ -101,6 +101,11 @@
               <label class="field">V32 生成路线<select id="batchStrategy">
                 <option value="7k_to_torosu">7K → 目标键数</option><option value="native">原生目标键数</option>
               </select></label>
+              <label class="field v32-native-controls">测拍来源<select id="batchTimingSource">
+                <option value="v32_auto" selected>V32 原生测拍（极速；仅八度歧义时单轮回退）</option>
+                <option value="v32_super">V32 超级测拍（高精度，较慢）</option>
+                <option value="manual">锁定各曲已确认拍线</option>
+              </select></label>
               <label class="field">一键预设<select id="batchPreset">
                 <option value="rice_stream">切指偏米 · rice_stream</option>
                 <option value="rice_jack">叠键偏米 · rice_jack</option>
@@ -160,9 +165,9 @@
               </label>
               <label class="check batch-timing-confirm">
                 <input id="batchTimingConfirmed" type="checkbox" />
-                对拍线不稳定的歌曲也使用自动估计继续生成
+                <span id="batchTimingConfirmText">对拍线不稳定的歌曲也使用自动估计继续生成</span>
               </label>
-              <p class="muted compact">每首歌使用自己的 BPM / Offset；勾选只代表允许未稳定拍线继续，不代表已完成试听校准。</p>
+              <p id="batchTimingConfirmHint" class="muted compact">每首歌使用自己的 BPM / Offset；勾选只代表允许未稳定拍线继续，不代表已完成试听校准。</p>
               <div class="batch-actions">
                 <button id="batchGenerate" class="primary full" disabled>统一预设并生成全部</button>
                 <a id="batchDownloadPack" class="button primary full hidden disabled" aria-disabled="true">下载合集包（单个 .osz）</a>
@@ -266,7 +271,7 @@
             ><input
               id="timingConfirmed"
               type="checkbox"
-            />我已试听并确认当前拍线</label
+            /><span id="timingConfirmText">我已试听并确认当前拍线</span></label
           ><button id="checkTiming" class="secondary full">检查整曲拍线</button>
           <p id="tempoNote" class="muted">
             自动 Timing
@@ -785,6 +790,12 @@
               <label class="field">目标难度 / 星<input id="v32Difficulty" type="number" min="0" max="15" step=".1" value="5.5" /></label>
               <label class="field">CFG 防发散<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
               </div>
+              <label class="field v32-native-controls">测拍来源<select id="v32TimingSource" aria-describedby="v32TimingHint">
+                <option value="v32_auto" selected>V32 原生测拍（极速；仅八度歧义时单轮回退）</option>
+                <option value="v32_super">V32 超级测拍（高精度，较慢）</option>
+                <option value="manual">锁定当前手动拍线</option>
+              </select></label>
+              <p id="v32TimingHint" class="muted compact hidden" role="status">请在「02 拍线」试听并勾选确认后生成。</p>
               <div class="v32-options v32-native-controls">
                 <label class="field">原生键型<select id="v32KeyStyle">
                   <option value="auto" selected>跟随预设</option>

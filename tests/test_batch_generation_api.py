@@ -1009,6 +1009,113 @@ def test_batch_bundle_contains_only_requested_current_candidates_and_audio(tmp_p
         app.extensions["task_service"].shutdown()
 
 
+def test_completed_batch_items_export_while_other_batch_item_is_running(tmp_path, monkeypatch):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    _install_fake_generator(monkeypatch, [])
+    songs = [_import_song(client, headers, f"live-export-{index}.wav")[0]
+             for index in range(3)]
+    projects = app.extensions["projects"]
+    for song in songs:
+        _set_analysis(projects, song)
+    service = app.extensions["task_service"]
+
+    try:
+        generated = _submit_generation(client, headers, [song["id"] for song in songs[:2]])
+        assert generated.status_code == 200, generated.json
+        completed = _wait_job(client, generated.json["id"])
+        assert all(item["status"] == "done" for item in completed["items"])
+
+        first_id = completed["items"][0]["result"]["candidate_id"]
+        second_first_id = completed["items"][1]["result"]["candidate_id"]
+        second_state = projects.load(songs[1]["id"])
+        second_variant = dict(second_state["variants"][second_state["active"]])
+        second_variant.pop("candidate_id")
+        second_variant["settings"] = dict(
+            second_variant["settings"], keys=10, key_layout="10k_5_5",
+        )
+        second_state["variants"].append(second_variant)
+        projects.save(second_state)
+        second_state = projects.load(songs[1]["id"])
+        second_ids = [second_first_id, second_state["variants"][-1]["candidate_id"]]
+
+        with service.lock:
+            service.jobs["live-batch"] = {
+                "id": "live-batch",
+                "project": songs[0]["id"],
+                "projects": [song["id"] for song in songs],
+                "batch": True,
+                "status": "running",
+                "items": [
+                    {"project": songs[0]["id"], "status": "done"},
+                    {"project": songs[1]["id"], "status": "done"},
+                    {"project": songs[2]["id"], "status": "running"},
+                ],
+            }
+
+        assert service.has_active_for(songs[0]["id"]) is False
+        assert service.has_active_for(songs[1]["id"]) is False
+        assert service.has_active_for(songs[2]["id"]) is True
+
+        one_chart = client.get(
+            f"/api/projects/{songs[0]['id']}/export/osz",
+            query_string={"candidate_id": first_id},
+        )
+        assert one_chart.status_code == 200, one_chart.json
+        with zipfile.ZipFile(io.BytesIO(one_chart.data)) as archive:
+            assert archive.testzip() is None
+            assert len([name for name in archive.namelist() if name.endswith(".osu")]) == 1
+
+        two_charts = client.get(
+            f"/api/projects/{songs[1]['id']}/export/osz",
+            query_string={"candidate_ids": ",".join(second_ids)},
+        )
+        assert two_charts.status_code == 200, two_charts.json
+        with zipfile.ZipFile(io.BytesIO(two_charts.data)) as archive:
+            assert archive.testzip() is None
+            assert len([name for name in archive.namelist() if name.endswith(".osu")]) == 2
+
+        partial_items = [
+            {"project": songs[0]["id"], "candidate_id": first_id},
+            {"project": songs[1]["id"], "candidate_ids": second_ids},
+        ]
+        for endpoint in ("/api/batch/export-osz", "/api/batch/export-pack"):
+            partial = client.post(
+                endpoint, headers=headers, json={"items": partial_items},
+            )
+            assert partial.status_code == 200, partial.json
+            with zipfile.ZipFile(io.BytesIO(partial.data)) as archive:
+                assert archive.testzip() is None
+                if endpoint.endswith("export-osz"):
+                    assert len(archive.namelist()) == 2
+                    difficulty_counts = []
+                    for name in archive.namelist():
+                        with zipfile.ZipFile(io.BytesIO(archive.read(name))) as nested:
+                            assert nested.testzip() is None
+                            difficulty_counts.append(len([
+                                member for member in nested.namelist()
+                                if member.endswith(".osu")
+                            ]))
+                    assert sorted(difficulty_counts) == [1, 2]
+                else:
+                    assert len([name for name in archive.namelist() if name.endswith(".osu")]) == 3
+
+        blocked = client.post(
+            "/api/batch/export-osz", headers=headers,
+            json={"items": [{
+                "project": songs[2]["id"],
+                "candidate_id": "f" * 32,
+            }]},
+        )
+        assert blocked.status_code == 400
+        assert "正在运行" in blocked.json["error"]
+    finally:
+        with service.lock:
+            service.jobs.pop("live-batch", None)
+        service.shutdown()
+
+
 def test_batch_bundle_rejects_duplicate_and_missing_projects_before_writing(tmp_path):
     app = create_app(ROOT, tmp_path)
     client = app.test_client()
