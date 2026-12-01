@@ -4,7 +4,7 @@
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；阶段 #11 基于 `main/83a603c`，当前单一分支 `fix/v020-rc1-timing-ln-ui-polish`，待创建单一 PR。完成后合入 `main` 并删除本地临时分支，worktree 保持一条。
+- 唯一开发目录 `D:\project\ManiaLab`；阶段 #11 基于 `main/83a603c`，当前单一分支 `fix/v020-rc1-timing-ln-ui-polish`，对应唯一 PR #292。合入 `main` 后删除本地临时分支，worktree 保持一条。
 - C 盘停止线为 5 GiB；pytest、Playwright、浏览器、模型缓存、临时文件、便携构建与验证输出均放在 D 盘忽略目录。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
