@@ -4,13 +4,13 @@ ManiaLab 是面向 osu!mania 6–10K 的本地智能制谱工作台，以 10K �
 
 ## 当前公开试用版
 
-[下载 ManiaLab 2.0 Workbench Beta 6（Windows x64）](https://github.com/zhyzx35607/ManiaLab/releases/download/v0.2.0-beta.6/ManiaLab-0.2.0-beta.6-windows-x64-workbench.zip)（单文件 ZIP，首次使用 V32 时在界面点击「准备 V32 运行环境」）。
+[下载 ManiaLab 2.0 Workbench RC 1（Windows x64）](https://github.com/zhyzx35607/ManiaLab/releases/download/v0.2.0-rc.1/ManiaLab-0.2.0-rc.1-windows-x64-workbench.zip)（单文件 ZIP，首次使用 V32 时在界面点击「准备 V32 运行环境」）。
 
 ## 工作流程
 
-1. 导入歌曲后，V32 / V32-mini 自动走极速拍线，仅估计 BPM / Offset 与波形；也可一次选择最多 20 首歌曲。
-2. 选择 6–10K、难度与风格：切指偏米 `rice_stream`、叠键偏米 `rice_jack`、综合随歌 `hybrid_adaptive`、精致 LN `ln_focus`，或已有谱 Torosu 改造 `torosu_remap`。V32 可设置原生键型标签、自动锁星与温和段落护栏，并选择本地 LoRA。
-3. 检查与试听 BPM / Offset 后生成；切换到传统 CPU 引擎时可补跑完整采音分析。批量任务按单首记录进度，刷新后可继续未完成歌曲。
+1. 导入歌曲后，V32 / V32-mini 先极速显示 BPM / Offset 与波形预览；正式生成默认由 V32 神经测拍并使用原生 Timing。也可一次选择最多 20 首歌曲。
+2. 选择 6–10K、难度与风格：切指偏米 `rice_stream`、叠键偏米 `rice_jack`、综合随歌 `hybrid_adaptive`、精致 LN `ln_focus`，或已有谱 Torosu 改造 `torosu_remap`。V32 可设置原生键型标签、CFG 和本地 LoRA；自动锁星、记忆点与段落护栏可按需开启。
+3. 默认使用 V32 自动测拍；若已粘贴/输入并试听确认手动 BPM / Offset，可锁定当前拍线后生成。切换到传统 CPU 引擎时可补跑完整采音分析。批量任务按单首记录进度，刷新后可继续未完成歌曲。
 4. 使用竖屏下落预览检查短键、LN、拍线与键型摘要。单曲导出前可编辑曲名、谱师、难度名及 OD / HP 等信息；联网补全默认关闭，可按需启用。
 5. 单曲按曲名和谱师导出 `.osu/.osz`。批量优先导出单个合集 `.osz`，双击一次导入所有已完成歌曲；也可下载含多个独立 `.osz` 的 ZIP。
 

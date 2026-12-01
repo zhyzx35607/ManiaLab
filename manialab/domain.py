@@ -211,6 +211,13 @@ def export_osu(notes, keys, template_path: Path, title="Untitled", artist="Unkno
             if background and not replaced:
                 events.append(f'0,0,"{clean_meta(background)}",0,0')
             s["Events"] = events
+        if bookmarks:
+            editor = s.setdefault("Editor", [])
+            bookmark_values = ",".join(str(value) for value in sorted(set(bookmarks)))
+            s["Editor"] = [
+                line for line in editor
+                if line.partition(":")[0].strip().casefold() != "bookmarks"
+            ] + [f"Bookmarks:{bookmark_values}"]
         return "\n".join(["\n".join(s.get("", ["osu file format v14"]))] +
                          [f"[{name}]\n" + "\n".join(body) for name, body in s.items() if name]) + "\n"
     metadata = track_metadata or {}

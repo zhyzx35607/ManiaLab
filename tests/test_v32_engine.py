@@ -215,6 +215,7 @@ def test_command_selects_both_model_variants_and_forwards_controls(tmp_path):
         assert "fast_decoder_loop=true" in command
         assert "max_batch_size=1" in command
         assert "gamemode=3" in command
+        assert "auto_select_gamemode_model=false" in command
         assert "keycount=7" in command
         assert "difficulty=15.000" in command
         assert "cfg_scale=2.400" in command
@@ -225,6 +226,77 @@ def test_command_selects_both_model_variants_and_forwards_controls(tmp_path):
         assert "hydra.run.dir=" in " ".join(command)
         assert any(arg.startswith("lora_path=") for arg in command)
         assert MODEL_SPECS[variant]["revision"][:7] in str(engine.model_directory(variant))
+        assert "super_timing=true" in command
+        assert "super_timing_fast_loop=true" in command
+        assert "resnap_events=true" in command
+        assert "in_context=[NONE]" in command
+        assert "output_type=[TIMING,MAP]" in command
+
+
+def test_timing_source_selects_native_v32_or_locked_manual_context(tmp_path):
+    engine = V32Engine(
+        tmp_path / "data", tmp_path / "resources",
+        mapper_repo=tmp_path / "mapper", python=tmp_path / "python.exe",
+    )
+    base = dict(
+        model_variant="v32-mini",
+        audio_path=tmp_path / "song.wav",
+        reference_chart=tmp_path / "timing.osu",
+        output_dir=tmp_path / "output",
+        keycount=7,
+        difficulty=5.5,
+        hold_note_ratio=0.3,
+    )
+    cpu = DevicePlan("cpu", "CPU", None, "fp32", False, 1, 6)
+    gpu = DevicePlan("cuda", "RTX 4050", 6.0, "bf16", True, 1, 6)
+
+    automatic = engine.build_command(**base, device_plan=cpu)
+    assert "in_context=[NONE]" in automatic
+    assert "output_type=[TIMING,MAP]" in automatic
+    assert "super_timing=true" in automatic
+    assert "super_timing_fast_loop=false" in automatic
+    assert "resnap_events=true" in automatic
+    assert "auto_select_gamemode_model=false" in automatic
+
+    gpu_automatic = engine.build_command(**base, device_plan=gpu)
+    assert "in_context=[NONE]" in gpu_automatic
+    assert "output_type=[TIMING,MAP]" in gpu_automatic
+    assert "super_timing_fast_loop=true" in gpu_automatic
+
+    manual = engine.build_command(
+        **base, device_plan=cpu, timing_source="manual",
+    )
+    assert "in_context=[TIMING]" in manual
+    assert "output_type=[MAP]" in manual
+    assert "super_timing=false" in manual
+    assert "super_timing_fast_loop=false" in manual
+    assert "resnap_events=true" in manual
+
+
+def test_timing_source_is_validated_and_defaults_to_v32_auto():
+    options = V32Engine.validate_options(
+        model_variant="v32-mini",
+        generation_strategy="native",
+        torosu_density="none",
+        difficulty=5.5,
+        hold_note_ratio=0.3,
+        mania_column_temperature=1.0,
+        lora_path=None,
+        keys=7,
+    )
+    assert options["timing_source"] == "v32_auto"
+    with pytest.raises(ValueError, match="timing_source"):
+        V32Engine.validate_options(
+            model_variant="v32-mini",
+            generation_strategy="native",
+            torosu_density="none",
+            difficulty=5.5,
+            hold_note_ratio=0.3,
+            mania_column_temperature=1.0,
+            lora_path=None,
+            keys=7,
+            timing_source="fast_timing",
+        )
 
 
 def test_command_forwards_native_descriptors_negative_tags_year_and_cfg(tmp_path):
@@ -263,7 +335,7 @@ def test_command_forwards_native_descriptors_negative_tags_year_and_cfg(tmp_path
     assert override("negative_descriptors") == list(negatives)
 
 
-def test_engine_defaults_to_preset_descriptors_and_cfg_1_6():
+def test_engine_defaults_to_preset_descriptors_and_conservative_cfg():
     options = V32Engine.validate_options(
         model_variant="v32-mini",
         generation_strategy="7k_to_torosu",
@@ -276,12 +348,25 @@ def test_engine_defaults_to_preset_descriptors_and_cfg_1_6():
         preset="ln_focus",
     )
 
-    assert options["cfg_scale"] == 1.6
+    assert options["cfg_scale"] == 1.0
     assert options["year"] == 2024
     assert "style/LN release" in options["descriptors"]
     assert "expression/repetition" in options["descriptors"]
     assert "style/messy" in options["negative_descriptors"]
     assert "gimmick/LN inverse" in options["negative_descriptors"]
+
+    explicit_style = V32Engine.validate_options(
+        model_variant="v32-mini",
+        generation_strategy="7k_to_torosu",
+        torosu_density="dense",
+        difficulty=5.5,
+        hold_note_ratio=0.3,
+        mania_column_temperature=1.0,
+        lora_path=None,
+        keys=10,
+        key_style="ln_release",
+    )
+    assert explicit_style["cfg_scale"] == 1.5
 
 
 @pytest.mark.parametrize(

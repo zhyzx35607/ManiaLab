@@ -31,7 +31,7 @@ _PRESET_REGISTRY = {
             "model_variant": "v32-mini",
             "generation_strategy": "7k_to_torosu",
             "difficulty": 5.5,
-            "cfg_scale": 1.6,
+            "cfg_scale": 1.0,
             "hold_note_ratio": 0.12,
             "mania_column_temperature": 1.0,
         },
@@ -58,7 +58,7 @@ _PRESET_REGISTRY = {
             "model_variant": "v32-mini",
             "generation_strategy": "7k_to_torosu",
             "difficulty": 5.5,
-            "cfg_scale": 1.6,
+            "cfg_scale": 1.0,
             "hold_note_ratio": 0.12,
             "mania_column_temperature": 1.0,
         },
@@ -85,7 +85,7 @@ _PRESET_REGISTRY = {
             "model_variant": "v32-mini",
             "generation_strategy": "7k_to_torosu",
             "difficulty": 5.5,
-            "cfg_scale": 1.6,
+            "cfg_scale": 1.0,
             "hold_note_ratio": 0.3,
             "mania_column_temperature": 1.0,
         },
@@ -112,7 +112,7 @@ _PRESET_REGISTRY = {
             "model_variant": "v32-mini",
             "generation_strategy": "7k_to_torosu",
             "difficulty": 5.5,
-            "cfg_scale": 1.6,
+            "cfg_scale": 1.0,
             "hold_note_ratio": 0.55,
             "mania_column_temperature": 0.8,
         },
@@ -292,8 +292,9 @@ def v32_preset_options(
         values["model_variant"] = model_variant
     if difficulty is not None:
         values["difficulty"] = difficulty
-    if cfg_scale is not None:
-        values["cfg_scale"] = cfg_scale
+    values["cfg_scale"] = (
+        cfg_scale if cfg_scale is not None else (1.0 if key_style == "auto" else 1.5)
+    )
     if hold_note_ratio is not None:
         values["hold_note_ratio"] = hold_note_ratio
     if mania_column_temperature is not None:

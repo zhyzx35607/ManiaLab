@@ -92,6 +92,31 @@ def test_air_ln_trimmer_only_shortens_long_near_silent_tails():
     assert validate(parsed["notes"], 10)["valid"]
 
 
+def test_air_ln_trimmer_snaps_each_tail_to_its_local_native_redline():
+    rate = 1000
+    audio = np.zeros(rate * 3500, dtype=np.float32)
+    audio[:620] = 0.1
+    audio[2000:2180] = 0.1
+    chart = _chart().replace(
+        "1000,500,4,2,0,70,1,0",
+        "0,500,4,2,0,70,1,0\n2000,400,4,2,0,70,1,0",
+    )
+
+    result, report = v32_charts.trim_air_ln_tails(
+        chart, audio, rate, grid_division=12, native_timing_grid=True,
+    )
+    parsed = parse_osu(result)
+
+    assert report["trimmed_lns"] == 2
+    assert report["timing_grid"] == "native-local-redline"
+    assert parsed["notes"][0].end == 625
+    assert parsed["notes"][2].end == 2200
+    assert (parsed["notes"][0].end / 500) * 12 == pytest.approx(round(parsed["notes"][0].end / 500 * 12))
+    assert ((parsed["notes"][2].end - 2000) / 400) * 12 == pytest.approx(
+        round((parsed["notes"][2].end - 2000) / 400 * 12)
+    )
+
+
 def test_zero_length_model_ln_keeps_its_attack_as_a_tap():
     malformed = _chart().replace(
         "25,192,100,128,0,900:0:0:0:0:",
@@ -145,7 +170,7 @@ def test_grid_snap_moves_only_endpoints_and_restores_confirmed_clock():
     snapped, report = v32_charts.snap_chart_to_grid(shifted, bpm=120, offset_ms=0)
     parsed = parse_osu(snapped)
     assert report["adjusted_objects"] >= 1
-    assert report["max_endpoint_shift_ms"] <= 7
+    assert report["max_endpoint_shift_ms"] <= 60000 / 120 / 12 / 2
     assert v32_charts.validate_map_grid(snapped, bpm=120, offset_ms=0)["off_grid"] == 0
     assert len(parsed["notes"]) == 3
 
@@ -217,6 +242,73 @@ def test_snapped_model_collision_cleanup_trims_overlapping_ln_tails_without_drop
     assert report["overlapping_ln_tails_trimmed"] == 1
     assert report["holds_downgraded_to_taps"] == 1
     assert validate(parsed["notes"], 7)["valid"]
+
+
+def test_minimum_ln_gap_uses_clean_constant_timing_grid_and_downgrades_short_holds():
+    chart = _chart(keys=7)
+    chart = chart.split("[HitObjects]", 1)[0] + "[HitObjects]\n" + "\n".join([
+        "36,192,1000,128,0,1800:0:0:0:0:",
+        "36,192,1800,1,0,0:0:0:0:",
+        "36,192,2000,128,0,2060:0:0:0:0:",
+        "36,192,2100,1,0,0:0:0:0:",
+    ]) + "\n"
+
+    cleaned, report = v32_charts.enforce_minimum_ln_gap(chart)
+    parsed = parse_osu(cleaned)
+
+    assert report["enabled"] is True
+    assert report["holds_checked"] == 2
+    assert report["gaps_repaired"] == 1
+    assert report["holds_downgraded_to_taps"] == 1
+    assert report["violations_after"] == 0
+    assert [(note.start, note.end, note.hold) for note in parsed["notes"]] == [
+        (1000, 1666, True),
+        (1800, 1800, False),
+        (2000, 2000, False),
+        (2100, 2100, False),
+    ]
+    assert [line for line in parsed["timing"] if line] == ["1000,500,4,2,0,70,1,0"]
+    assert validate(parsed["notes"], 7)["valid"]
+
+
+def test_minimum_ln_gap_uses_local_redline_for_variable_tempo_grid_and_spacing():
+    chart = _chart(keys=7).replace(
+        "1000,500,4,2,0,70,1,0",
+        "0,500,4,2,0,70,1,0\n5000,300,4,2,0,70,1,0",
+    )
+    chart = chart.split("[HitObjects]", 1)[0] + "[HitObjects]\n" + "\n".join([
+        "36,192,4800,128,0,5200:0:0:0:0:",
+        "36,192,5100,1,0,0:0:0:0:",
+    ]) + "\n"
+
+    cleaned, report = v32_charts.enforce_minimum_ln_gap(chart)
+    parsed = parse_osu(cleaned)
+    hold, next_note = parsed["notes"]
+
+    assert [line for line in parsed["timing"] if line] == [
+        "0,500,4,2,0,70,1,0", "5000,300,4,2,0,70,1,0",
+    ]
+    assert hold.hold is True
+    assert hold.end == 5025
+    assert next_note.start == 5100
+    assert hold.end + report["repairs"][0]["minimum_gap_ms"] <= next_note.start
+    assert report["repairs"][0]["minimum_gap_ms"] == 75
+    assert report["violations_after"] == 0
+
+
+def test_minimum_ln_gap_can_be_disabled_only_for_explicit_fln():
+    chart = _chart(keys=7)
+    chart = chart.split("[HitObjects]", 1)[0] + "[HitObjects]\n" + "\n".join([
+        "36,192,1000,128,0,1800:0:0:0:0:",
+        "36,192,1800,1,0,0:0:0:0:",
+    ]) + "\n"
+
+    unchanged, report = v32_charts.enforce_minimum_ln_gap(chart, allow_fl_n=True)
+
+    assert unchanged == chart
+    assert report["enabled"] is False
+    assert report["bypassed_for_fln"] is True
+    assert report["violations_after"] == 0
 
 
 def test_reference_timing_shifts_into_excerpt_and_accepts_confirmed_clock():

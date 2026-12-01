@@ -458,13 +458,23 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
     assert candidate["source_audio_sha256"] == route_app["audio_sha"]
     assert candidate["report"]["v32"]["separation"]["profile"] == "six"
     assert candidate["report"]["v32"]["collision_cleanup"]["removed_objects"] == 0
-    assert candidate["report"]["grid"]["off_grid"] == 0
+    assert candidate["report"]["grid"]["native_timing"] is True
+    assert candidate["report"]["grid"]["off_grid"] is None
+    exported = route_app["client"].get(
+        f"/api/projects/{route_app['project_id']}/export/osu"
+    )
+    assert exported.status_code == 200, exported.json
+    exported_timing = [
+        line for line in parse_osu(exported.data.decode("utf-8"))["timing"]
+        if line.strip()
+    ]
+    assert exported_timing == candidate["native_timing_points"]
     assert candidate["report"]["v32"]["torosu"]["keep_jacks"] is True
     assert candidate["report"]["v32"]["audio_input"] == "original_source"
     assert candidate["report"]["v32"]["upstream_audio_preprocessing"] == (
         "16 kHz mono (Mapperatorinator model input)"
     )
-    assert candidate["report"]["v32"]["postprocess"]["motif"]["mode"] == "mirror"
+    assert candidate["report"]["v32"]["postprocess"]["motif"]["mode"] == "off"
     assert candidate["report"]["v32"]["postprocess"]["anti_capsule"]["mode"] == "moderate"
 
     osu_response = client.get(f"/api/projects/{project_id}/export/osu")
@@ -478,6 +488,9 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
         chart_name = next(name for name in archive.namelist() if name.endswith(".osu"))
         chart = parse_osu(archive.read(chart_name).decode("utf-8"))
         assert chart["general"]["AudioFilename"] == "song.wav"
+        assert [line for line in chart["timing"] if line.strip()] == [
+            line for line in candidate["native_timing_points"] if line.strip()
+        ]
         assert "song.wav" in archive.namelist()
 
 
@@ -549,7 +562,157 @@ def test_fast_timing_only_project_can_generate_v32_without_manual_clock_gate(rou
     candidate = saved["variants"][saved["active"]]
     timing = candidate["report"]["v32"]
     assert timing["fast_timing_only"] is True
-    assert timing["timing_confidence_gate_bypassed"] is True
+    assert timing["fast_timing_only_ignored_for_clock"] is True
+    assert timing["timing_source"] == "v32_auto"
+    assert route_app["engine"].calls[-1]["timing_source"] == "v32_auto"
+
+
+def test_v32_auto_uses_and_preserves_native_multi_redline_timing(route_app, monkeypatch):
+    import manialab.v32_routes as routes
+
+    engine = route_app["engine"]
+    original_generate = engine.generate
+    native_timing = [
+        "0.000,500.00000000,4,2,0,70,1,0",
+        "5000.000,400.00000000,4,2,0,70,1,0",
+        "7000.000,-50.00000000,4,2,0,70,0,0",
+    ]
+    def generate_variable_timing(**kwargs):
+        result = original_generate(**kwargs)
+        path = Path(result["map"])
+        parts = routes.sections(_osu(kwargs["keycount"]))
+        parts["TimingPoints"] = native_timing
+        rows = [line for line in parts["HitObjects"] if line.strip()]
+        first = rows[0].split(",")
+        first[5] = "1500:0:0:0:0:"
+        rows[0] = ",".join(first)
+        next_note = rows[1].split(",")
+        next_note[0] = first[0]
+        next_note[2] = "1400"
+        rows[1] = ",".join(next_note)
+        parts["HitObjects"] = rows
+        path.write_text(routes._format_sections(parts), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(engine, "generate", generate_variable_timing)
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32-generate",
+        json={
+            "timing_source": "v32_auto",
+            "timing_confirmed": False,
+            "keys": 7,
+            "keysets": [7, 10],
+        },
+    )
+    assert response.status_code == 200, response.json
+    result = _wait_job(route_app["client"], response.json["id"])
+    assert result["status"] == "done", result
+
+    assert engine.calls[-1]["timing_source"] == "v32_auto"
+    state = route_app["projects"].load(route_app["project_id"])
+    candidate = state["variants"][state["active"]]
+    assert candidate["native_timing_points"] == native_timing
+    assert candidate["timing_source"] == "v32_auto"
+    assert candidate["bpm"] == pytest.approx(120)
+    assert candidate["offset"] == 0
+    report = candidate["report"]["v32"]
+    assert report["timing_source"] == "v32_auto"
+    assert report["timing_points"] == len(native_timing)
+    assert candidate["report"]["grid"]["native_timing"] is True
+    assert candidate["report"]["grid"]["off_grid"] is None
+    assert candidate["settings"]["keys"] == 10
+    min_gap = candidate["report"]["v32"]["minimum_ln_gap"]
+    assert min_gap["violations_after"] == 0
+    seven_k = next(
+        item for item in state["variants"] if item["settings"]["keys"] == 7
+    )
+    assert seven_k["report"]["v32"]["minimum_ln_gap"]["pre_layout"]["gaps_repaired"] == 1
+    exported = route_app["client"].get(
+        f"/api/projects/{route_app['project_id']}/export/osu"
+    )
+    assert exported.status_code == 200, exported.json
+    exported_timing = [
+        line for line in parse_osu(exported.data.decode("utf-8"))["timing"]
+        if line.strip()
+    ]
+    assert exported_timing == native_timing
+    by_lane = {}
+    for note in parse_osu(exported.data.decode("utf-8"))["notes"]:
+        by_lane.setdefault(note.lane, []).append(note)
+    for lane_notes in by_lane.values():
+        lane_notes.sort(key=lambda note: note.start)
+        for previous, following in zip(lane_notes, lane_notes[1:]):
+            if previous.hold:
+                minimum_gap = 125 if following.start < 5000 else 150
+                assert previous.end + minimum_gap <= following.start
+    exported = route_app["client"].get(
+        f"/api/projects/{route_app['project_id']}/export/osu"
+    )
+    assert exported.status_code == 200, exported.json
+    exported_timing = [
+        line for line in parse_osu(exported.data.decode("utf-8"))["timing"]
+        if line.strip()
+    ]
+    assert exported_timing == native_timing
+
+
+def test_v32_manual_timing_requires_explicit_confirmation(route_app):
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32-generate",
+        json={"timing_source": "manual", "timing_confirmed": False},
+    )
+    assert response.status_code == 200
+    result = _wait_job(route_app["client"], response.json["id"])
+    assert result["status"] == "error"
+    assert "必须先锁定并确认" in result["message"]
+
+
+def test_v32_golden_defaults_are_conservative_and_explicit_style_enables_cfg(route_app):
+    import manialab.v32_routes as routes
+
+    automatic, _ = routes._request_options({"key_style": "auto"}, route_app["engine"])
+    assert automatic["cfg_scale"] == 1.0
+    assert automatic["timing_source"] == "v32_auto"
+    assert automatic["star_lock_enabled"] is False
+    assert automatic["paragraph_guard_enabled"] is False
+    assert automatic["motif_mode"] == "off"
+    assert automatic["anti_capsule_mode"] == "moderate"
+
+    explicit, _ = routes._request_options(
+        {"key_style": "ln_release"}, route_app["engine"],
+    )
+    assert explicit["cfg_scale"] == 1.5
+    assert "style/LN release" in explicit["descriptors"]
+
+
+def test_v32_manual_timing_uses_confirmed_single_red_line(route_app):
+    client = route_app["client"]
+    project_id = route_app["project_id"]
+    response = client.post(
+        f"/api/projects/{project_id}/v32-generate",
+        json={
+            "timing_source": "manual",
+            "bpm": 150,
+            "offset": 3181,
+            "division": 12,
+            "timing_confirmed": True,
+            "star_lock_enabled": False,
+        },
+    )
+    assert response.status_code == 200, response.json
+    result = _wait_job(client, response.json["id"])
+    assert result["status"] == "done", result
+
+    engine_call = route_app["engine"].calls[-1]
+    assert engine_call["timing_source"] == "manual"
+    assert engine_call["reference_timing_offset"] == 3181
+    state = route_app["projects"].load(project_id)
+    candidate = state["variants"][state["active"]]
+    assert candidate["timing_source"] == "manual"
+    assert candidate["native_timing_points"] == [
+        "3181.000,400.00000000,4,2,0,70,1,0",
+    ]
+    assert candidate["report"]["grid"]["off_grid"] == 0
 
 
 def test_v32_accepts_48_subdivision_and_persists_it(route_app):
@@ -563,7 +726,7 @@ def test_v32_accepts_48_subdivision_and_persists_it(route_app):
     assert job["status"] == "done", job
     candidate = route_app["projects"].load(route_app["project_id"])["variants"][-1]
     assert candidate["division"] == 48
-    assert candidate["report"]["grid"]["off_grid"] == 0
+    assert candidate["report"]["grid"]["native_timing"] is True
 
 
 def test_v32_rejects_lora_with_wrong_base_model_before_queueing(route_app, tmp_path):
@@ -824,7 +987,7 @@ def test_leak_radar_writes_editor_bookmarks_and_candidate_report(route_app, monk
     assert any(2000 <= bookmark <= 3000 for bookmark in bookmarks)
 
 
-def test_v32_rejects_unavailable_runtime_and_unconfirmed_unstable_timing(route_app):
+def test_v32_rejects_unavailable_runtime_but_auto_accepts_unstable_timing(route_app):
     engine = route_app["engine"]
     engine.available = False
     url = f"/api/projects/{route_app['project_id']}/v32-generate"
@@ -836,12 +999,12 @@ def test_v32_rejects_unavailable_runtime_and_unconfirmed_unstable_timing(route_a
     state = route_app["projects"].load(route_app["project_id"])
     state["analysis"]["tempo"]["stable"] = False
     route_app["projects"].save(state)
-    unstable = route_app["client"].post(url, json={})
+    unstable = route_app["client"].post(url, json={"timing_source": "v32_auto"})
     assert unstable.status_code == 200
-    failed = _wait_job(route_app["client"], unstable.json["id"])
-    assert failed["status"] == "error"
-    assert "Timing" in failed["message"]
-    assert route_app["projects"].load(route_app["project_id"])["active"] == 0
+    generated = _wait_job(route_app["client"], unstable.json["id"])
+    assert generated["status"] == "done", generated
+    assert route_app["engine"].calls[-1]["timing_source"] == "v32_auto"
+    assert route_app["projects"].load(route_app["project_id"])["active"] == 1
 
 
 def test_v32_rejects_stale_audio_identity(route_app):
@@ -941,6 +1104,7 @@ def test_v32_applies_explicit_clock_and_layout_to_candidate_and_export(route_app
             "offset": -40,
             "division": 6,
             "audio_shift_ms": 10,
+            "timing_source": "manual",
             "timing_confirmed": True,
         },
     )
@@ -963,7 +1127,7 @@ def test_v32_applies_explicit_clock_and_layout_to_candidate_and_export(route_app
     parsed = parse_osu(exported.data.decode("utf-8"))
     assert parsed["keys"] == 8
     assert parsed["timing"][0].split(",")[0] == "-40.000"
-    assert "BeatDivisor: 6" in exported.data.decode("utf-8")
+    assert values(sections(exported.data.decode("utf-8")).get("Editor", []))["BeatDivisor"] == "6"
 
 
 def test_v32_timing_context_covers_180_second_audio_with_upstream_parser(

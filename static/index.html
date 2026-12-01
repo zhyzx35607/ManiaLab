@@ -91,8 +91,8 @@
                   <label><input type="checkbox" name="batchKeyset" value="10" checked>10K</label>
                 </fieldset>
                 <label class="field">拍内细分<select id="batchDivision">
-                  <option value="12">12 等分（三连音）</option>
-                  <option value="48" selected>48 等分（三连音与十六分）</option>
+                  <option value="12" selected>12 等分（三连音）</option>
+                  <option value="48">48 等分（三连音与十六分）</option>
                 </select></label>
                 <label class="field">键型预设<select id="batchKeyLayout">
                   <option value="10k_5_5">10K · 5+5</option>
@@ -116,13 +116,13 @@
               </select></label>
               <div class="batch-options">
                 <label class="field">目标难度 / 星<input id="batchDifficulty" type="number" min="0" max="15" step=".1" value="5.5" /></label>
-                <label class="field">CFG 防发散<input id="batchCfgScale" type="number" min="0.5" max="3" step=".1" value="1.6" /></label>
+                <label class="field">CFG 防发散<input id="batchCfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
                 <label class="field">LoRA<select id="batchLora"><option value="">不挂载 LoRA</option></select></label>
                 <label class="field">减胶囊<select id="batchAntiCapsuleMode">
                   <option value="off">关闭</option><option value="moderate" selected>适度分散 · 推荐</option><option value="strong">强力分散</option>
                 </select></label>
                 <label class="field">全曲记忆点<select id="batchMotifMode">
-                  <option value="off">关闭</option><option value="mirror" selected>复用与镜像 · 推荐</option><option value="repeat">严格复用</option>
+                  <option value="off" selected>关闭</option><option value="mirror">复用与镜像 · 推荐</option><option value="repeat">严格复用</option>
                 </select></label>
               </div>
               <div class="batch-options v32-native-controls">
@@ -141,8 +141,8 @@
                 <label class="check"><input id="batchSymmetrical" type="checkbox" />对称配置</label>
                 <label class="check"><input id="batchSafetyFilters" type="checkbox" checked />屏蔽杂乱、混乱与非 FLN 反键</label>
               </div>
-              <label class="check v32-native-controls"><input id="batchStarLockEnabled" type="checkbox" checked />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
-              <label class="check v32-native-controls"><input id="batchParagraphGuardEnabled" type="checkbox" checked />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
+              <label class="check v32-native-controls"><input id="batchStarLockEnabled" type="checkbox" />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
+              <label class="check v32-native-controls"><input id="batchParagraphGuardEnabled" type="checkbox" />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
               <label class="check batch-timing-confirm"><input id="batchLeakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
               <label class="range-field">LN 条件比例 <output id="batchHoldRatioOut">30%</output>
                 <input id="batchHoldRatio" type="range" min="0" max=".85" step=".05" value=".3" />
@@ -163,9 +163,11 @@
                 对拍线不稳定的歌曲也使用自动估计继续生成
               </label>
               <p class="muted compact">每首歌使用自己的 BPM / Offset；勾选只代表允许未稳定拍线继续，不代表已完成试听校准。</p>
-              <button id="batchGenerate" class="primary full" disabled>统一预设并生成全部</button>
-              <a id="batchDownloadPack" class="button primary full hidden disabled" aria-disabled="true">下载合集包（单个 .osz）</a>
-              <a id="batchDownloadAll" class="button secondary full hidden disabled" aria-disabled="true">下载独立谱包（ZIP）</a>
+              <div class="batch-actions">
+                <button id="batchGenerate" class="primary full" disabled>统一预设并生成全部</button>
+                <a id="batchDownloadPack" class="button primary full hidden disabled" aria-disabled="true">下载合集包（单个 .osz）</a>
+                <a id="batchDownloadAll" class="button secondary full hidden disabled" aria-disabled="true">下载独立谱包（ZIP）</a>
+              </div>
               <div id="batchGeneratedDownloads" class="batch-downloads"></div>
             </div>
             <div id="batchHistory" class="batch-history" aria-live="polite"></div>
@@ -240,8 +242,8 @@
               <option value="16">16 等分（64 分音符）</option>
               <option value="3">3 等分（三连音）</option>
               <option value="6">6 等分（六连音）</option>
-              <option value="12">12 等分（每拍 12 格）</option>
-              <option value="48" selected>48 等分（细分网格）</option>
+              <option value="12" selected>12 等分（每拍 12 格）</option>
+              <option value="48">48 等分（细分网格）</option>
             </select></label
           >
           <p class="muted compact">
@@ -781,7 +783,7 @@
                 <option value="more-dense">more-dense</option>
               </select></label>
               <label class="field">目标难度 / 星<input id="v32Difficulty" type="number" min="0" max="15" step=".1" value="5.5" /></label>
-              <label class="field">CFG 防发散<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1.6" /></label>
+              <label class="field">CFG 防发散<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
               </div>
               <div class="v32-options v32-native-controls">
                 <label class="field">原生键型<select id="v32KeyStyle">
@@ -813,12 +815,12 @@
                   <option value="off">关闭</option><option value="moderate" selected>适度分散 · 推荐</option><option value="strong">强力分散</option>
                 </select></label>
                 <label class="field">全曲记忆点<select id="motifMode">
-                  <option value="off">关闭</option><option value="mirror" selected>复用与镜像 · 推荐</option><option value="repeat">严格复用</option>
+                  <option value="off" selected>关闭</option><option value="mirror">复用与镜像 · 推荐</option><option value="repeat">严格复用</option>
                 </select></label>
               </div>
               <label class="check"><input id="leakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
-              <label class="check v32-native-controls"><input id="starLockEnabled" type="checkbox" checked />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
-              <label class="check v32-native-controls"><input id="paragraphGuardEnabled" type="checkbox" checked />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
+              <label class="check v32-native-controls"><input id="starLockEnabled" type="checkbox" />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
+              <label class="check v32-native-controls"><input id="paragraphGuardEnabled" type="checkbox" />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
               <label class="field">本机 LoRA<select id="v32LoraSelect"><option value="">不挂载 LoRA</option></select></label>
               <button id="refreshLoras" class="quiet full" type="button">刷新本机 LoRA</button>
               <label class="field">自定义 LoRA 路径（可选）<input id="v32LoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>

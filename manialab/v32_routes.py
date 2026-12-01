@@ -45,7 +45,9 @@ from .v32_charts import (
     snap_chart_to_grid,
     clean_snapped_model_collisions,
     trim_air_ln_tails,
+    enforce_minimum_ln_gap,
 )
+from .v32_timing import clock_from_timing_points
 from .separation import Separator
 from .torosu_bridge import analyze_osu_text, convert_osu_text, ln_shape_osu_text
 
@@ -78,6 +80,7 @@ _ALLOWED_PAYLOAD = {
     "motif_mode",
     "leak_radar",
     "timing_confirmed",
+    "timing_source",
     "metadata",
 }
 
@@ -212,19 +215,25 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     symmetrical = payload.get("symmetrical", False)
     positive_descriptors = payload.get("positive_descriptors")
     negative_filters_enabled = payload.get("negative_filters_enabled", True)
+    timing_source = payload.get("timing_source", "v32_auto")
+    if timing_source not in ("v32_auto", "manual"):
+        raise ValueError("timing_source 必须为 v32_auto 或 manual")
     if type(symmetrical) is not bool:
         raise ValueError("V32 对称键型选项必须为布尔值")
     if type(negative_filters_enabled) is not bool:
         raise ValueError("V32 负向排雷选项必须为布尔值")
     if positive_descriptors is not None and not isinstance(positive_descriptors, list):
         raise ValueError("V32 正向 descriptor 必须为列表")
+    cfg_scale = payload.get("cfg_scale")
+    if cfg_scale is None:
+        cfg_scale = 1.0 if key_style == "auto" else 1.5
     if preset_id is not None:
         base = v32_preset_options(
             preset_id,
             keys=payload.get("keys", 10),
             model_variant=payload.get("model_variant"),
             difficulty=payload.get("difficulty"),
-            cfg_scale=payload.get("cfg_scale"),
+            cfg_scale=cfg_scale,
             hold_note_ratio=payload.get("hold_note_ratio"),
             mania_column_temperature=payload.get("mania_column_temperature"),
             torosu_density=payload.get("torosu_density"),
@@ -249,7 +258,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
             "model_variant": "v32-mini",
             "generation_strategy": "7k_to_torosu_10k",
             "difficulty": 5.5,
-            "cfg_scale": 1.6,
+            "cfg_scale": cfg_scale,
             "hold_note_ratio": 0.55,
             "mania_column_temperature": 1.0,
             "keys": 10,
@@ -274,7 +283,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         keysets = sorted(keysets)
         if keys != keysets[0]:
             raise ValueError("兼容字段 keys 必须与最小键数 keysets[0] 一致")
-    cfg_scale = payload.get("cfg_scale", base.get("cfg_scale", 1.6))
+    cfg_scale = payload.get("cfg_scale", base.get("cfg_scale", cfg_scale))
     torosu_keep_jacks = payload.get(
         "torosu_keep_jacks", base["torosu_keep_jacks"],
     )
@@ -305,16 +314,16 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     anti_capsule_mode = payload.get("anti_capsule_mode", "moderate")
     if anti_capsule_mode not in ("off", "moderate", "strong"):
         raise ValueError("减胶囊档位必须为 off、moderate 或 strong")
-    motif_mode = payload.get("motif_mode", "mirror")
+    motif_mode = payload.get("motif_mode", "off")
     if motif_mode not in ("off", "mirror", "repeat"):
         raise ValueError("乐段记忆点模式必须为 off、mirror 或 repeat")
     leak_radar = payload.get("leak_radar", False)
     if type(leak_radar) is not bool:
         raise ValueError("疑似漏音书签雷达选项必须为布尔值")
-    star_lock_enabled = payload.get("star_lock_enabled", True)
+    star_lock_enabled = payload.get("star_lock_enabled", False)
     if type(star_lock_enabled) is not bool:
         raise ValueError("V32 自动锁星选项必须为布尔值")
-    paragraph_guard_enabled = payload.get("paragraph_guard_enabled", True)
+    paragraph_guard_enabled = payload.get("paragraph_guard_enabled", False)
     if type(paragraph_guard_enabled) is not bool:
         raise ValueError("V32 段落护栏选项必须为布尔值")
     _validate_lora_base_model(lora_path, model_variant)
@@ -375,6 +384,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     options["leak_radar"] = leak_radar
     options["star_lock_enabled"] = star_lock_enabled
     options["paragraph_guard_enabled"] = paragraph_guard_enabled
+    options["timing_source"] = timing_source
     options["symmetrical"] = symmetrical
     return options, timing_confirmed
 
@@ -940,7 +950,10 @@ def build_v32_operation(
 
         tempo = requested_tempo(payload, state)
         fast_timing_only = bool(analysis.get("fast_timing_only"))
-        if not (tempo.get("stable") or timing_confirmed or fast_timing_only):
+        timing_source = options["timing_source"]
+        if timing_source == "manual" and not timing_confirmed:
+            raise ValueError("手动 Timing 模式必须先锁定并确认当前拍线")
+        if timing_source == "manual" and not (tempo.get("stable") or timing_confirmed):
             raise ValueError("当前自动 Timing 不可靠；请检查拍线并明确勾选 Timing 确认")
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
@@ -1056,6 +1069,7 @@ def build_v32_operation(
             year=options["year"],
             key_style=options["key_style"],
             symmetrical=options["symmetrical"],
+            timing_source=timing_source,
             lora_path=options["lora_path"],
             device="auto",
             progress=progress,
@@ -1070,25 +1084,55 @@ def build_v32_operation(
             raise ValueError(
                 f"V32 输出应为 {model_keys}K，实际为 {parsed_model['keys']}K"
             )
-        snapped, grid_snap = snap_chart_to_grid(
-            raw_chart,
-            bpm=tempo["bpm"],
-            offset_ms=tempo["offset"],
-            division=tempo["division"],
+        native_timing_points = (
+            [line for line in parsed_model["timing"] if line.strip()]
+            if timing_source == "v32_auto"
+            else [
+                line for line in reference_parts.get("TimingPoints", [])
+                if line.strip()
+            ]
         )
+        tempo = clock_from_timing_points(
+            native_timing_points,
+            tempo,
+            source=timing_source,
+        )
+        reference_parts["TimingPoints"] = list(native_timing_points)
+        reference = _format_sections(reference_parts)
+        if timing_source == "v32_auto":
+            native_chart, native_gap_report = enforce_minimum_ln_gap(
+                raw_chart,
+                allow_fl_n=options["torosu_ln_mode"] == "fln",
+            )
+            snapped = native_chart
+            grid_snap = {
+                "enabled": False,
+                "reason": "v32_native_super_timing_resnap_events",
+            }
+            collision_grid_step = 1.0
+        else:
+            snapped, grid_snap = snap_chart_to_grid(
+                raw_chart,
+                bpm=tempo["bpm"],
+                offset_ms=tempo["offset"],
+                division=tempo["division"],
+            )
+            native_gap_report = None
+            collision_grid_step = 60000 / tempo["bpm"] / tempo["division"]
         snapped, collision_cleanup = clean_snapped_model_collisions(
             snapped,
             model_keys=model_keys,
-            grid_step_ms=60000 / tempo["bpm"] / tempo["division"],
+            grid_step_ms=collision_grid_step,
         )
         progress(93, "按六声部 RMS 检查空气 LN 尾部")
         trimmed, trim_report = trim_air_ln_tails(
             snapped,
             energy,
             22050,
-            grid_bpm=tempo["bpm"],
+            grid_bpm=tempo["bpm"] if timing_source == "manual" else None,
             grid_offset_ms=tempo["offset"],
-            grid_division=tempo["division"],
+            grid_division=tempo["division"] if timing_source == "manual" else 12,
+            native_timing_grid=timing_source == "v32_auto",
         )
         if options["torosu_ln_mode"] != "keep":
             progress(94, f"应用 Torosu {options['torosu_ln_mode']} LN 形状")
@@ -1208,6 +1252,13 @@ def build_v32_operation(
                     + (f" · {options['preset']}" if options["preset"] else "")
                 ),
             )
+        output_text, minimum_ln_gap_report = enforce_minimum_ln_gap(
+            output_text,
+            allow_fl_n=options["torosu_ln_mode"] == "fln",
+        )
+        if native_gap_report is not None:
+            minimum_ln_gap_report["pre_layout"] = native_gap_report
+        notes = parse_osu(output_text)["notes"]
         from .v32_difficulty import measure_osu_chart
 
         star_measurement = measure_osu_chart(output_text)
@@ -1215,9 +1266,18 @@ def build_v32_operation(
         if not report["valid"]:
             raise ValueError("V32/Torosu 输出未通过结构校验：" + report["issues"][0])
         beat_ms = 60000 / tempo["bpm"]
-        report["grid"] = grid_report(notes, tempo)
-        if report["grid"]["off_grid"]:
-            raise ValueError("V32/Torosu 输出存在未落拍物件，未保存候选")
+        if timing_source == "manual":
+            report["grid"] = grid_report(notes, tempo)
+            if report["grid"]["off_grid"]:
+                raise ValueError("V32/Torosu 输出存在未落拍物件，未保存候选")
+        else:
+            report["grid"] = {
+                "native_timing": True,
+                "timing_source": "v32_auto",
+                "validation": "upstream_resnap_events",
+                "endpoints": sum(2 if note.hold else 1 for note in notes),
+                "off_grid": None,
+            }
         report["layout"] = layout_metrics(
             notes, target_keys, beat_ms, key_layout=key_layout,
         )
@@ -1256,6 +1316,8 @@ def build_v32_operation(
             "preset": options["preset"],
             "difficulty": options["difficulty"],
             "cfg_scale": options["cfg_scale"],
+            "timing_source": timing_source,
+            "timing_points": len(native_timing_points),
             "key_style": options["key_style"],
             "descriptors": list(options["descriptors"]),
             "negative_descriptors": list(options["negative_descriptors"]),
@@ -1263,8 +1325,9 @@ def build_v32_operation(
             "star_measurement": star_measurement,
             "paragraph_guard": paragraph_guard,
             "fast_timing_only": fast_timing_only,
+            "fast_timing_only_ignored_for_clock": timing_source == "v32_auto" and fast_timing_only,
             "timing_confidence_gate_bypassed": bool(
-                fast_timing_only and not tempo.get("stable") and not timing_confirmed
+                timing_source == "v32_auto" and not tempo.get("stable") and not timing_confirmed
             ),
             "audio_input": "original_source",
             "model_keycount": model_keys,
@@ -1278,6 +1341,7 @@ def build_v32_operation(
             "peak_rss_bytes": inference.get("peak_rss_bytes"),
             "hold_repair": hold_repair,
             "grid_snap": grid_snap,
+            "minimum_ln_gap": minimum_ln_gap_report,
             "collision_cleanup": collision_cleanup,
             "postprocess": postprocess_report,
             "energy_trim": trim_report,
@@ -1315,6 +1379,7 @@ def build_v32_operation(
                 "torosu": torosu_report,
             },
             "preset": options["preset"],
+            "timing_source": timing_source,
             "metadata": metadata,
             "bpm": tempo["bpm"],
             "offset": tempo["offset"],
@@ -1323,6 +1388,7 @@ def build_v32_operation(
             "audio_shift_ms": tempo["audio_shift_ms"],
             "timing_revision": 3,
             "timing_confirmed": timing_confirmed,
+            "native_timing_points": list(native_timing_points),
             "created": time.time(),
             "elapsed_seconds": inference.get("elapsed_seconds", 0.0),
             "region": None,
@@ -1409,6 +1475,11 @@ def build_v32_operation(
                             + (f" · {options['preset']}" if options["preset"] else "")
                         ),
                     )
+                target_text, target_minimum_ln_gap = enforce_minimum_ln_gap(
+                    target_text,
+                    allow_fl_n=options["torosu_ln_mode"] == "fln",
+                )
+                target_notes = parse_osu(target_text)["notes"]
                 target_star_measurement = measure_osu_chart(target_text)
                 target_report = validate(target_notes, target_keys)
                 if not target_report["valid"]:
@@ -1416,11 +1487,20 @@ def build_v32_operation(
                         f"V32/Torosu 输出未通过 {target_keys}K 结构校验："
                         + target_report["issues"][0]
                     )
-                target_report["grid"] = grid_report(target_notes, tempo)
-                if target_report["grid"]["off_grid"]:
-                    raise ValueError(
-                        f"V32/Torosu {target_keys}K 输出存在未落拍物件，未保存候选"
-                    )
+                if timing_source == "manual":
+                    target_report["grid"] = grid_report(target_notes, tempo)
+                    if target_report["grid"]["off_grid"]:
+                        raise ValueError(
+                            f"V32/Torosu {target_keys}K 输出存在未落拍物件，未保存候选"
+                        )
+                else:
+                    target_report["grid"] = {
+                        "native_timing": True,
+                        "timing_source": "v32_auto",
+                        "validation": "upstream_resnap_events",
+                        "endpoints": sum(2 if note.hold else 1 for note in target_notes),
+                        "off_grid": None,
+                    }
                 target_report["layout"] = layout_metrics(
                     target_notes, target_keys, beat_ms,
                     key_layout=target_layout,
@@ -1453,6 +1533,8 @@ def build_v32_operation(
                 target_report["v32"]["target_keys"] = target_keys
                 target_report["v32"]["star_measurement"] = target_star_measurement
                 target_report["v32"]["paragraph_guard"] = target_paragraph_guard
+                target_report["v32"]["minimum_ln_gap"] = target_minimum_ln_gap
+                target_report["v32"]["timing_source"] = timing_source
                 target_report["v32"]["torosu"] = target_torosu
                 target_postprocess_report["anti_capsule"]["torosu_pill_before"] = target_initial_torosu.get("pill_count", 0)
                 target_postprocess_report["anti_capsule"]["torosu_pill_after"] = target_torosu.get("pill_count", 0)
