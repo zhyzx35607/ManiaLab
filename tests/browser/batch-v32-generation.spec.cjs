@@ -139,6 +139,7 @@ test('20-song V32 batch forwards one preset and exports all completed candidates
   await page.locator('#batchAnalyze').click();
   await expect(page.locator('#batchStatus')).toContainText('批次完成：20/20 首成功');
   expect(analysisRequest.projects).toEqual(ids);
+  await expect(page.locator('#batchSafetyFilters')).not.toBeChecked();
 
   await page.locator('[name="batchKeyset"][value="9"]').check();
   await page.locator('#batchEngine').selectOption('v32');
@@ -149,6 +150,9 @@ test('20-song V32 batch forwards one preset and exports all completed candidates
   await page.locator('#batchCfgScale').fill('1.6');
   await page.locator('#batchHoldRatio').fill('0.7');
   await page.locator('#batchLora').selectOption('assets/lora/ln-adapter');
+  await expect(page.locator('#batchForceLoraDescriptors')).toBeVisible();
+  await expect(page.locator('#batchForceLoraDescriptors')).not.toBeChecked();
+  await expect(page.locator('#batchLoraDescriptorHint')).toContainText('默认不注入已选标签或年份');
   await page.locator('#batchScribe').fill('Mapper Nine');
   await page.locator('#batchVersionSuffix').fill('ln-v2');
   await page.locator('#batchGenerate').click();
@@ -169,6 +173,7 @@ test('20-song V32 batch forwards one preset and exports all completed candidates
     cfg_scale: 1.6,
     hold_note_ratio: 0.7,
     lora_path: 'assets/lora/ln-adapter',
+    force_lora_descriptors: false,
     scribe: 'Mapper Nine',
     version_suffix: 'ln-v2',
   });

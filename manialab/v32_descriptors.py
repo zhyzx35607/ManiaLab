@@ -19,13 +19,6 @@ KEY_STYLE_DESCRIPTORS = {
     "technical_hybrid": "tech/technical hybrid",
 }
 
-AUTO_KEY_STYLE_BY_PRESET = {
-    "rice_stream": "style/mixed rice",
-    "rice_jack": "style/chordjack",
-    "hybrid_adaptive": "style/generic hybrid",
-    "ln_focus": "style/LN release",
-}
-
 DEFAULT_POSITIVE_DESCRIPTORS = (
     "expression/repetition",
     "style/clean",
@@ -41,7 +34,7 @@ V32_STYLE_YEAR = 2024
 
 _KNOWN_DESCRIPTORS = frozenset((
     *KEY_STYLE_DESCRIPTORS.values(),
-    *AUTO_KEY_STYLE_BY_PRESET.values(),
+    "style/mixed rice",
     *DEFAULT_POSITIVE_DESCRIPTORS,
     *OPTIONAL_POSITIVE_DESCRIPTORS,
     *DEFAULT_NEGATIVE_DESCRIPTORS,
@@ -68,14 +61,16 @@ def build_v32_descriptors(
     torosu_ln_mode: str = "keep",
     symmetrical: bool = False,
     positive_descriptors: Iterable[str] | None = None,
-    negative_descriptors: Iterable[str] = (),
-    negative_filters_enabled: bool = True,
+    negative_descriptors: Iterable[str] | None = None,
+    negative_filters_enabled: bool = False,
 ) -> dict[str, object]:
-    """Resolve a UI style and safety preferences to native V32 tag inputs.
+    """Resolve only explicitly selected V32 tags, leaving defaults untouched.
 
     Descriptor strings are returned exactly as present in the upstream
     tokenizer vocabulary. In particular, ``style/LN mixed `` has a trailing
-    space which is semantically significant to the upstream lookup.
+    space which is semantically significant to the upstream lookup. ``None``
+    is returned for empty inference overrides so callers can omit the Hydra
+    parameter entirely instead of shifting a model's learned prefix.
     """
     if not isinstance(key_style, str) or (
             key_style != "auto" and key_style not in KEY_STYLE_DESCRIPTORS):
@@ -87,36 +82,37 @@ def build_v32_descriptors(
     if type(negative_filters_enabled) is not bool:
         raise ValueError("V32 负向屏蔽选项必须为布尔值")
 
+    positive_selection_explicit = positive_descriptors is not None
     positives = list(
-        DEFAULT_POSITIVE_DESCRIPTORS if positive_descriptors is None
-        else _unique_descriptors(positive_descriptors, field="正向 descriptor")
+        _unique_descriptors(positive_descriptors, field="正向 descriptor")
+        if positive_descriptors is not None else ()
     )
     user_negative = _unique_descriptors(
-        negative_descriptors,
+        negative_descriptors if negative_descriptors is not None else (),
         field="负向 descriptor",
     )
-    style_descriptor = (
-        KEY_STYLE_DESCRIPTORS[key_style]
-        if key_style != "auto"
-        else AUTO_KEY_STYLE_BY_PRESET.get(preset, "style/generic hybrid")
-    )
-    positives.append(style_descriptor)
+    if key_style != "auto":
+        positives.append(KEY_STYLE_DESCRIPTORS[key_style])
     if symmetrical:
         positives.extend(OPTIONAL_POSITIVE_DESCRIPTORS)
     negatives = list(DEFAULT_NEGATIVE_DESCRIPTORS) if negative_filters_enabled else []
     if negative_filters_enabled and torosu_ln_mode != "fln":
         negatives.append(INVERSE_DESCRIPTOR)
     negatives.extend(user_negative)
-    positive_result = tuple(dict.fromkeys(positives))
-    negative_result = tuple(
+    positive_items = tuple(dict.fromkeys(positives))
+    negative_items = tuple(
         descriptor for descriptor in dict.fromkeys(negatives)
-        if descriptor not in positive_result
+        if descriptor not in positive_items
     )
     return {
         "key_style": key_style,
-        "descriptors": positive_result,
-        "negative_descriptors": negative_result,
-        "year": V32_STYLE_YEAR,
+        "descriptors": positive_items or None,
+        "negative_descriptors": negative_items or None,
+        "year": V32_STYLE_YEAR if positive_items else None,
+        "positive_selection_explicit": positive_selection_explicit,
+        "negative_selection_explicit": (
+            negative_descriptors is not None or negative_filters_enabled
+        ),
     }
 
 

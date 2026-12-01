@@ -37,6 +37,7 @@ from .ln_patterns import analyze_ln_patterns
 from .review import review_chart
 from .stems import PROFILES
 from .timing import grid_report
+from .task_errors import UserVisibleTaskError
 from .v32_charts import (
     _format_sections,
     _set_field,
@@ -47,7 +48,7 @@ from .v32_charts import (
     trim_air_ln_tails,
     enforce_minimum_ln_gap,
 )
-from .v32_timing import clock_from_timing_points, fast_timing_octave_fallback
+from .v32_timing import clock_from_timing_points
 from .separation import Separator
 from .torosu_bridge import analyze_osu_text, convert_osu_text, ln_shape_osu_text
 
@@ -72,6 +73,7 @@ _ALLOWED_PAYLOAD = {
     "key_style",
     "positive_descriptors",
     "negative_filters_enabled",
+    "force_lora_descriptors",
     "symmetrical",
     "star_lock_enabled",
     "paragraph_guard_enabled",
@@ -214,14 +216,19 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     key_style = payload.get("key_style", "auto")
     symmetrical = payload.get("symmetrical", False)
     positive_descriptors = payload.get("positive_descriptors")
-    negative_filters_enabled = payload.get("negative_filters_enabled", True)
-    timing_source = payload.get("timing_source", "v32_auto")
-    if timing_source not in ("v32_auto", "v32_super", "manual"):
-        raise ValueError("timing_source 必须为 v32_auto、v32_super 或 manual")
+    negative_filters_enabled = payload.get("negative_filters_enabled", False)
+    force_lora_descriptors = payload.get("force_lora_descriptors", False)
+    timing_source = payload.get("timing_source", "local_timing")
+    if timing_source in ("manual", "v32_auto"):
+        timing_source = "local_timing"
+    if timing_source not in ("local_timing", "v32_super"):
+        raise ValueError("timing_source 必须为 local_timing 或 v32_super")
     if type(symmetrical) is not bool:
         raise ValueError("V32 对称键型选项必须为布尔值")
     if type(negative_filters_enabled) is not bool:
         raise ValueError("V32 负向排雷选项必须为布尔值")
+    if type(force_lora_descriptors) is not bool:
+        raise ValueError("LoRA 标签覆盖选项必须为布尔值")
     if positive_descriptors is not None and not isinstance(positive_descriptors, list):
         raise ValueError("V32 正向 descriptor 必须为列表")
     cfg_scale = payload.get("cfg_scale")
@@ -353,7 +360,8 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         year=base["year"],
         key_style=base["key_style"],
         symmetrical=symmetrical,
-        timing_source=timing_source,
+        force_lora_descriptors=force_lora_descriptors,
+        timing_source="manual" if timing_source == "local_timing" else timing_source,
     )
     key_layout = (
         DEFAULT_KEY_LAYOUTS[7]
@@ -386,6 +394,9 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     options["star_lock_enabled"] = star_lock_enabled
     options["paragraph_guard_enabled"] = paragraph_guard_enabled
     options["timing_source"] = timing_source
+    options["engine_timing_source"] = (
+        "manual" if timing_source == "local_timing" else timing_source
+    )
     options["symmetrical"] = symmetrical
     return options, timing_confirmed
 
@@ -952,20 +963,11 @@ def build_v32_operation(
         tempo = requested_tempo(payload, state)
         fast_timing_only = bool(analysis.get("fast_timing_only"))
         timing_source = options["timing_source"]
-        timing_fallback = (
-            fast_timing_octave_fallback(analysis)
-            if timing_source == "v32_auto" else None
-        )
-        auto_timing_fallback = timing_fallback is not None
-        if timing_source == "manual" and not timing_confirmed:
-            raise ValueError("手动 Timing 模式必须先锁定并确认当前拍线")
-        if timing_source == "manual" and not (tempo.get("stable") or timing_confirmed):
-            raise ValueError("当前自动 Timing 不可靠；请检查拍线并明确勾选 Timing 确认")
+        local_timing = timing_source == "local_timing"
+        timing_fallback = None
+        auto_timing_fallback = False
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
-        if auto_timing_fallback:
-            progress(4, "Fast Timing 存在 BPM 八度歧义；使用单轮 V32 测拍保留模型原生红线")
-
         target_keys = options["keys"]
         model_keys = options["model_keycount"]
         strategy = options["generation_strategy"]
@@ -1077,7 +1079,8 @@ def build_v32_operation(
             year=options["year"],
             key_style=options["key_style"],
             symmetrical=options["symmetrical"],
-            timing_source=timing_source,
+            force_lora_descriptors=options["force_lora_descriptors"],
+            timing_source=options["engine_timing_source"],
             auto_timing_fallback=auto_timing_fallback,
             lora_path=options["lora_path"],
             device="auto",
@@ -1087,7 +1090,32 @@ def build_v32_operation(
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
         raw_chart = Path(inference["map"]).read_text(encoding="utf-8-sig")
-        raw_chart, hold_repair = sanitize_zero_length_model_holds(raw_chart)
+        log_path = inference.get("log") or inference_path / "inference.log"
+        labels = options.get("descriptors")
+        label_text = "未注入" if labels is None else ", ".join(labels) or "空列表"
+        negative_labels = options.get("negative_descriptors")
+        negative_label_text = (
+            "未注入" if negative_labels is None
+            else ", ".join(negative_labels) or "空列表"
+        )
+        lora_text = str(options["lora_path"]) if options["lora_path"] else "未加载"
+        error_context = (
+            f"模型：{options['model_variant']}；LoRA：{lora_text}；"
+            f"正向标签：{label_text}；负向标签：{negative_label_text}；"
+            f"year：{options.get('year')}；BPM：{tempo['bpm']}"
+        )
+        raw_hit_objects = sections(raw_chart).get("HitObjects")
+        if raw_hit_objects is None or not any(line.strip() for line in raw_hit_objects):
+            raise UserVisibleTaskError(
+                "V32 本次没有生成任何 HitObjects。"
+                f"{error_context}。请检查模型与 LoRA 训练前缀是否匹配，"
+                "或关闭 LoRA/显式标签后重试。",
+                log_path=log_path,
+            )
+        raw_chart, hold_repair = sanitize_zero_length_model_holds(
+            raw_chart,
+            error_context=error_context,
+        )
         parsed_model = parse_osu(raw_chart)
         if parsed_model["keys"] != model_keys:
             raise ValueError(
@@ -1095,7 +1123,7 @@ def build_v32_operation(
             )
         native_timing_points = (
             [line for line in parsed_model["timing"] if line.strip()]
-            if timing_source != "manual"
+            if not local_timing
             else [
                 line for line in reference_parts.get("TimingPoints", [])
                 if line.strip()
@@ -1104,11 +1132,11 @@ def build_v32_operation(
         tempo = clock_from_timing_points(
             native_timing_points,
             tempo,
-            source=timing_source,
+            source="manual" if local_timing else timing_source,
         )
         reference_parts["TimingPoints"] = list(native_timing_points)
         reference = _format_sections(reference_parts)
-        if timing_source != "manual":
+        if not local_timing:
             native_chart, native_gap_report = enforce_minimum_ln_gap(
                 raw_chart,
                 allow_fl_n=options["torosu_ln_mode"] == "fln",
@@ -1138,10 +1166,10 @@ def build_v32_operation(
             snapped,
             energy,
             22050,
-            grid_bpm=tempo["bpm"] if timing_source == "manual" else None,
+            grid_bpm=tempo["bpm"] if local_timing else None,
             grid_offset_ms=tempo["offset"],
-            grid_division=tempo["division"] if timing_source == "manual" else 12,
-            native_timing_grid=timing_source != "manual",
+            grid_division=tempo["division"] if local_timing else 12,
+            native_timing_grid=not local_timing,
         )
         if options["torosu_ln_mode"] != "keep":
             progress(94, f"应用 Torosu {options['torosu_ln_mode']} LN 形状")
@@ -1263,6 +1291,7 @@ def build_v32_operation(
             )
         output_text, minimum_ln_gap_report = enforce_minimum_ln_gap(
             output_text,
+            division=tempo["division"] if local_timing else 12,
             allow_fl_n=options["torosu_ln_mode"] == "fln",
         )
         if native_gap_report is not None:
@@ -1275,7 +1304,7 @@ def build_v32_operation(
         if not report["valid"]:
             raise ValueError("V32/Torosu 输出未通过结构校验：" + report["issues"][0])
         beat_ms = 60000 / tempo["bpm"]
-        if timing_source == "manual":
+        if local_timing:
             report["grid"] = grid_report(notes, tempo)
             if report["grid"]["off_grid"]:
                 raise ValueError("V32/Torosu 输出存在未落拍物件，未保存候选")
@@ -1328,22 +1357,25 @@ def build_v32_operation(
             "timing_source": timing_source,
             "timing_fallback": timing_fallback,
             "timing_generator": (
-                "single_pass_super_fallback" if auto_timing_fallback
-                else "super" if timing_source == "v32_super"
-                else "native" if timing_source == "v32_auto"
-                else "manual"
+                "super" if timing_source == "v32_super" else "local_timing"
             ),
             "timing_points": len(native_timing_points),
             "key_style": options["key_style"],
-            "descriptors": list(options["descriptors"]),
-            "negative_descriptors": list(options["negative_descriptors"]),
+            "descriptors": (
+                list(options["descriptors"])
+                if options["descriptors"] is not None else None
+            ),
+            "negative_descriptors": (
+                list(options["negative_descriptors"])
+                if options["negative_descriptors"] is not None else None
+            ),
             "year": options["year"],
             "star_measurement": star_measurement,
             "paragraph_guard": paragraph_guard,
             "fast_timing_only": fast_timing_only,
-            "fast_timing_only_ignored_for_clock": timing_source != "manual" and fast_timing_only,
+            "fast_timing_only_ignored_for_clock": not local_timing and fast_timing_only,
             "timing_confidence_gate_bypassed": bool(
-                timing_source != "manual" and not tempo.get("stable") and not timing_confirmed
+                local_timing
             ),
             "audio_input": "original_source",
             "model_keycount": model_keys,
@@ -1493,6 +1525,7 @@ def build_v32_operation(
                     )
                 target_text, target_minimum_ln_gap = enforce_minimum_ln_gap(
                     target_text,
+                    division=tempo["division"] if local_timing else 12,
                     allow_fl_n=options["torosu_ln_mode"] == "fln",
                 )
                 target_notes = parse_osu(target_text)["notes"]
@@ -1503,7 +1536,7 @@ def build_v32_operation(
                         f"V32/Torosu 输出未通过 {target_keys}K 结构校验："
                         + target_report["issues"][0]
                     )
-                if timing_source == "manual":
+                if local_timing:
                     target_report["grid"] = grid_report(target_notes, tempo)
                     if target_report["grid"]["off_grid"]:
                         raise ValueError(

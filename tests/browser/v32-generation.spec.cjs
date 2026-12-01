@@ -50,8 +50,9 @@ async function openV32Project(page, { canInstall = false, separationAvailable = 
 
 test('V32 controls submit the selected model and generation settings through the task queue', async ({ page }) => {
   const projectId = await openV32Project(page);
-  await page.locator('#v32TimingSource').selectOption('v32_auto');
+  await page.locator('#v32TimingSource').selectOption('local_timing');
   await expect(page.locator('#timingConfirmed')).not.toBeChecked();
+  await expect(page.locator('#v32SafetyFilters')).not.toBeChecked();
   let submitted;
   await page.route(`**/api/projects/${projectId}/v32-generate`, async route => {
     submitted = route.request().postDataJSON();
@@ -69,10 +70,14 @@ test('V32 controls submit the selected model and generation settings through the
   await page.locator('#v32HoldRatio').fill('0.65');
   await page.locator('#v32Temperature').fill('1.3');
   await page.locator('#v32LoraPath').fill('models/10k-lora');
+  await expect(page.locator('#v32ForceLoraDescriptors')).toBeHidden();
   await page.route('**/api/v32/lora-check', route => route.fulfill({
     json: { base_model: 'v32-mini', compatible: true },
   }));
   await page.locator('#verifySingleLora').click();
+  await expect(page.locator('#v32ForceLoraDescriptors')).toBeVisible();
+  await expect(page.locator('#v32ForceLoraDescriptors')).not.toBeChecked();
+  await expect(page.locator('#v32LoraDescriptorHint')).toContainText('默认不注入已选标签或年份');
   await expect(page.locator('#v32Generate')).toBeEnabled();
 
   await page.locator('#v32Generate').click();
@@ -96,12 +101,11 @@ test('V32 controls submit the selected model and generation settings through the
     motif_mode: 'off',
     leak_radar: false,
     key_style: 'auto',
-    timing_source: 'v32_auto',
-    positive_descriptors: [
-      'expression/repetition', 'style/clean', 'expression/progression',
-    ],
+    timing_source: 'local_timing',
+    positive_descriptors: [],
     symmetrical: false,
-    negative_filters_enabled: true,
+    negative_filters_enabled: false,
+    force_lora_descriptors: false,
     star_lock_enabled: false,
     paragraph_guard_enabled: false,
     difficulty: 6.2,
