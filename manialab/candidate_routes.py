@@ -276,15 +276,21 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         star_lock_enabled = payload.get("star_lock_enabled", False)
         paragraph_guard_enabled = payload.get("paragraph_guard_enabled", False)
         symmetrical = payload.get("symmetrical", False)
-        negative_filters_enabled = payload.get("negative_filters_enabled", True)
+        negative_filters_enabled = payload.get("negative_filters_enabled", False)
+        force_lora_descriptors = payload.get("force_lora_descriptors", False)
         if any(type(value) is not bool for value in (
                 star_lock_enabled, paragraph_guard_enabled, symmetrical,
-                negative_filters_enabled)):
-            raise ValueError("V32 自动锁星、段落护栏与标签开关必须为布尔值")
+                negative_filters_enabled, force_lora_descriptors)):
+            raise ValueError("V32 自动锁星、段落护栏、标签过滤与 LoRA 覆盖选项必须为布尔值")
         positive_descriptors = payload.get("positive_descriptors")
-        timing_source = payload.get("timing_source", "v32_auto")
-        if timing_source not in ("v32_auto", "v32_super", "manual"):
-            raise ValueError("timing_source 必须为 v32_auto、v32_super 或 manual")
+        timing_source = payload.get("timing_source", "local_timing")
+        if timing_source in ("manual", "v32_auto"):
+            timing_source = "local_timing"
+        if timing_source not in ("local_timing", "v32_super"):
+            raise ValueError("timing_source 必须为 local_timing 或 v32_super")
+        payload["timing_source"] = timing_source
+        payload["negative_filters_enabled"] = negative_filters_enabled
+        payload["force_lora_descriptors"] = force_lora_descriptors
         if (not isinstance(key_style, str)
                 or (positive_descriptors is not None and not isinstance(positive_descriptors, list))):
             raise ValueError("V32 键型标签配置无效")
@@ -358,6 +364,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 "timing_source": timing_source,
                 "positive_descriptors": positive_descriptors,
                 "negative_filters_enabled": negative_filters_enabled,
+                "force_lora_descriptors": force_lora_descriptors,
                 "symmetrical": symmetrical,
                 "lora_path": payload.get("lora_path"),
                 "timing": timing_payload,
@@ -430,6 +437,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     "timing_source": timing_source,
                     "positive_descriptors": positive_descriptors,
                     "negative_filters_enabled": negative_filters_enabled,
+                    "force_lora_descriptors": force_lora_descriptors,
                     "symmetrical": symmetrical,
                     "lora_path": payload.get("lora_path"),
                     "timing_confirmed": timing_confirmed,

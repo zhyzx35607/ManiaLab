@@ -112,6 +112,46 @@ def _install_fake_generator(monkeypatch, calls, failures=()):
     monkeypatch.setattr(candidate_routes, "generate_variant", fake_generate)
 
 
+def _install_batch_v32_factory(app, calls, *, fail_first=False):
+    app.extensions["v32_engine"].status = lambda: {"available": True}
+    failed_projects = set()
+
+    def operation_factory(project_id, options):
+        calls.append((project_id, dict(options)))
+
+        def operation(state, progress, cancelled):
+            if fail_first and project_id not in failed_projects:
+                failed_projects.add(project_id)
+                raise ValueError("fixture first attempt failure")
+            assert not cancelled()
+            note = Note(1000, 1000, lane=0, id=f"{project_id}-note")
+            variant = {
+                "candidate_id": new_candidate_id(),
+                "mode": "audio",
+                "timing_revision": 3,
+                "settings": {"keys": options["keys"], "seed": 42},
+                "notes": [note.data()],
+                "bpm": 120,
+                "offset": 115,
+                "division": 4,
+                "meter": 4,
+                "audio_shift_ms": 22.5,
+                "source_audio_sha256": state["analysis"]["audio_sha256"],
+                "report": {"valid": True, "notes": 1, "ln": 0, "ln_ratio": 0},
+                "v32": {"torosu": {"minijack": 0, "pill": 0}},
+            }
+            state["variants"] = (state.get("variants", []) + [variant])[-8:]
+            state["active"] = len(state["variants"]) - 1
+            progress(100, "V32 fixture complete")
+            return {"candidate_id": variant["candidate_id"]}
+
+        operation.options = options
+        operation.cleanup = lambda _committed: None
+        return operation
+
+    app.extensions["v32_operation_factory"] = operation_factory
+
+
 def _submit_generation(client, headers, projects, *, preset="onset_only",
                        keys=7, key_layout="7k_3_1_3", density=8,
                        timing_confirmed=False):
@@ -789,6 +829,149 @@ def test_batch_v32_uses_shared_operation_factory_and_serializes_projects(tmp_pat
         )
         assert resumed.status_code == 400
         assert "没有待续跑" in resumed.json["error"]
+    finally:
+        app.extensions["task_service"].shutdown()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_timing", "expected_force", "expected_negative"),
+    [
+        (
+            {
+                "timing_source": "local_timing",
+                "force_lora_descriptors": False,
+                "positive_descriptors": [],
+                "negative_filters_enabled": False,
+            },
+            "local_timing", False, False,
+        ),
+        (
+            {"timing_source": "v32_super", "force_lora_descriptors": True},
+            "v32_super", True, False,
+        ),
+        ({"timing_source": "manual"}, "local_timing", False, False),
+        ({"timing_source": "v32_auto"}, "local_timing", False, False),
+        ({}, "local_timing", False, False),
+    ],
+)
+def test_batch_v32_route_accepts_frontend_timing_and_lora_contract(
+    tmp_path, overrides, expected_timing, expected_force, expected_negative,
+):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    song, _audio = _import_song(client, headers, "batch-contract.wav")
+    _set_analysis(app.extensions["projects"], song)
+    calls = []
+    _install_batch_v32_factory(app, calls)
+    payload = {
+        "projects": [song["id"]],
+        "preset": "hybrid_adaptive",
+        "engine": "v32-mini",
+        "keys": 7,
+        "key_layout": "7k_3_1_3",
+        "generation_strategy": "native",
+        **overrides,
+    }
+
+    try:
+        response = client.post("/api/batch/generate", headers=headers, json=payload)
+        assert response.status_code == 200, response.json
+        result = _wait_job(client, response.json["id"])
+        assert result["status"] == "done", result
+        assert len(calls) == 1
+        options = calls[0][1]
+        assert options["timing_source"] == expected_timing
+        assert options["force_lora_descriptors"] is expected_force
+        assert options["negative_filters_enabled"] is expected_negative
+        if "positive_descriptors" in overrides:
+            assert options["positive_descriptors"] == []
+
+        spec = app.extensions["task_service"].batch_resume_spec(response.json["id"])
+        assert spec["settings"]["timing_source"] == expected_timing
+        assert spec["settings"]["force_lora_descriptors"] is expected_force
+        assert spec["settings"]["negative_filters_enabled"] is expected_negative
+        assert spec["payload"]["timing_source"] == expected_timing
+        assert spec["payload"]["force_lora_descriptors"] is expected_force
+        assert spec["payload"]["negative_filters_enabled"] is expected_negative
+    finally:
+        app.extensions["task_service"].shutdown()
+
+
+def test_batch_v32_route_rejects_non_boolean_lora_descriptor_override(tmp_path):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    song, _audio = _import_song(client, headers, "invalid-lora-override.wav")
+    _set_analysis(app.extensions["projects"], song)
+    _install_batch_v32_factory(app, [])
+
+    try:
+        response = client.post(
+            "/api/batch/generate",
+            headers=headers,
+            json={
+                "projects": [song["id"]],
+                "preset": "hybrid_adaptive",
+                "engine": "v32-mini",
+                "keys": 7,
+                "key_layout": "7k_3_1_3",
+                "force_lora_descriptors": 1,
+            },
+        )
+        assert response.status_code == 400
+        assert "LoRA 覆盖选项必须为布尔值" in response.json["error"]
+    finally:
+        app.extensions["task_service"].shutdown()
+
+
+@pytest.mark.parametrize("legacy_timing", ["manual", "v32_auto"])
+def test_batch_resume_normalizes_legacy_timing_and_missing_lora_flags(
+    tmp_path, legacy_timing,
+):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    song, _audio = _import_song(client, headers, f"legacy-{legacy_timing}.wav")
+    _set_analysis(app.extensions["projects"], song)
+    calls = []
+    _install_batch_v32_factory(app, calls, fail_first=True)
+    payload = {
+        "projects": [song["id"]],
+        "preset": "hybrid_adaptive",
+        "engine": "v32-mini",
+        "keys": 7,
+        "key_layout": "7k_3_1_3",
+        "generation_strategy": "native",
+    }
+
+    try:
+        submitted = client.post("/api/batch/generate", headers=headers, json=payload)
+        assert submitted.status_code == 200, submitted.json
+        failed = _wait_job(client, submitted.json["id"])
+        assert failed["status"] == "error"
+
+        task_service = app.extensions["task_service"]
+        legacy_spec = task_service.batch_resume_spec(submitted.json["id"])
+        legacy_spec["payload"]["timing_source"] = legacy_timing
+        legacy_spec["payload"].pop("force_lora_descriptors", None)
+        legacy_spec["payload"].pop("negative_filters_enabled", None)
+        task_service.jobs[submitted.json["id"]]["_resume_spec"] = legacy_spec
+        task_service._resume_specs[submitted.json["id"]] = legacy_spec
+        task_service._persist_batch_job(task_service.jobs[submitted.json["id"]])
+
+        resumed = client.post(
+            f"/api/batch/jobs/{submitted.json['id']}/resume",
+            headers=headers,
+            json={},
+        )
+        assert resumed.status_code == 200, resumed.json
+        result = _wait_job(client, resumed.json["id"])
+        assert result["status"] == "done", result
+        assert len(calls) == 2
+        assert calls[-1][1]["timing_source"] == "local_timing"
+        assert calls[-1][1]["force_lora_descriptors"] is False
+        assert calls[-1][1]["negative_filters_enabled"] is False
     finally:
         app.extensions["task_service"].shutdown()
 
