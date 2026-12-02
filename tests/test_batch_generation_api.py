@@ -898,6 +898,94 @@ def test_batch_v32_route_accepts_frontend_timing_and_lora_contract(
         app.extensions["task_service"].shutdown()
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, {"timeshift_bias": 0.4, "vocal_boost_mode": "demucs", "vocal_gap_fill": True}),
+        (
+            {"timeshift_bias": 1.2, "vocal_boost_mode": "dsp", "vocal_gap_fill": False},
+            {"timeshift_bias": 1.2, "vocal_boost_mode": "dsp", "vocal_gap_fill": False},
+        ),
+        (
+            {"timeshift_bias": -0.5, "vocal_boost_mode": "off", "vocal_gap_fill": True},
+            {"timeshift_bias": -0.5, "vocal_boost_mode": "off", "vocal_gap_fill": True},
+        ),
+    ],
+)
+def test_batch_v32_persists_and_forwards_anti_leak_options(tmp_path, options, expected):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    song, _audio = _import_song(client, headers, "batch-anti-leak.wav")
+    _set_analysis(app.extensions["projects"], song)
+    calls = []
+    _install_batch_v32_factory(app, calls)
+
+    try:
+        response = client.post(
+            "/api/batch/generate",
+            headers=headers,
+            json={
+                "projects": [song["id"]],
+                "preset": "hybrid_adaptive",
+                "engine": "v32-mini",
+                "keys": 7,
+                "key_layout": "7k_3_1_3",
+                "generation_strategy": "native",
+                **options,
+            },
+        )
+        assert response.status_code == 200, response.json
+        result = _wait_job(client, response.json["id"])
+        assert result["status"] == "done", result
+        assert len(calls) == 1
+        for field, value in expected.items():
+            assert calls[0][1][field] == value
+
+        spec = app.extensions["task_service"].batch_resume_spec(response.json["id"])
+        for field, value in expected.items():
+            assert spec["settings"][field] == value
+            assert spec["payload"][field] == value
+    finally:
+        app.extensions["task_service"].shutdown()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("timeshift_bias", 0.45, "timeshift_bias"),
+        ("timeshift_bias", 1.6, "timeshift_bias"),
+        ("vocal_boost_mode", "invalid", "vocal_boost_mode"),
+        ("vocal_gap_fill", 1, "vocal_gap_fill"),
+    ],
+)
+def test_batch_v32_rejects_invalid_anti_leak_options(tmp_path, field, value, message):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    song, _audio = _import_song(client, headers, f"invalid-{field}.wav")
+    _set_analysis(app.extensions["projects"], song)
+    _install_batch_v32_factory(app, [])
+
+    try:
+        response = client.post(
+            "/api/batch/generate",
+            headers=headers,
+            json={
+                "projects": [song["id"]],
+                "preset": "hybrid_adaptive",
+                "engine": "v32-mini",
+                "keys": 7,
+                "key_layout": "7k_3_1_3",
+                field: value,
+            },
+        )
+        assert response.status_code == 400
+        assert message in response.json["error"]
+    finally:
+        app.extensions["task_service"].shutdown()
+
+
 def test_batch_v32_route_rejects_non_boolean_lora_descriptor_override(tmp_path):
     app = create_app(ROOT, tmp_path)
     client = app.test_client()
@@ -956,6 +1044,9 @@ def test_batch_resume_normalizes_legacy_timing_and_missing_lora_flags(
         legacy_spec["payload"]["timing_source"] = legacy_timing
         legacy_spec["payload"].pop("force_lora_descriptors", None)
         legacy_spec["payload"].pop("negative_filters_enabled", None)
+        legacy_spec["payload"].pop("timeshift_bias", None)
+        legacy_spec["payload"].pop("vocal_boost_mode", None)
+        legacy_spec["payload"].pop("vocal_gap_fill", None)
         task_service.jobs[submitted.json["id"]]["_resume_spec"] = legacy_spec
         task_service._resume_specs[submitted.json["id"]] = legacy_spec
         task_service._persist_batch_job(task_service.jobs[submitted.json["id"]])
@@ -972,6 +1063,9 @@ def test_batch_resume_normalizes_legacy_timing_and_missing_lora_flags(
         assert calls[-1][1]["timing_source"] == "local_timing"
         assert calls[-1][1]["force_lora_descriptors"] is False
         assert calls[-1][1]["negative_filters_enabled"] is False
+        assert calls[-1][1]["timeshift_bias"] == 0.4
+        assert calls[-1][1]["vocal_boost_mode"] == "demucs"
+        assert calls[-1][1]["vocal_gap_fill"] is True
     finally:
         app.extensions["task_service"].shutdown()
 

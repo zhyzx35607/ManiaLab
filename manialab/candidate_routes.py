@@ -288,9 +288,25 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             timing_source = "local_timing"
         if timing_source not in ("local_timing", "v32_super"):
             raise ValueError("timing_source 必须为 local_timing 或 v32_super")
+        timeshift_bias = payload.get("timeshift_bias", 0.4)
+        if (isinstance(timeshift_bias, bool)
+                or not isinstance(timeshift_bias, (int, float))
+                or not math.isfinite(timeshift_bias)
+                or not -0.5 <= timeshift_bias <= 1.5
+                or not math.isclose(timeshift_bias * 10, round(timeshift_bias * 10))):
+            raise ValueError("timeshift_bias 必须在 -0.5–1.5 范围内，步进 0.1")
+        vocal_boost_mode = payload.get("vocal_boost_mode", "demucs")
+        if vocal_boost_mode not in ("off", "dsp", "demucs"):
+            raise ValueError("vocal_boost_mode 必须为 off、dsp 或 demucs")
+        vocal_gap_fill = payload.get("vocal_gap_fill", True)
+        if type(vocal_gap_fill) is not bool:
+            raise ValueError("vocal_gap_fill 必须为布尔值")
         payload["timing_source"] = timing_source
         payload["negative_filters_enabled"] = negative_filters_enabled
         payload["force_lora_descriptors"] = force_lora_descriptors
+        payload["timeshift_bias"] = float(timeshift_bias)
+        payload["vocal_boost_mode"] = vocal_boost_mode
+        payload["vocal_gap_fill"] = vocal_gap_fill
         if (not isinstance(key_style, str)
                 or (positive_descriptors is not None and not isinstance(positive_descriptors, list))):
             raise ValueError("V32 键型标签配置无效")
@@ -365,6 +381,9 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 "positive_descriptors": positive_descriptors,
                 "negative_filters_enabled": negative_filters_enabled,
                 "force_lora_descriptors": force_lora_descriptors,
+                "timeshift_bias": float(timeshift_bias),
+                "vocal_boost_mode": vocal_boost_mode,
+                "vocal_gap_fill": vocal_gap_fill,
                 "symmetrical": symmetrical,
                 "lora_path": payload.get("lora_path"),
                 "timing": timing_payload,
@@ -438,6 +457,9 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     "positive_descriptors": positive_descriptors,
                     "negative_filters_enabled": negative_filters_enabled,
                     "force_lora_descriptors": force_lora_descriptors,
+                    "timeshift_bias": float(timeshift_bias),
+                    "vocal_boost_mode": vocal_boost_mode,
+                    "vocal_gap_fill": vocal_gap_fill,
                     "symmetrical": symmetrical,
                     "lora_path": payload.get("lora_path"),
                     "timing_confirmed": timing_confirmed,

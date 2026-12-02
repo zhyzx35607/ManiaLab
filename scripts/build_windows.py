@@ -38,6 +38,7 @@ from build_provenance import (
     verify_guitar_model,
     verify_piano_model,
     verify_uv_binary,
+    verify_v32_vocal_worker_files,
 )
 os.chdir(ROOT)
 if os.name!='nt':raise SystemExit('Build the Windows distribution on Windows.')
@@ -193,10 +194,18 @@ args=[sys.executable,'-m','PyInstaller','--noconfirm','--name','ManiaLab','--con
       '--collect-all','imageio_ffmpeg','--collect-binaries','onnxruntime','--exclude-module','pytest',
       '--workpath',str(workpath),'--distpath',str(distpath),'--specpath',str(specpath),
       str(ROOT / 'launcher.py')]
+if enabled['mapperatorinator_install']:
+    for worker_script in ('v32_separate_vocals.py', 'separate_audio.py', 'worker_lifetime.py'):
+        args.extend((
+            '--add-data',
+            f'{ROOT / "scripts" / worker_script};scripts',
+        ))
 subprocess.run(args,check=True)
 target=distpath/'ManiaLab'
 if source_snapshot()!=build_sources:
     raise SystemExit('Application sources changed during the build; rebuild before publishing.')
+if enabled['mapperatorinator_install']:
+    verify_v32_vocal_worker_files(ROOT, target/'_internal/scripts')
 bundled_torosu_cli=target/'_internal/engines/torosu_cli/torosu-cli.exe'
 if (not bundled_torosu_cli.is_file()
         or bundled_torosu_cli.stat().st_size!=torosu_cli_identity['bytes']

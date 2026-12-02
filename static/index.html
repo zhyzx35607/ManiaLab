@@ -105,6 +105,15 @@
                 <option value="local_timing" selected>本地 Timing（使用当前 BPM / Offset）</option>
                 <option value="v32_super">V32 超级测拍（高精度，较慢）</option>
               </select></label>
+              <div class="batch-options v32-native-controls">
+                <label class="range-field">防漏音积极度 <output id="batchTimeshiftBiasOut">+0.4</output>
+                  <input id="batchTimeshiftBias" type="range" min="-0.5" max="1.5" step="0.1" value="0.4" />
+                </label>
+                <label class="field">人声凸显喂耳<select id="batchVocalBoostMode">
+                  <option value="off">关闭</option><option value="dsp">轻量 DSP</option><option value="demucs" selected>Demucs 分离重混 · 推荐</option>
+                </select></label>
+                <label class="check"><input id="batchVocalGapFill" type="checkbox" checked />双路人声补洞与高能断片自救</label>
+              </div>
               <label class="field">一键预设<select id="batchPreset">
                 <option value="rice_stream">切指偏米 · rice_stream</option>
                 <option value="rice_jack">叠键偏米 · rice_jack</option>
@@ -796,6 +805,15 @@
                 <option value="v32_super">V32 超级测拍（高精度，较慢）</option>
               </select></label>
               <p id="v32TimingHint" class="muted compact hidden" role="status">本地拍线有波动；仍可直接生成，也可调整 BPM / Offset 或粘贴参考 Timing。</p>
+              <div class="batch-options v32-native-controls">
+                <label class="range-field">防漏音积极度 <output id="v32TimeshiftBiasOut">+0.4</output>
+                  <input id="v32TimeshiftBias" type="range" min="-0.5" max="1.5" step="0.1" value="0.4" />
+                </label>
+                <label class="field">人声凸显喂耳<select id="v32VocalBoostMode">
+                  <option value="off">关闭</option><option value="dsp">轻量 DSP</option><option value="demucs" selected>Demucs 分离重混 · 推荐</option>
+                </select></label>
+                <label class="check"><input id="v32VocalGapFill" type="checkbox" checked />双路人声补洞与高能断片自救</label>
+              </div>
               <div class="v32-options v32-native-controls">
                 <label class="field">原生键型<select id="v32KeyStyle">
                   <option value="auto" selected>跟随预设</option>

@@ -1,4 +1,4 @@
-"""CPU Hybrid Demucs worker; communicates progress as JSON lines.
+"""Hybrid Demucs worker; communicates progress as JSON lines.
 
 The worker runs in a separate process so cancellation also releases model memory.
 Input is a decoded stereo 44.1 kHz PCM WAV. It never reads API keys or uploads audio.
@@ -57,12 +57,15 @@ def beat_evidence(source, model_path, seconds=0):
         purpose="beat-unit selection and fixed-clock bar accents; onset audio establishes the offset")
 
 
-def separate(source, output, model_path, seconds=0, threads=2, beat_model=None, algorithm_revision=1):
+def separate(source, output, model_path, seconds=0, threads=2, beat_model=None,
+             algorithm_revision=1, allow_download=True):
     started = time.perf_counter()
     torch.set_num_threads(threads)
     torch.set_num_interop_threads(1)
     output.mkdir(parents=True, exist_ok=True)
     if not model_path.is_file():
+        if not allow_download:
+            raise FileNotFoundError(f"Demucs weights are unavailable: {model_path}")
         model_path.parent.mkdir(parents=True, exist_ok=True)
         progress(1, "Downloading official Hybrid Demucs weights")
         temporary = model_path.with_suffix(".pending")
@@ -74,6 +77,12 @@ def separate(source, output, model_path, seconds=0, threads=2, beat_model=None, 
     progress(3, "Loading four-source separation model", model_sha256=model_hash)
     model = hdemucs_high(sources=SOURCES)
     model.load_state_dict(torch.load(model_path, map_location="cpu", weights_only=True))
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    amp_dtype = None
+    if device.type == "cuda":
+        supports_bfloat16 = getattr(torch.cuda, "is_bf16_supported", lambda: False)()
+        amp_dtype = torch.bfloat16 if supports_bfloat16 else torch.float16
+    model = model.to(device)
     model.eval()
     sample_rate, data = wavfile.read(source)
     if sample_rate != 44100 or data.ndim != 2 or data.shape[1] != 2:
@@ -105,8 +114,14 @@ def separate(source, output, model_path, seconds=0, threads=2, beat_model=None, 
             separated = np.zeros((4, stop - start), dtype=np.float32)
         else:
             with torch.inference_mode():
-                estimate = model(chunk)[0, :, :, start - left:stop - left]
-            separated = estimate.mean(dim=1).numpy()
+                device_chunk = chunk.to(device, non_blocking=device.type == "cuda")
+                if amp_dtype is None:
+                    estimate = model(device_chunk)
+                else:
+                    with torch.autocast(device_type="cuda", dtype=amp_dtype):
+                        estimate = model(device_chunk)
+                estimate = estimate[0, :, :, start - left:stop - left]
+                separated = estimate.float().mean(dim=1).cpu().numpy()
         weight = np.ones(stop - start, dtype=np.float32)
         fade = min(segment - hop, len(weight))
         if start > 0:
@@ -116,7 +131,9 @@ def separate(source, output, model_path, seconds=0, threads=2, beat_model=None, 
         result[:, start:stop] += separated * weight
         weights[start:stop] += weight
         progress(5 + round(88 * (index + 1) / len(positions)), "Separating drums / bass / other / vocals",
-                 chunk=index + 1, chunks=len(positions), elapsed_seconds=round(time.perf_counter() - started, 2))
+                 chunk=index + 1, chunks=len(positions), device=device.type,
+                 autocast_dtype=str(amp_dtype) if amp_dtype else None,
+                 elapsed_seconds=round(time.perf_counter() - started, 2))
     result /= np.maximum(weights, 1e-8)
     if not np.isfinite(result).all():
         raise ValueError("Source separation produced non-finite samples")
@@ -128,6 +145,7 @@ def separate(source, output, model_path, seconds=0, threads=2, beat_model=None, 
     report = dict(revision=1, algorithm_revision=algorithm_revision,
         sample_rate=22050, frames=(length + 1) // 2,
         model_url=MODEL_URL, model_sha256=model_hash, sources=files,
+        device=device.type, autocast_dtype=str(amp_dtype) if amp_dtype else None,
         elapsed_seconds=round(time.perf_counter() - started, 2),
         reconstruction_rmse=float(np.sqrt(np.mean((result.sum(axis=0) - samples.mean(axis=1)) ** 2))))
     if beat_model is not None:
@@ -151,6 +169,8 @@ if __name__ == "__main__":
     parser.add_argument("--beats-only", action="store_true")
     parser.add_argument('--profile',choices=('four','six','four-piano'),default='four')
     parser.add_argument('--algorithm-revision', type=int, default=1)
+    parser.add_argument('--no-download', action='store_true',
+                        help='Fail if the verified checkpoint is not already present')
     args = parser.parse_args()
     if args.beats_only:
         torch.set_num_threads(args.threads)
@@ -166,4 +186,4 @@ if __name__ == "__main__":
             progress,beat_evidence,algorithm_revision=args.algorithm_revision,profile=args.profile)
     else:
         separate(args.input, args.output, args.model, args.seconds, args.threads, args.beat_model,
-            algorithm_revision=args.algorithm_revision)
+            algorithm_revision=args.algorithm_revision, allow_download=not args.no_download)
