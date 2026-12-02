@@ -394,6 +394,8 @@ class V32Engine:
         negative_filters_enabled: bool = False,
         force_lora_descriptors: bool = False,
         timing_source: str = "manual",
+        timeshift_bias: float = 0.4,
+        lookback: float | None = None,
     ) -> dict:
         V32Engine._model_spec(model_variant)
         if cfg_scale is None:
@@ -438,6 +440,18 @@ class V32Engine:
             raise ValueError("当前 V32 版本仅支持固定 year=2024")
         if type(force_lora_descriptors) is not bool:
             raise ValueError("LoRA descriptor 覆盖选项必须为布尔值")
+        if (isinstance(timeshift_bias, bool)
+                or not isinstance(timeshift_bias, (int, float))
+                or not math.isfinite(timeshift_bias)
+                or not -0.5 <= timeshift_bias <= 1.5
+                or not math.isclose(timeshift_bias * 10, round(timeshift_bias * 10))):
+            raise ValueError("timeshift_bias 必须在 -0.5–1.5 范围内，步进 0.1")
+        if lookback is not None and (
+                isinstance(lookback, bool)
+                or not isinstance(lookback, (int, float))
+                or not math.isfinite(lookback)
+                or not 0.0 <= lookback <= 0.8):
+            raise ValueError("lookback 必须为 None 或在 0.0–0.8 范围内")
         if timing_source == "local_timing":
             timing_source = "manual"
         if timing_source not in ("v32_auto", "v32_super", "manual"):
@@ -517,6 +531,8 @@ class V32Engine:
             "force_lora_descriptors": force_lora_descriptors,
             "device": device,
             "timing_source": timing_source,
+            "timeshift_bias": float(timeshift_bias),
+            "lookback": float(lookback) if lookback is not None else None,
         }
 
     def build_command(
@@ -549,6 +565,8 @@ class V32Engine:
         force_lora_descriptors: bool = False,
         timing_source: str = "manual",
         auto_timing_fallback: bool = False,
+        timeshift_bias: float = 0.4,
+        lookback: float | None = None,
     ) -> list[str]:
         spec = self._model_spec(model_variant)
         if cfg_scale is None:
@@ -573,6 +591,18 @@ class V32Engine:
             raise ValueError("当前 V32 版本仅支持固定 year=2024")
         if type(force_lora_descriptors) is not bool:
             raise ValueError("LoRA descriptor 覆盖选项必须为布尔值")
+        if (isinstance(timeshift_bias, bool)
+                or not isinstance(timeshift_bias, (int, float))
+                or not math.isfinite(timeshift_bias)
+                or not -0.5 <= timeshift_bias <= 1.5
+                or not math.isclose(timeshift_bias * 10, round(timeshift_bias * 10))):
+            raise ValueError("timeshift_bias 必须在 -0.5–1.5 范围内，步进 0.1")
+        if lookback is not None and (
+                isinstance(lookback, bool)
+                or not isinstance(lookback, (int, float))
+                or not math.isfinite(lookback)
+                or not 0.0 <= lookback <= 0.8):
+            raise ValueError("lookback 必须为 None 或在 0.0–0.8 范围内")
         if timing_source == "local_timing":
             timing_source = "manual"
         if timing_source not in ("v32_auto", "v32_super", "manual"):
@@ -638,6 +668,7 @@ class V32Engine:
             "compile=false",
             "generate_positions=false",
             f"max_batch_size={device_plan.max_batch_size}",
+            f"timeshift_bias={timeshift_bias:.3f}",
             f"audio_path={hydra_path(audio_path)}",
             f"beatmap_path={hydra_path(reference_chart)}",
             f"output_path={hydra_path(output_dir)}",
@@ -659,6 +690,8 @@ class V32Engine:
             command.append("timer_iterations=1")
         if end_ms is not None:
             command.extend((f"start_time={start_ms}", f"end_time={end_ms}"))
+        if lookback is not None:
+            command.append(f"lookback={lookback:.3f}")
         if lora_path:
             command.append(f"lora_path={hydra_path(lora_path)}")
         return command
@@ -918,6 +951,8 @@ class V32Engine:
         force_lora_descriptors: bool = False,
         timing_source: str = "manual",
         auto_timing_fallback: bool = False,
+        timeshift_bias: float = 0.4,
+        lookback: float | None = None,
     ) -> dict:
         if generation_strategy is None:
             generation_strategy = "native"
@@ -945,6 +980,8 @@ class V32Engine:
             negative_filters_enabled=negative_filters_enabled,
             force_lora_descriptors=force_lora_descriptors,
             timing_source=timing_source,
+            timeshift_bias=timeshift_bias,
+            lookback=lookback,
         )
         if not (self.mapper_repo / "inference.py").is_file():
             raise UserVisibleTaskError(
@@ -994,6 +1031,8 @@ class V32Engine:
             force_lora_descriptors=options["force_lora_descriptors"],
             timing_source=options["timing_source"],
             auto_timing_fallback=auto_timing_fallback,
+            timeshift_bias=options["timeshift_bias"],
+            lookback=options["lookback"],
         )
         env = self._runtime_environment(create=True)
         env.update(
@@ -1068,6 +1107,8 @@ class V32Engine:
             "torosu_ln_mode": options["torosu_ln_mode"],
             "preset": options["preset"],
             "timing_source": options["timing_source"],
+            "timeshift_bias": options["timeshift_bias"],
+            "lookback": options["lookback"],
             "auto_timing_fallback": auto_timing_fallback,
             "timer_iterations": (
                 1 if auto_timing_fallback else 6 if timing_source == "v32_super" else None

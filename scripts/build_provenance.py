@@ -10,6 +10,12 @@ import urllib.request
 import zipfile
 from scripts.worker_inventory import verify_worker_inventory
 
+V32_VOCAL_WORKER_FILES = (
+    'v32_separate_vocals.py',
+    'separate_audio.py',
+    'worker_lifetime.py',
+)
+
 
 def _source_tree_files(root, relative_directory):
     root = Path(root).resolve()
@@ -86,6 +92,7 @@ def source_snapshot_paths(root, enabled):
             for name in MAPPER_INSTALLER_FILES
             if name != 'runtime/uv.exe'
         )
+        files.extend(root / 'scripts' / name for name in V32_VOCAL_WORKER_FILES)
     if enabled.get('lora_support'):
         files.extend(lora_adapter_files(root / 'assets' / 'lora'))
     unique_files = []
@@ -96,6 +103,36 @@ def source_snapshot_paths(root, enabled):
             unique_files.append(path)
             seen_keys.add(key)
     return tuple(unique_files)
+
+
+def verify_v32_vocal_worker_files(source_root, packaged_root):
+    """Verify the tiny worker scripts staged in the app without model weights."""
+    source_root = Path(source_root).resolve()
+    packaged_root = Path(packaged_root)
+    if packaged_root.is_symlink() or packaged_root.is_junction():
+        raise ValueError('V32 worker resource directory must not be a link')
+    if not packaged_root.is_dir():
+        raise ValueError('Packaged V32 worker resource directory is missing')
+    expected_names = set(V32_VOCAL_WORKER_FILES)
+    actual_names = {path.name for path in packaged_root.iterdir() if path.is_file()}
+    actual_dirs = {path.name for path in packaged_root.iterdir() if path.is_dir()}
+    if actual_names != expected_names or actual_dirs:
+        raise ValueError(
+            f'Packaged V32 worker resources differ: extra={sorted(actual_names - expected_names)}, '
+            f'missing={sorted(expected_names - actual_names)}, dirs={sorted(actual_dirs)}'
+        )
+    inventory = {}
+    for name in V32_VOCAL_WORKER_FILES:
+        source = source_root / 'scripts' / name
+        target = packaged_root / name
+        if (not source.is_file() or source.is_symlink()
+                or not target.is_file() or target.is_symlink()):
+            raise ValueError(f'V32 worker script is missing or linked: {name}')
+        source_hash = sha256(source)
+        if target.stat().st_size != source.stat().st_size or sha256(target) != source_hash:
+            raise ValueError(f'Packaged V32 worker script differs from source: {name}')
+        inventory[name] = dict(bytes=target.stat().st_size, sha256=source_hash)
+    return dict(sorted(inventory.items()))
 
 
 def torosu_cli_binary(root, *, environment=None):

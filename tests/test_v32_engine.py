@@ -338,6 +338,8 @@ def test_timing_source_is_validated_and_defaults_to_local_manual():
     assert super_options["timing_source"] == "v32_super"
     assert local_options["timing_source"] == "manual"
     assert options["timing_source"] == "manual"
+    assert options["timeshift_bias"] == 0.4
+    assert options["lookback"] is None
     with pytest.raises(ValueError, match="timing_source"):
         V32Engine.validate_options(
             model_variant="v32-mini",
@@ -350,6 +352,81 @@ def test_timing_source_is_validated_and_defaults_to_local_manual():
             keys=7,
             timing_source="fast_timing",
         )
+
+
+def test_timeshift_bias_and_local_lookback_are_forwarded_to_hydra(tmp_path):
+    engine = V32Engine(
+        tmp_path / "data", tmp_path / "resources",
+        mapper_repo=tmp_path / "mapper", python=tmp_path / "python.exe",
+    )
+    base = dict(
+        model_variant="v32-mini",
+        audio_path=tmp_path / "song.wav",
+        reference_chart=tmp_path / "timing.osu",
+        output_dir=tmp_path / "output",
+        keycount=7,
+        difficulty=5.5,
+        hold_note_ratio=0.3,
+        device_plan=DevicePlan("cpu", "CPU", None, "fp32", False, 1, 6),
+    )
+
+    default = engine.build_command(**base)
+    assert "timeshift_bias=0.400" in default
+    assert not any(item.startswith("lookback=") for item in default)
+
+    local_repair = engine.build_command(
+        **base, timeshift_bias=1.5, lookback=0.0,
+        start_ms=1000, end_ms=5000,
+    )
+    assert "timeshift_bias=1.500" in local_repair
+    assert "lookback=0.000" in local_repair
+    assert "start_time=1000" in local_repair
+    assert "end_time=5000" in local_repair
+
+    options = V32Engine.validate_options(
+        model_variant="v32-mini",
+        generation_strategy="native",
+        torosu_density="none",
+        difficulty=5.5,
+        hold_note_ratio=0.3,
+        mania_column_temperature=1.0,
+        lora_path=None,
+        keys=7,
+        timeshift_bias=-0.5,
+        lookback=0.8,
+    )
+    assert options["timeshift_bias"] == -0.5
+    assert options["lookback"] == 0.8
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"timeshift_bias": -0.6},
+        {"timeshift_bias": 1.6},
+        {"timeshift_bias": 0.45},
+        {"timeshift_bias": True},
+        {"timeshift_bias": float("nan")},
+        {"lookback": -0.1},
+        {"lookback": 0.9},
+        {"lookback": True},
+        {"lookback": float("inf")},
+    ],
+)
+def test_timeshift_bias_and_lookback_reject_invalid_values(values):
+    options = {
+        "model_variant": "v32-mini",
+        "generation_strategy": "native",
+        "torosu_density": "none",
+        "difficulty": 5.5,
+        "hold_note_ratio": 0.3,
+        "mania_column_temperature": 1.0,
+        "lora_path": None,
+        "keys": 7,
+    }
+    options.update(values)
+    with pytest.raises(ValueError, match="timeshift_bias|lookback"):
+        V32Engine.validate_options(**options)
 
 
 def test_command_forwards_native_descriptors_negative_tags_year_and_cfg(tmp_path):

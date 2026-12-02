@@ -235,6 +235,23 @@ def route_app(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "_request_options", request_options)
 
     monkeypatch.setattr(routes, "Separator", FakeSeparator)
+    monkeypatch.setattr(
+        routes,
+        "prepare_vocal_boost",
+        lambda audio_path, **kwargs: SimpleNamespace(
+            inference_path=Path(audio_path),
+            stems={},
+            sample_rate=22050,
+            report={
+                "requested_mode": kwargs.get("mode"),
+                "effective_mode": "test_fixture",
+                "cache_hit": True,
+                "separation_seconds": 0.0,
+                "fallback_reason": None,
+                "audio_sha256": sha256_file(audio_path),
+            },
+        ),
+    )
     monkeypatch.setattr(routes, "convert_osu_text", _fake_torosu)
     monkeypatch.setattr(
         routes,
@@ -492,6 +509,90 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
             line for line in candidate["native_timing_points"] if line.strip()
         ]
         assert "song.wav" in archive.namelist()
+
+
+def test_v32_default_anti_leak_does_two_real_route_passes_and_exports_original_audio(
+    route_app, monkeypatch,
+):
+    import manialab.v32_routes as routes
+
+    project_id = route_app["project_id"]
+    projects = route_app["projects"]
+    engine = route_app["engine"]
+    gap_stems = {
+        "vocals": np.full(90000, 0.3, dtype=np.float32),
+        "drums": np.full(90000, 0.1, dtype=np.float32),
+        "bass": np.zeros(90000, dtype=np.float32),
+        "other": np.zeros(90000, dtype=np.float32),
+    }
+
+    def prepare(audio_path, **kwargs):
+        return SimpleNamespace(
+            inference_path=Path(audio_path),
+            stems=gap_stems,
+            sample_rate=22050,
+            report={
+                "requested_mode": kwargs["mode"],
+                "effective_mode": "demucs",
+                "cache_hit": True,
+                "separation_seconds": 0.01,
+                "fallback_reason": None,
+                "audio_sha256": sha256_file(audio_path),
+            },
+        )
+
+    monkeypatch.setattr(routes, "prepare_vocal_boost", prepare)
+    original_generate = engine.generate
+
+    def generate_with_gap(**kwargs):
+        result = original_generate(**kwargs)
+        if len(engine.calls) == 2:
+            result["map"].write_text(
+                _osu(
+                    kwargs["keycount"],
+                    notes=[Note(2000, 2000, lane=4, source="pitch", id="vocal-gap")],
+                ),
+                encoding="utf-8",
+            )
+        return result
+
+    monkeypatch.setattr(engine, "generate", generate_with_gap)
+    original_audio = projects.path(project_id) / "files" / "song.wav"
+    original_digest = sha256_file(original_audio)
+    response = route_app["client"].post(
+        f"/api/projects/{project_id}/v32/generate",
+        json={
+            "preset": "hybrid_adaptive",
+            "keys": 7,
+            "generation_strategy": "native",
+            "division": 4,
+        },
+    )
+    assert response.status_code == 200, response.json
+    result = _wait_job(route_app["client"], response.json["id"])
+    assert result["status"] == "done", result
+    assert len(engine.calls) == 2
+    primary, vocal = engine.calls
+    assert primary["timeshift_bias"] == pytest.approx(.4)
+    assert vocal["timeshift_bias"] == pytest.approx(.7)
+    assert vocal["difficulty"] == pytest.approx(4.5)
+    assert vocal["lookback"] is None
+    assert primary["reference_chart"] == vocal["reference_chart"]
+    assert Path(vocal["audio_path"]).name == "vocal-gap-feed.wav"
+
+    candidate = projects.load(project_id)["variants"][-1]
+    anti_leak = candidate["report"]["v32"]["vocal_anti_leak"]
+    assert anti_leak["vocal_boost"]["effective_mode"] == "demucs"
+    assert anti_leak["vocal_gap_fill"]["inserted_objects"] == 1
+    assert candidate["report"]["grid"]["off_grid"] == 0
+    osz = route_app["client"].get(f"/api/projects/{project_id}/export/osz")
+    assert osz.status_code == 200, osz.json
+    with zipfile.ZipFile(io.BytesIO(osz.data)) as archive:
+        assert archive.testzip() is None
+        chart_name = next(name for name in archive.namelist() if name.endswith(".osu"))
+        chart = parse_osu(archive.read(chart_name).decode("utf-8"))
+        audio_name = chart["general"]["AudioFilename"]
+        assert hashlib.sha256(archive.read(audio_name)).hexdigest() == original_digest
 
 
 def test_v32_star_lock_retries_once_and_keeps_only_the_closer_candidate(route_app, monkeypatch):

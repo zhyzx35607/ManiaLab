@@ -1,6 +1,6 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-02。阶段 #12.5 当前交付版本为 `v0.2.0-rc.4` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-03。阶段 #13 当前目标版本为 `v0.2.0-rc.5` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
@@ -37,3 +37,11 @@
 - 批量 `/api/batch/generate` 默认 `local_timing`、兼容 `manual` / `v32_auto` 并规范化持久化；负向过滤默认关闭，严格校验及透传 `force_lora_descriptors`，旧批次续跑兼容。V32 引擎将 `local_timing` 映射为单红线 `[TIMING]` → `[MAP]`。
 - 全量 pytest `2912 passed, 76 skipped, 1 warning`；全量 Playwright `119 passed`。新增浏览器 E2E 不 mock 批量生成路由，真实 Flask 批量提交并下载校验有效 `.osz`。
 - `v0.2.0-rc.4` Workbench D 盘构建通过离线 EXE 校验及进程关停校验。
+
+## 阶段 #13（Workbench RC 5）
+
+- V32 增加 `timeshift_bias`、局部 `lookback`、`off/dsp/demucs` 喂耳与双路人声/高能断片补洞；单曲与批量参数含续跑贯通，新增真实 Flask/Playwright 单曲、批量与 `/v32/generate` 契约验证；原始音频保持为 OSZ 音频源。
+- PCM16 临时喂耳 WAV 兼容 Mapperatorinator 离线 WAV 解码；Demucs 按音频 SHA 缓存，固定权重哈希校验，缺失/离线时 DSP 降级。Workbench 不包含 335 MB 权重。
+- 真实《探故知》30 秒 CPU A/B（150 BPM、381 ms、12 等分）：RC4 bias=0/off/false 推理 63.343 s；RC5 bias=0.4/demucs/true 分离 15.579 s、主路 60.937 s、补洞路 34.938 s、总作业 118.18 s，安全补入 18 音。7K/10K 物件 268→301、LN 168→184；四图均单红线、`off_grid=0`、LN 间隙零违规，RC5 胶囊清理后为 0。高能断片检测为 0 段。基于 564 个 Demucs 人声能量帧的覆盖代理为 RC4 93.1%/93.4%、RC5 89.4%/89.5%；该 RMS 代理不是人声转写或主观音质结论，仍待人工 osu! 试听实打。
+- A/B `.osz`：`workspace_exp/rc5-real-music-20261202/Tan Gu Zhi - RC4 vs RC5 Vocal Anti-Leak 30s.osz`；原音频 SHA-256 `6032b59c8331054c226e7d3afc61d15863a78e9ad1dbbb4ed229600c739ebff0`，ZIP CRC 与四图音频哈希通过。完整报告留在同目录忽略产物。
+- 全量 pytest `2956 passed, 76 skipped, 1 warning`；全量 Playwright `120 passed`；双视口 1440×900 / 1280×800 几何通过。RC5 Workbench 本机便携构建、离线 EXE/关停、PR/tag CI 与 Pre-Release 均纳入本工单验收。

@@ -135,6 +135,9 @@ function v32UiOptions(prefix){
     :$('batchEngine').value!=='traditional'&&!!selectedBatchLora()&&!batchLoraIssue();
   return {
     timing_source:$(`${prefix}TimingSource`)?.value||'local_timing',
+    timeshift_bias:Number($(`${prefix}TimeshiftBias`)?.value??0.4),
+    vocal_boost_mode:$(`${prefix}VocalBoostMode`)?.value||'demucs',
+    vocal_gap_fill:$(`${prefix}VocalGapFill`)?.checked??true,
     key_style:keyStyle,
     cfg_scale:effectiveV32Cfg(prefix,keyStyle),
     positive_descriptors:positiveDescriptors(prefix),
@@ -424,6 +427,13 @@ function v32StatusText(engine){
 function updateV32Outputs(){
   $('v32HoldRatioOut').textContent=`${Math.round(Number($('v32HoldRatio').value)*100)}%`;
   $('v32TemperatureOut').textContent=Number($('v32Temperature').value).toFixed(1);
+  updateTimeshiftBiasOutput('v32');
+}
+function updateTimeshiftBiasOutput(prefix){
+  const input=$(`${prefix}TimeshiftBias`),output=$(`${prefix}TimeshiftBiasOut`);
+  if(!input||!output)return;
+  const value=Number(input.value);
+  output.textContent=`${value>0?'+':''}${value.toFixed(1)}`;
 }
 async function refreshRecent(){
   const status=await api('/api/status'),profiles=status.separator?.profiles||{};
@@ -524,7 +534,7 @@ function updateMetadataControls(){
 function setBusy(value){
   if(value)projectLoadRequest++;
   busy=value;
-  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchCompleteAnalysis','batchDivision','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchTimingSource','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32TimingSource','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32ForceLoraDescriptors','batchForceLoraDescriptors','v32Generate','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine','starLockEnabled','batchStarLockEnabled','paragraphGuardEnabled','batchParagraphGuardEnabled','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
+  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchCompleteAnalysis','batchDivision','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchTimingSource','batchTimeshiftBias','batchVocalBoostMode','batchVocalGapFill','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32TimingSource','v32TimeshiftBias','v32VocalBoostMode','v32VocalGapFill','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32ForceLoraDescriptors','batchForceLoraDescriptors','v32Generate','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine','starLockEnabled','batchStarLockEnabled','paragraphGuardEnabled','batchParagraphGuardEnabled','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
   $('engineInstall').disabled=value||!mapperInstallAvailable;$('engineGenerate').disabled=value||!mapperGenerateAvailable;
   $('v32Install').disabled=value||!v32EngineStatus?.install_available||(
     !!v32EngineStatus?.runtime_available&&!v32EngineStatus?.runtime_needs_cuda
@@ -1384,6 +1394,12 @@ $('engineGenerate').onclick=guarded(()=>runJob('engine-generate',{settings:setti
 $('v32Install').onclick=guarded(()=>runGlobalV32Install());
 $('headerV32Install').onclick=guarded(()=>runGlobalV32Install());
 $('v32HoldRatio').oninput=updateV32Outputs;$('v32Temperature').oninput=updateV32Outputs;
+$('v32TimeshiftBias').oninput=()=>updateTimeshiftBiasOutput('v32');
+$('batchTimeshiftBias').oninput=()=>updateTimeshiftBiasOutput('batch');
+$('v32VocalBoostMode').onchange=updateGenerationButtons;
+$('v32VocalGapFill').onchange=updateGenerationButtons;
+$('batchVocalBoostMode').onchange=updateBatchControls;
+$('batchVocalGapFill').onchange=updateBatchControls;
 $('v32Generate').onclick=guarded(()=>{$('singleEngine').value=$('v32Model').value;updateSingleEngineControls();return generate();});
 $('preset').onchange=()=>applyGenerationPreset($('preset').value);
 $('singleEngine').onchange=()=>{singleEngineTouched=true;updateSingleEngineControls();};

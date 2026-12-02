@@ -51,6 +51,12 @@ from .v32_charts import (
 from .v32_timing import clock_from_timing_points
 from .separation import Separator
 from .torosu_bridge import analyze_osu_text, convert_osu_text, ln_shape_osu_text
+from .v32_vocal_boost import prepare_vocal_boost, write_vocal_gap_feed
+from .v32_vocal_fusion import (
+    detect_abnormal_dropouts,
+    merge_vocal_gap_fill,
+    splice_inpainted_segment,
+)
 
 
 DIVISIONS = (3, 4, 6, 8, 12, 16, 48)
@@ -74,6 +80,9 @@ _ALLOWED_PAYLOAD = {
     "positive_descriptors",
     "negative_filters_enabled",
     "force_lora_descriptors",
+    "timeshift_bias",
+    "vocal_boost_mode",
+    "vocal_gap_fill",
     "symmetrical",
     "star_lock_enabled",
     "paragraph_guard_enabled",
@@ -333,6 +342,13 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     paragraph_guard_enabled = payload.get("paragraph_guard_enabled", False)
     if type(paragraph_guard_enabled) is not bool:
         raise ValueError("V32 段落护栏选项必须为布尔值")
+    vocal_boost_mode = payload.get("vocal_boost_mode", "demucs")
+    if vocal_boost_mode not in ("off", "dsp", "demucs"):
+        raise ValueError("人声凸显模式必须为 off、dsp 或 demucs")
+    vocal_gap_fill = payload.get("vocal_gap_fill", True)
+    if type(vocal_gap_fill) is not bool:
+        raise ValueError("双路人声补洞选项必须为布尔值")
+    timeshift_bias = payload.get("timeshift_bias", 0.4)
     _validate_lora_base_model(lora_path, model_variant)
     timing_confirmed = payload.get("timing_confirmed", False)
     if type(timing_confirmed) is not bool:
@@ -362,6 +378,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         symmetrical=symmetrical,
         force_lora_descriptors=force_lora_descriptors,
         timing_source="manual" if timing_source == "local_timing" else timing_source,
+        timeshift_bias=timeshift_bias,
     )
     key_layout = (
         DEFAULT_KEY_LAYOUTS[7]
@@ -398,6 +415,8 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         "manual" if timing_source == "local_timing" else timing_source
     )
     options["symmetrical"] = symmetrical
+    options["vocal_boost_mode"] = vocal_boost_mode
+    options["vocal_gap_fill"] = vocal_gap_fill
     return options, timing_confirmed
 
 
@@ -886,13 +905,16 @@ def build_v32_operation(
     if not engine.status().get("available"):
         raise ValueError("Mapperatorinator V32 推理环境未就绪")
     resources = Path(resources)
-    run = {}
+    run = {"inference_paths": []}
 
     def cleanup(_committed=False):
         run_path = run.get("path")
-        inference_path = run.get("inference_path")
-        if inference_path is not None and inference_path.exists():
-            if _committed or not (inference_path / "inference.log").is_file():
+        inference_paths = run.get("inference_paths", [])
+        if not inference_paths and run.get("inference_path") is not None:
+            inference_paths = [run["inference_path"]]
+        for inference_path in inference_paths:
+            if inference_path.exists() and (
+                    _committed or not (inference_path / "inference.log").is_file()):
                 shutil.rmtree(inference_path)
         if run_path is not None and run_path.exists():
             shutil.rmtree(run_path)
@@ -1030,8 +1052,72 @@ def build_v32_operation(
         reference = _format_sections(reference_parts)
         reference_path = run_path / "timing-context.osu"
         reference_path.write_text(reference, encoding="utf-8")
-        inference_path = work / ("v32-inference-" + uuid.uuid4().hex[:12])
-        run["inference_path"] = inference_path
+        progress(2, "准备 V32 人声凸显喂耳音频")
+        vocal_boost = prepare_vocal_boost(
+            audio_path,
+            mode=options["vocal_boost_mode"],
+            cache_root=work,
+            output_dir=run_path / "vocal-feed",
+            resources=resources,
+            python=getattr(engine, "python", None),
+            model_cache_root=projects.root.parent / "models" / "demucs",
+            gap_fill=options["vocal_gap_fill"],
+            progress=progress,
+            cancelled=cancelled,
+        )
+        inference_audio_path = vocal_boost.inference_path
+
+        def infer_audio(
+            feed_path,
+            *,
+            difficulty_value,
+            bias_value,
+            start_ms=0,
+            end_ms=None,
+            lookback=None,
+            message_prefix="",
+        ):
+            inference_path = work / ("v32-inference-" + uuid.uuid4().hex[:12])
+            run["inference_paths"].append(inference_path)
+            def inference_progress(percent, message):
+                if message_prefix:
+                    progress(percent, f"{message_prefix}{message}")
+                else:
+                    progress(percent, message)
+            return engine.generate(
+                model_variant=options["model_variant"],
+                audio_path=feed_path,
+                reference_chart=reference_path,
+                output_dir=inference_path,
+                keycount=model_keys,
+                target_keycount=target_keys,
+                generation_strategy=strategy,
+                torosu_density=options["torosu_density"],
+                torosu_keep_jacks=options["torosu_keep_jacks"],
+                torosu_ln_mode=options["torosu_ln_mode"],
+                preset=options["preset"],
+                difficulty=difficulty_value,
+                cfg_scale=options["cfg_scale"],
+                hold_note_ratio=options["hold_note_ratio"],
+                mania_column_temperature=options["mania_column_temperature"],
+                descriptors=options["descriptors"],
+                negative_descriptors=options["negative_descriptors"],
+                year=options["year"],
+                key_style=options["key_style"],
+                symmetrical=options["symmetrical"],
+                force_lora_descriptors=options["force_lora_descriptors"],
+                timing_source=options["engine_timing_source"],
+                auto_timing_fallback=auto_timing_fallback,
+                timeshift_bias=bias_value,
+                lookback=lookback,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                lora_path=options["lora_path"],
+                device="auto",
+                progress=inference_progress,
+                cancelled=cancelled,
+            )
+
         if separator.status().get("available"):
             progress(3, "准备六声部 RMS 能量校验")
             energy, separation_report = _separation_energy(
@@ -1056,41 +1142,15 @@ def build_v32_operation(
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
 
-        inference = engine.generate(
-            model_variant=options["model_variant"],
-            # Keep the timing preview separate; Mapperatorinator applies its
-            # own model-compatible resampling and mono conversion to this source.
-            audio_path=audio_path,
-            reference_chart=reference_path,
-            output_dir=inference_path,
-            keycount=model_keys,
-            target_keycount=target_keys,
-            generation_strategy=strategy,
-            torosu_density=options["torosu_density"],
-            torosu_keep_jacks=options["torosu_keep_jacks"],
-            torosu_ln_mode=options["torosu_ln_mode"],
-            preset=options["preset"],
-            difficulty=options["difficulty"],
-            cfg_scale=options["cfg_scale"],
-            hold_note_ratio=options["hold_note_ratio"],
-            mania_column_temperature=options["mania_column_temperature"],
-            descriptors=options["descriptors"],
-            negative_descriptors=options["negative_descriptors"],
-            year=options["year"],
-            key_style=options["key_style"],
-            symmetrical=options["symmetrical"],
-            force_lora_descriptors=options["force_lora_descriptors"],
-            timing_source=options["engine_timing_source"],
-            auto_timing_fallback=auto_timing_fallback,
-            lora_path=options["lora_path"],
-            device="auto",
-            progress=progress,
-            cancelled=cancelled,
+        inference = infer_audio(
+            inference_audio_path,
+            difficulty_value=options["difficulty"],
+            bias_value=options["timeshift_bias"],
         )
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
         raw_chart = Path(inference["map"]).read_text(encoding="utf-8-sig")
-        log_path = inference.get("log") or inference_path / "inference.log"
+        log_path = inference.get("log") or run["inference_paths"][-1] / "inference.log"
         labels = options.get("descriptors")
         label_text = "未注入" if labels is None else ", ".join(labels) or "空列表"
         negative_labels = options.get("negative_descriptors")
@@ -1112,6 +1172,116 @@ def build_v32_operation(
                 "或关闭 LoRA/显式标签后重试。",
                 log_path=log_path,
             )
+        vocal_anti_leak = {
+            "enabled": options["vocal_gap_fill"],
+            "requested_timeshift_bias": options["timeshift_bias"],
+            "vocal_boost": dict(vocal_boost.report),
+            "vocal_gap_fill": {"enabled": options["vocal_gap_fill"], "inserted_objects": 0},
+            "dropout_inpaint": {"detected_segments": 0, "repaired_segments": 0,
+                                "inserted_objects": 0, "segments": []},
+        }
+        if options["vocal_gap_fill"] and isinstance(vocal_boost.stems.get("vocals"), np.ndarray):
+            gap_feed = run_path / "vocal-gap-feed.wav"
+            write_vocal_gap_feed(
+                vocal_boost.stems,
+                output_path=gap_feed,
+            )
+            vocal_inference = infer_audio(
+                gap_feed,
+                difficulty_value=min(options["difficulty"], 4.5),
+                bias_value=min(1.5, max(options["timeshift_bias"] + .3, .6)),
+                message_prefix="双路人声补洞 · ",
+            )
+            vocal_chart = Path(vocal_inference["map"]).read_text(encoding="utf-8-sig")
+            vocal_parsed = parse_osu(vocal_chart)
+            if vocal_parsed["keys"] != model_keys:
+                raise ValueError(
+                    f"V32 人声补洞输出应为 {model_keys}K，实际为 {vocal_parsed['keys']}K"
+                )
+            main_notes = parse_osu(raw_chart)["notes"]
+            merged_notes, merge_report = merge_vocal_gap_fill(
+                main_notes,
+                vocal_parsed["notes"],
+                vocal_boost.stems["vocals"],
+                vocal_boost.sample_rate,
+                keys=model_keys,
+                bpm=tempo["bpm"],
+                offset_ms=tempo["offset"],
+                division=tempo["division"],
+            )
+            raw_chart = export_osu(
+                merged_notes, model_keys, None, original=raw_chart,
+                version=f"V32 {options['model_variant']} vocal gap-fill",
+            )
+            vocal_anti_leak["vocal_gap_fill"] = merge_report | {
+                "enabled": True,
+                "inference_seconds": vocal_inference.get("elapsed_seconds"),
+                "inference_peak_rss_bytes": vocal_inference.get("peak_rss_bytes"),
+                "timeshift_bias": min(1.5, max(options["timeshift_bias"] + .3, .6)),
+                "difficulty": min(options["difficulty"], 4.5),
+            }
+
+            dropout_rows = detect_abnormal_dropouts(
+                parse_osu(raw_chart)["notes"],
+                decoded_samples,
+                22050,
+                duration_ms=round(len(decoded_samples) * 1000 / 22050),
+                min_gap_ms=3000,
+                max_segments=3,
+            )
+            dropout_report = vocal_anti_leak["dropout_inpaint"]
+            dropout_report["detected_segments"] = len(dropout_rows)
+            current_notes = parse_osu(raw_chart)["notes"]
+            for index, gap in enumerate(dropout_rows):
+                if cancelled():
+                    raise InterruptedError("已取消断片局部自救，原有候选已保留")
+                region_start = max(0, int(gap["core_start_ms"]) - 1000)
+                region_end = min(
+                    round(len(decoded_samples) * 1000 / 22050),
+                    int(gap["core_end_ms"]) + 1000,
+                )
+                if region_end <= region_start:
+                    continue
+                patch = infer_audio(
+                    inference_audio_path,
+                    difficulty_value=options["difficulty"],
+                    bias_value=min(1.5, max(options["timeshift_bias"] + .4, .8)),
+                    start_ms=region_start,
+                    end_ms=region_end,
+                    lookback=0.0,
+                    message_prefix=f"断片自救 {index + 1}/{len(dropout_rows)} · ",
+                )
+                patch_chart = Path(patch["map"]).read_text(encoding="utf-8-sig")
+                patch_parsed = parse_osu(patch_chart)
+                if patch_parsed["keys"] != model_keys:
+                    raise ValueError(
+                        f"断片局部重绘输出应为 {model_keys}K，实际为 {patch_parsed['keys']}K"
+                    )
+                current_notes, splice_report = splice_inpainted_segment(
+                    current_notes,
+                    patch_parsed["notes"],
+                    core_start_ms=int(gap["core_start_ms"]),
+                    core_end_ms=int(gap["core_end_ms"]),
+                )
+                if splice_report.get("inserted_objects"):
+                    raw_chart = export_osu(
+                        current_notes, model_keys, None, original=raw_chart,
+                        version=f"V32 {options['model_variant']} dropout inpaint",
+                    )
+                dropout_report["segments"].append({
+                    **gap,
+                    "context_start_ms": region_start,
+                    "context_end_ms": region_end,
+                    "lookback": 0.0,
+                    "timeshift_bias": min(1.5, max(options["timeshift_bias"] + .4, .8)),
+                    "inference_seconds": patch.get("elapsed_seconds"),
+                    "splice": splice_report,
+                })
+                dropout_report["repaired_segments"] += bool(
+                    splice_report.get("inserted_objects")
+                )
+                dropout_report["inserted_objects"] += splice_report.get("inserted_objects", 0)
+
         raw_chart, hold_repair = sanitize_zero_length_model_holds(
             raw_chart,
             error_context=error_context,
@@ -1354,6 +1524,8 @@ def build_v32_operation(
             "preset": options["preset"],
             "difficulty": options["difficulty"],
             "cfg_scale": options["cfg_scale"],
+            "timeshift_bias": options["timeshift_bias"],
+            "vocal_boost_mode": options["vocal_boost_mode"],
             "timing_source": timing_source,
             "timing_fallback": timing_fallback,
             "timing_generator": (
@@ -1378,6 +1550,10 @@ def build_v32_operation(
                 local_timing
             ),
             "audio_input": "original_source",
+            "inference_audio_input": (
+                "original_source" if vocal_boost.report.get("effective_mode") == "off"
+                else vocal_boost.report.get("effective_mode", "original_source")
+            ),
             "model_keycount": model_keys,
             "target_keys": target_keys,
             "device": inference["device"],
@@ -1394,6 +1570,7 @@ def build_v32_operation(
             "postprocess": postprocess_report,
             "energy_trim": trim_report,
             "energy_source": energy_source,
+            "vocal_anti_leak": vocal_anti_leak,
             "leak_radar": {
                 "enabled": options["leak_radar"],
                 "bookmarks_written": len(leak_radar_report["bookmarks"]),
@@ -1741,6 +1918,7 @@ def register_v32_routes(
     def install_v32_for_project(pid):
         return submit_v32_install()
 
+    @app.post("/api/projects/<pid>/v32/generate")
     @app.post("/api/projects/<pid>/v32-generate")
     def generate_v32(pid):
         payload = request.get_json(silent=True)
