@@ -295,6 +295,11 @@ def test_timing_source_defaults_to_locked_local_context_and_keeps_optional_super
     assert "super_timing_fast_loop=false" in manual
     assert "resnap_events=true" in manual
 
+    local_timing = engine.build_command(
+        **base, device_plan=cpu, timing_source="local_timing",
+    )
+    assert local_timing == manual
+
 
 def test_timing_source_is_validated_and_defaults_to_local_manual():
     options = V32Engine.validate_options(
@@ -319,7 +324,19 @@ def test_timing_source_is_validated_and_defaults_to_local_manual():
         keys=7,
         timing_source="v32_super",
     )
+    local_options = V32Engine.validate_options(
+        model_variant="v32-mini",
+        generation_strategy="native",
+        torosu_density="none",
+        difficulty=5.5,
+        hold_note_ratio=0.3,
+        mania_column_temperature=1.0,
+        lora_path=None,
+        keys=7,
+        timing_source="local_timing",
+    )
     assert super_options["timing_source"] == "v32_super"
+    assert local_options["timing_source"] == "manual"
     assert options["timing_source"] == "manual"
     with pytest.raises(ValueError, match="timing_source"):
         V32Engine.validate_options(

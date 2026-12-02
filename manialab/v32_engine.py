@@ -438,6 +438,8 @@ class V32Engine:
             raise ValueError("当前 V32 版本仅支持固定 year=2024")
         if type(force_lora_descriptors) is not bool:
             raise ValueError("LoRA descriptor 覆盖选项必须为布尔值")
+        if timing_source == "local_timing":
+            timing_source = "manual"
         if timing_source not in ("v32_auto", "v32_super", "manual"):
             raise ValueError("timing_source 必须为 v32_auto、v32_super 或 manual")
         normalized_lora = None
@@ -571,6 +573,8 @@ class V32Engine:
             raise ValueError("当前 V32 版本仅支持固定 year=2024")
         if type(force_lora_descriptors) is not bool:
             raise ValueError("LoRA descriptor 覆盖选项必须为布尔值")
+        if timing_source == "local_timing":
+            timing_source = "manual"
         if timing_source not in ("v32_auto", "v32_super", "manual"):
             raise ValueError("timing_source 必须为 v32_auto、v32_super 或 manual")
         if type(auto_timing_fallback) is not bool or (

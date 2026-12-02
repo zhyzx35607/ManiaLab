@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-02。阶段 #12 当前交付为 `v0.2.0-rc.3` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-02。阶段 #12.5 当前交付版本为 `v0.2.0-rc.4` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；阶段 #12 从 RC2 `main/21355d1` 开始，单一分支 `fix/v020-rc3-local-timing-lora`，单一 worktree。合并后删除分支并保持干净 `main`。
+- 唯一开发目录 `D:\project\ManiaLab`；阶段 #12 从 RC2 `main/21355d1` 开始，RC3 为 `fix/v020-rc3-local-timing-lora`，RC4 单一分支 `fix/v020-rc4-batch-routing`，单一 worktree。合并后删除分支并保持干净 `main`。
 - C 盘停止线 5 GiB；缓存、临时文件、pytest、Playwright、构建与真实歌曲实验均置于 D 盘忽略目录。不提交用户素材、模型或实验产物。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -30,4 +30,10 @@
 - 默认 `auto` 不再注入描述符、负向标签或 `year=2024`；base 模型可显式选原生风格/标签。LoRA 默认抑制标签与年份，只有明确勾选覆盖才注入；零 HitObjects 错误展示模型、LoRA、标签、year、BPM 和保留的 `inference.log` 路径。
 - 默认 Timing 改为本地单红线 `local_timing`，仅保留 `local_timing` / `v32_super` 两个选项；历史 `manual`、`v32_auto` 请求仍兼容。本地 Timing 无需额外确认即可生成，不稳定时温和提示，可编辑/粘贴参考 Timing。
 - 真实《探故知》30 秒 CPU 离线实测：快速分析估计 `300 BPM / 3ms` 且不稳定，经同曲参考谱校正为 `150 BPM / 381ms` 后使用 `local_timing`；单次 `[TIMING]`→`[MAP]` 写谱 `57.406s`，相对 RC1 `24.59×`。7K/10K 各 268 物件 / 168 LN；各保留一条红线，`off_grid=0`、LN 间隙零违规；胶囊 38→2 / 30→0，ZIP CRC 与音频 SHA-256 通过。CPU 峰值 RSS `870,436,864 bytes`。试听和 osu! 实打仍需人工验收。
-- 全量 pytest `2904 passed, 76 skipped, 1 warning`；全量 Playwright `118 passed`。D 盘 workbench ZIP `ManiaLab-0.2.0-rc.3-windows-x64-workbench.zip` 为 `131478129` bytes，SHA-256 `8a5a0a3aac3b76e2d8137d01b39ae06bc47a698f2c3406eaf6f20ad6ea59c5e5`；离线 EXE 与关停 verifier 均通过，EXE SHA-256 `89837022289ab2f1f374c82b5093dae3969aae00cf623a024f8782d64d0592cf`。PR Windows CI、合并、tag CI 与 Pre-Release 待完成。
+- 全量 pytest `2904 passed, 76 skipped, 1 warning`；全量 Playwright `118 passed`。Workbench ZIP `ManiaLab-0.2.0-rc.3-windows-x64-workbench.zip` 为 `131478129` bytes，SHA-256 `8a5a0a3aac3b76e2d8137d01b39ae06bc47a698f2c3406eaf6f20ad6ea59c5e5`；离线 EXE 与关停 verifier 均通过，EXE SHA-256 `89837022289ab2f1f374c82b5093dae3969aae00cf623a024f8782d64d0592cf`。PR #294 已合并，RC3 tag CI 与 Pre-Release 均通过。
+
+## 阶段 #12.5（Workbench RC 4）
+
+- 批量 `/api/batch/generate` 默认 `local_timing`、兼容 `manual` / `v32_auto` 并规范化持久化；负向过滤默认关闭，严格校验及透传 `force_lora_descriptors`，旧批次续跑兼容。V32 引擎将 `local_timing` 映射为单红线 `[TIMING]` → `[MAP]`。
+- 全量 pytest `2912 passed, 76 skipped, 1 warning`；全量 Playwright `119 passed`。新增浏览器 E2E 不 mock 批量生成路由，真实 Flask 批量提交并下载校验有效 `.osz`。
+- `v0.2.0-rc.4` Workbench D 盘构建通过离线 EXE 校验及进程关停校验。

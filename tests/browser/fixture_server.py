@@ -312,6 +312,98 @@ def install_fixture_batch_export(app):
         return dict(id=job['id'], songs=songs)
 
 
+def fixture_v32_inference(app):
+    """Keep V32 routes live while replacing only model inference in browser tests."""
+    engine = app.extensions['v32_engine']
+
+    def status():
+        return {
+            'available': True,
+            'source_available': True,
+            'runtime_available': True,
+            'runtime_error': None,
+            'install_available': False,
+            'host_cuda_available': False,
+            'runtime_needs_cuda': False,
+            'runtime_python': None,
+            'device_override_error': None,
+            'device': {
+                'type': 'cpu', 'name': 'Fixture CPU', 'memory_gib': None,
+                'precision': 'fp32', 'fast_decoder_loop': False,
+            },
+            'models': {
+                variant: {'ready': True, 'revision': f'{variant}-fixture'}
+                for variant in ('v32', 'v32-mini')
+            },
+            'lora': {'loaded': False, 'path': None},
+        }
+
+    def generate(**options):
+        output = Path(options['output_dir'])
+        output.mkdir(parents=True, exist_ok=True)
+        keys = options['keycount']
+        rows = []
+        for index in range(12):
+            lane = index % keys
+            x = round((lane + 0.5) * 512 / keys)
+            timestamp = 500 + index * 500
+            rows.append(f'{x},192,{timestamp},1,0,0:0:0:0:')
+        chart = '\n'.join((
+            'osu file format v14',
+            '',
+            '[General]',
+            'AudioFilename: fixture.wav',
+            'Mode: 3',
+            '',
+            '[Metadata]',
+            'Title: Browser fixture',
+            'Artist: ManiaLab',
+            'Creator: fixture',
+            'Version: V32 inference fixture',
+            '',
+            '[Difficulty]',
+            f'CircleSize: {keys}',
+            'OverallDifficulty: 5',
+            'HPDrainRate: 5',
+            '',
+            '[TimingPoints]',
+            '0,500,4,2,0,70,1,0',
+            '',
+            '[HitObjects]',
+            *rows,
+            '',
+        ))
+        map_path = output / 'fixture.osu'
+        map_path.write_text(chart, encoding='utf-8')
+        log_path = output / 'inference.log'
+        log_path.write_text('Fixture inference; model subprocess replaced.\n', encoding='utf-8')
+        variant = options['model_variant']
+        return {
+            'map': map_path,
+            'log': log_path,
+            'model_variant': variant,
+            'model_revision': f'{variant}-fixture',
+            'device': {
+                'type': 'cpu', 'name': 'Fixture CPU', 'memory_gib': None,
+                'precision': 'fp32', 'fast_decoder_loop': False,
+            },
+            'fast_decoder_loop_active': False,
+            'lora_loaded': False,
+            'lora_path': None,
+            'elapsed_seconds': 0.001,
+            'peak_rss_bytes': 1,
+        }
+
+    engine.status = status
+    engine.generate = generate
+    app.extensions['v32_separator'].status = lambda: {
+        'available': False,
+        'profiles': {},
+        'profile': 'six',
+    }
+    return status
+
+
 def include_fixture_projects_in_recent(projects):
     fixture_ids = tuple(sorted(path.parent.name for path in projects.root.glob('*/state.json')))
     recent = projects.recent
@@ -372,6 +464,21 @@ def main():
         app = create_app(ROOT, work)
         install_fixture_planner(app)
         install_fixture_batch_export(app)
+        original_v32_status = app.extensions['v32_engine'].status
+        original_v32_generate = app.extensions['v32_engine'].generate
+        original_separator_status = app.extensions['v32_separator'].status
+        @app.post('/__fixture/enable-v32-inference')
+        def enable_v32_inference():
+            app.extensions['v32_engine'].status = fixture_v32_inference(app)
+            return {'enabled': True}
+
+        @app.post('/__fixture/disable-v32-inference')
+        def disable_v32_inference():
+            app.extensions['v32_engine'].status = original_v32_status
+            app.extensions['v32_engine'].generate = original_v32_generate
+            app.extensions['v32_separator'].status = original_separator_status
+            return {'enabled': False}
+
         projects = app.extensions['projects']
         pid, folder = projects.create()
         with wave.open(str(folder / 'files/synthetic.wav'), 'wb') as output:
