@@ -58,6 +58,11 @@ from .v32_vocal_fusion import (
     splice_inpainted_segment,
 )
 from .v32_structure_arc import analyze_structure_arc, add_kiai_timing_points
+from .v32_phrase_composer import (
+    compose_ranked_phrases,
+    measure_release_metrics,
+    repair_release_handovers,
+)
 
 
 DIVISIONS = (3, 4, 6, 8, 12, 16, 48)
@@ -85,6 +90,7 @@ _ALLOWED_PAYLOAD = {
     "vocal_boost_mode",
     "vocal_gap_fill",
     "ranked_polish_mode",
+    "pattern_composer_mode",
     "auto_kiai",
     "symmetrical",
     "star_lock_enabled",
@@ -354,6 +360,21 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     ranked_polish_mode = payload.get("ranked_polish_mode", "balanced")
     if ranked_polish_mode not in ("off", "balanced", "release_focus"):
         raise ValueError("Ranked 放手精雕模式必须为 off、balanced 或 release_focus")
+    pattern_composer_mode = payload.get("pattern_composer_mode")
+    composer_legacy_modes = {
+        "off": "v32_raw",
+        "balanced": "ranked_composer",
+        "release_focus": "release_composer",
+    }
+    if pattern_composer_mode is None:
+        pattern_composer_mode = composer_legacy_modes[ranked_polish_mode]
+    if pattern_composer_mode not in ("ranked_composer", "release_composer", "v32_raw"):
+        raise ValueError(
+            "pattern_composer_mode 必须为 ranked_composer、release_composer 或 v32_raw"
+        )
+    ranked_polish_mode = {value: key for key, value in composer_legacy_modes.items()}[
+        pattern_composer_mode
+    ]
     auto_kiai = payload.get("auto_kiai", True)
     if type(auto_kiai) is not bool:
         raise ValueError("自动 Kiai 选项必须为布尔值")
@@ -427,6 +448,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     options["vocal_boost_mode"] = vocal_boost_mode
     options["vocal_gap_fill"] = vocal_gap_fill
     options["ranked_polish_mode"] = ranked_polish_mode
+    options["pattern_composer_mode"] = pattern_composer_mode
     options["auto_kiai"] = auto_kiai
     return options, timing_confirmed
 
@@ -701,85 +723,78 @@ def _apply_structure_motif_links(
     return result, report
 
 
-def _ranked_note_polish(
+def _compose_ranked_phrase_chart(
     notes,
     *,
     options: dict,
-    vocal_samples,
-    drum_samples,
-    sample_rate: int,
     tempo: dict,
     timing_points: list[str],
     keycount: int,
+    stems: dict,
+    sample_rate: int,
+    structure_report: dict,
 ) -> tuple[list, dict]:
-    from .v32_ergonomics import apply_ranked_ergonomics
-    from .v32_release_sculptor import sculpt_ranked_releases
-
-    original = list(notes)
-    sculpted, release_report = sculpt_ranked_releases(
-        original,
+    composed, report = compose_ranked_phrases(
+        notes,
         keys=keycount,
         bpm=tempo["bpm"],
         offset_ms=tempo["offset"],
         division=tempo["division"],
-        timing_points=timing_points,
-        mode=options["ranked_polish_mode"],
-        allow_fl_n=options["torosu_ln_mode"] == "fln",
-    )
-    if options["ranked_polish_mode"] == "off":
-        validation = validate(sculpted, keycount)
-        if not validation["valid"]:
-            raise ValueError("Ranked 精雕关闭时输入谱仍存在轨道冲突")
-        release_report.update({
-            "status": "disabled",
-            "ergonomics": {"enabled": False, "reason": "ranked_polish_off"},
-            "anti_capsule": {"enabled": False, "reason": "ranked_polish_off"},
-            "final_validation": {
-                "valid": validation["valid"],
-                "same_lane_overlaps": validation["issue_count"],
-                "objects": validation["notes"],
-                "ln": validation["ln"],
-            },
-        })
-        return sculpted, release_report
-
-    ergonomic_notes, ergonomic_report = apply_ranked_ergonomics(
-        sculpted,
-        keys=keycount,
-        bpm=tempo["bpm"],
-        division=tempo["division"],
-        offset_ms=tempo["offset"],
-        vocal_samples=vocal_samples,
-        drum_samples=drum_samples,
+        mode=options["pattern_composer_mode"],
+        stems=stems,
         sample_rate=sample_rate,
-        meter=tempo.get("meter", 4),
+        timing_points=timing_points,
+        structure_report=structure_report,
+        preserve_fln=(options["torosu_ln_mode"] == "fln"
+                      or options["pattern_composer_mode"] == "v32_raw"),
     )
-    identities_before = sorted((note.id, note.start, note.end) for note in sculpted)
-    identities_after = sorted((note.id, note.start, note.end) for note in ergonomic_notes)
-    if len(ergonomic_notes) != len(original) or identities_before != identities_after:
-        raise ValueError("Ranked 人体工学重排改变了音符起止时间或数量")
     from .anti_capsule import reduce_capsules
 
-    polished, capsule_report = reduce_capsules(
-        ergonomic_notes,
-        keycount,
-        mode=options["anti_capsule_mode"],
+    anti_mode = (
+        "off" if options["pattern_composer_mode"] == "v32_raw"
+        else options["anti_capsule_mode"]
     )
-    validation = validate(polished, keycount)
+    composed, capsule_report = reduce_capsules(composed, keycount, mode=anti_mode)
+    composed, handover_report = repair_release_handovers(
+        composed, keys=keycount, bpm=tempo["bpm"], offset_ms=tempo["offset"],
+        timing_points=timing_points, division=tempo["division"],
+        preserve_fln=(options["torosu_ln_mode"] == "fln"
+                      or options["pattern_composer_mode"] == "v32_raw"),
+    )
+    final_capsule_report = capsule_report
+    final_handover_report = {"lane_handover_repairs": 0, "shortened_lns": 0}
+    preserve_releases = (
+        options["torosu_ln_mode"] == "fln"
+        or options["pattern_composer_mode"] == "v32_raw"
+    )
+    for _attempt in range(2):
+        _unchanged, final_capsule_audit = reduce_capsules(
+            composed, keycount, mode="off",
+        )
+        if anti_mode == "off" or not final_capsule_audit["pill_pairs_after"]:
+            break
+        composed, final_capsule_report = reduce_capsules(composed, keycount, mode="strong")
+        composed, final_handover_report = repair_release_handovers(
+            composed, keys=keycount, bpm=tempo["bpm"], offset_ms=tempo["offset"],
+            timing_points=timing_points, division=tempo["division"],
+            preserve_fln=preserve_releases,
+        )
+    _unchanged, final_capsule_audit = reduce_capsules(composed, keycount, mode="off")
+    validation = validate(composed, keycount)
     if not validation["valid"]:
-        raise ValueError("Ranked 精雕产生轨道冲突：" + validation["issues"][0])
-    report = {
-        **release_report,
-        "ergonomics": ergonomic_report,
-        "anti_capsule": capsule_report,
-        "final_validation": {
-            "valid": validation["valid"],
-            "same_lane_overlaps": validation["issue_count"],
-            "objects": validation["notes"],
-            "ln": validation["ln"],
-        },
+        raise ValueError("Ranked 乐句编排产生轨道冲突：" + validation["issues"][0])
+    report["anti_capsule"] = capsule_report
+    report["post_capsule_handover"] = handover_report
+    report["final_anti_capsule"] = final_capsule_report
+    report["final_capsule_audit"] = final_capsule_audit
+    report["final_handover"] = final_handover_report
+    report["final_validation"] = {
+        "valid": validation["valid"],
+        "same_lane_overlaps": validation["issue_count"],
+        "objects": validation["notes"],
+        "ln": validation["ln"],
     }
-    return polished, report
+    return composed, report
 
 
 def _apply_paragraph_guard(
@@ -1602,15 +1617,35 @@ def build_v32_operation(
                 22050,
                 converted_notes,
             )
-            reference_parts = sections(reference)
-            reference_parts["Editor"] = _set_field(
-                reference_parts.get("Editor", []),
-                "Bookmarks",
-                ",".join(map(str, leak_radar_report["bookmarks"])),
-            )
-            reference = _format_sections(reference_parts)
         else:
             leak_radar_report = {"bookmarks": [], "threshold_rms": 0.0, "examined_gaps": 0}
+        section_bookmarks = [
+            int(round(segment["start_ms"]))
+            for segment in structure_arc.get("segments", [])[1:]
+            if isinstance(segment.get("start_ms"), (int, float))
+            and 0 < segment["start_ms"] < structure_arc.get("duration_ms", 0)
+        ]
+        reference_parts = sections(reference)
+        editor_values = []
+        for line in reference_parts.get("Editor", []):
+            key, delimiter, value = line.partition(":")
+            if delimiter and key.strip().casefold() == "bookmarks":
+                editor_values.extend(
+                    int(item) for item in value.split(",")
+                    if item.strip().isdigit()
+                    and 0 < int(item.strip()) < structure_arc.get("duration_ms", 0)
+                )
+        all_bookmarks = sorted(set(
+            editor_values + section_bookmarks + leak_radar_report["bookmarks"]
+        ))
+        bookmark_limit = 3 if round(len(decoded_samples) * 1000 / 22050) <= 60_000 else 10
+        if len(all_bookmarks) > bookmark_limit:
+            preferred = sorted(set(section_bookmarks + leak_radar_report["bookmarks"]))
+            all_bookmarks = sorted(set(preferred[:bookmark_limit]))
+        reference_parts["Editor"] = _set_field(
+            reference_parts.get("Editor", []), "Bookmarks", ",".join(map(str, all_bookmarks)),
+        )
+        reference = _format_sections(reference_parts)
         output_text = export_osu(
             converted_notes,
             target_keys,
@@ -1646,15 +1681,15 @@ def build_v32_operation(
                     + (f" · {options['preset']}" if options["preset"] else "")
                 ),
             )
-        notes, ranked_polish_report = _ranked_note_polish(
+        notes, ranked_polish_report = _compose_ranked_phrase_chart(
             notes,
             options=options,
-            vocal_samples=vocal_boost.stems.get("vocals"),
-            drum_samples=vocal_boost.stems.get("drums"),
+            stems=vocal_boost.stems,
             sample_rate=vocal_boost.sample_rate,
             tempo=tempo,
             timing_points=red_timing_points,
             keycount=target_keys,
+            structure_report=structure_arc,
         )
         if ranked_polish_report["anti_capsule"].get("enabled", True):
             postprocess_report["anti_capsule"] = ranked_polish_report["anti_capsule"]
@@ -1663,6 +1698,7 @@ def build_v32_operation(
             target_keys,
             None,
             original=reference,
+            bookmarks=all_bookmarks,
             version=(
                 f"V32 {options['model_variant']} · {strategy}"
                 + (f" · {options['preset']}" if options["preset"] else "")
@@ -1688,6 +1724,11 @@ def build_v32_operation(
             tempo,
             timing_points=red_timing_points,
         )
+        ranked_polish_report["release_metrics"] = measure_release_metrics(
+            notes, bpm=tempo["bpm"], timing_points=red_timing_points,
+            offset_ms=tempo["offset"],
+        )
+        ranked_polish_report["off_grid"] = report["grid"]["off_grid"]
         if not local_timing:
             report["grid"].update({
                 "native_timing": True,
@@ -1741,6 +1782,7 @@ def build_v32_operation(
             "timeshift_bias": options["timeshift_bias"],
             "vocal_boost_mode": options["vocal_boost_mode"],
             "ranked_polish_mode": options["ranked_polish_mode"],
+            "pattern_composer_mode": options["pattern_composer_mode"],
             "auto_kiai_enabled": options["auto_kiai"],
             "timing_source": timing_source,
             "timing_fallback": timing_fallback,
@@ -1749,6 +1791,7 @@ def build_v32_operation(
             ),
             "timing_points": len(red_timing_points),
             "ranked_structure_arc": structure_arc,
+            "structure_bookmarks": section_bookmarks,
             "auto_kiai": kiai_report,
             "key_style": options["key_style"],
             "descriptors": (
@@ -1939,15 +1982,15 @@ def build_v32_operation(
                             + (f" · {options['preset']}" if options["preset"] else "")
                         ),
                     )
-                target_ranked_polish, target_ranked_polish_report = _ranked_note_polish(
+                target_ranked_polish, target_ranked_polish_report = _compose_ranked_phrase_chart(
                     target_notes,
                     options=options,
-                    vocal_samples=vocal_boost.stems.get("vocals"),
-                    drum_samples=vocal_boost.stems.get("drums"),
+                    stems=vocal_boost.stems,
                     sample_rate=vocal_boost.sample_rate,
                     tempo=tempo,
                     timing_points=red_timing_points,
                     keycount=target_keys,
+                    structure_report=structure_arc,
                 )
                 if target_ranked_polish_report["anti_capsule"].get("enabled", True):
                     target_postprocess_report["anti_capsule"] = target_ranked_polish_report["anti_capsule"]
@@ -1956,6 +1999,7 @@ def build_v32_operation(
                     target_keys,
                     None,
                     original=reference,
+                    bookmarks=all_bookmarks,
                     version=(
                         f"V32 {options['model_variant']} · {strategy}"
                         + (f" · {options['preset']}" if options["preset"] else "")
@@ -1979,6 +2023,11 @@ def build_v32_operation(
                     tempo,
                     timing_points=red_timing_points,
                 )
+                target_ranked_polish_report["release_metrics"] = measure_release_metrics(
+                    target_notes, bpm=tempo["bpm"], timing_points=red_timing_points,
+                    offset_ms=tempo["offset"],
+                )
+                target_ranked_polish_report["off_grid"] = target_report["grid"]["off_grid"]
                 if not local_timing:
                     target_report["grid"].update({
                         "native_timing": True,

@@ -147,7 +147,7 @@ def test_verified_demucs_stems_are_cached_and_mixed_separately_from_original(
     assert first.report["cache_hit"] is False
     assert first.report["separation_seconds"] == 2.75
     assert set(first.stems) == {"vocals", "drums", "bass", "other"}
-    expected_mono = 1.35 * .4 + .55 * .1 + .45 * .2 + .45 * .3
+    expected_mono = 1.35 * .4 + .50 * .1 + .15 * .2 + .65 * .3
     rate, mixed = wavfile.read(first.inference_path)
     assert rate == 22050 and mixed.shape == (22050, 2) and mixed.dtype == np.int16
     normalized = mixed.astype(np.float32) / 32767
@@ -163,6 +163,31 @@ def test_verified_demucs_stems_are_cached_and_mixed_separately_from_original(
     assert second.inference_path == first.inference_path
     assert len(worker_calls) == 1
     assert second.stems["vocals"].shape == (22050,)
+
+
+def test_demucs_mix_uses_independent_piano_instead_of_double_counting_other():
+    stems = {
+        "vocals": np.full(8, 0.4, dtype=np.float32),
+        "drums": np.full(8, 0.1, dtype=np.float32),
+        "bass": np.full(8, 0.2, dtype=np.float32),
+        "other": np.full(8, 0.3, dtype=np.float32),
+        "piano": np.full(8, 0.5, dtype=np.float32),
+    }
+
+    mixed = boost._mix_demucs(stems)
+
+    assert np.allclose(mixed, 1.35 * 0.4 + 0.50 * 0.1 + 0.15 * 0.2 + 0.65 * 0.5)
+
+
+def test_demucs_mix_rejects_an_independent_piano_with_a_different_length():
+    stems = {
+        name: np.ones(8, dtype=np.float32)
+        for name in boost.SOURCES
+    }
+    stems["piano"] = np.ones(7, dtype=np.float32)
+
+    with pytest.raises(ValueError, match="piano 声部无效或长度不一致"):
+        boost._mix_demucs(stems)
 
 
 def test_vocal_gap_feed_uses_vocals_and_drums_and_writes_pcm16_wav(tmp_path):

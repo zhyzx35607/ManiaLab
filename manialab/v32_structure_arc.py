@@ -9,6 +9,7 @@ import numpy as np
 
 
 _STEM_NAMES = ("vocals", "drums", "bass", "other")
+_TEXTURE_NAMES = ("vocals", "piano_melody", "kick", "snare")
 _ROLE_NAMES = ("intro", "verse", "pre_chorus", "chorus", "interlude", "outro")
 _KIAI_ON = ("-100", "4", "2", "0", "100", "0", "1")
 _KIAI_OFF = ("-100", "4", "2", "0", "100", "0", "0")
@@ -86,6 +87,8 @@ def _valid_stems(stems, *, sample_rate: int) -> tuple[dict[str, np.ndarray], str
         return None
     try:
         decoded = {name: _audio_mono(stems[name], name=f"Demucs {name}") for name in _STEM_NAMES}
+        if "piano" in stems:
+            decoded["piano"] = _audio_mono(stems["piano"], name="Demucs piano")
     except (TypeError, ValueError):
         return None
     lengths = {len(audio) for audio in decoded.values()}
@@ -150,6 +153,116 @@ def _window_rms(audio: np.ndarray, sample_rate: int, start_ms: float, end_ms: fl
     if not chunk.size:
         return 0.0
     return float(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))))
+
+
+def _window_band_rms(
+    audio: np.ndarray,
+    sample_rate: int,
+    start_ms: float,
+    end_ms: float,
+    low_hz: float,
+    high_hz: float,
+) -> float:
+    left = max(0, min(len(audio), int(math.floor(start_ms * sample_rate / 1000))))
+    right = max(left, min(len(audio), int(math.ceil(end_ms * sample_rate / 1000))))
+    chunk = audio[left:right]
+    if not chunk.size:
+        return 0.0
+    spectrum = np.fft.rfft(chunk.astype(np.float64, copy=False))
+    frequencies = np.fft.rfftfreq(len(chunk), 1.0 / sample_rate)
+    mask = (frequencies >= low_hz) & (frequencies <= min(high_hz, sample_rate / 2))
+    if not mask.any():
+        return 0.0
+    return float(np.sqrt(np.sum(np.square(np.abs(spectrum[mask]))) / (len(chunk) ** 2)))
+
+
+def _texture_vector(window: dict) -> np.ndarray:
+    feature = window["features"]
+    return np.asarray([feature.get(f"{name}_rms", 0.0) for name in _TEXTURE_NAMES],
+                      dtype=np.float64)
+
+
+def _texture_novelty(windows: list[dict]) -> np.ndarray:
+    if len(windows) < 2:
+        return np.empty(0, dtype=np.float64)
+    matrix = np.stack([_texture_vector(window) for window in windows])
+    scales = np.percentile(matrix, 80, axis=0)
+    scales = np.maximum(scales, np.maximum(matrix.max(axis=0) * 0.03, 1e-8))
+    levels = np.log1p(matrix / scales)
+    totals = matrix.sum(axis=1, keepdims=True)
+    shares = np.divide(matrix, totals, out=np.zeros_like(matrix), where=totals > 1e-10)
+    level_change = np.mean(np.abs(np.diff(levels, axis=0)), axis=1)
+    share_change = np.mean(np.abs(np.diff(shares, axis=0)), axis=1)
+    return 0.72 * level_change + 0.28 * share_change
+
+
+def _macro_boundaries(windows: list[dict]) -> list[int]:
+    """Return window indexes for texture-driven, bar-aligned large sections."""
+    if len(windows) < 2:
+        return []
+    novelty = _texture_novelty(windows)
+    if not novelty.size or float(novelty.max(initial=0.0)) <= 1e-7:
+        return []
+    total_bars = max(0.0, windows[-1]["end_bar"] - windows[0]["start_bar"])
+    min_bars = 8.0 if total_bars >= 24 else max(2.0, min(8.0, total_bars / 3.0))
+    max_boundaries = min(10, max(0, int(total_bars // min_bars) - 1))
+    if max_boundaries <= 0:
+        return []
+    positive = novelty[novelty > 1e-7]
+    median = float(np.median(positive)) if positive.size else 0.0
+    cutoff = max(0.005, median * 0.1, float(novelty.max()) * 0.03)
+    candidates = []
+    for edge, value in enumerate(novelty, start=1):
+        left = novelty[edge - 2] if edge > 1 else -math.inf
+        right = novelty[edge] if edge < len(novelty) else -math.inf
+        local_peak = value >= left and value >= right
+        strong_change = value >= float(novelty.max()) * 0.75
+        if value < cutoff or not (local_peak or strong_change):
+            continue
+        boundary_bar = windows[edge]["start_bar"]
+        if (boundary_bar - windows[0]["start_bar"] >= min_bars
+                and windows[-1]["end_bar"] - boundary_bar >= min_bars):
+            candidates.append((float(value), edge, boundary_bar))
+    candidates.sort(reverse=True)
+    chosen: list[tuple[float, int, float]] = []
+    for candidate in candidates:
+        if any(abs(candidate[2] - row[2]) + 1e-8 < min_bars for row in chosen):
+            continue
+        chosen.append(candidate)
+        if len(chosen) >= max_boundaries:
+            break
+    return sorted(row[1] for row in chosen)
+
+
+def _merge_macro_windows(windows: list[dict], boundary_indexes: list[int]) -> list[dict]:
+    edges = [0, *boundary_indexes, len(windows)]
+    macros = []
+    for left, right in zip(edges, edges[1:]):
+        group = windows[left:right]
+        if not group:
+            continue
+        feature_names = set().union(*(row["features"] for row in group))
+        features = {
+            name: round(float(np.mean([row["features"].get(name, 0.0) for row in group])), 7)
+            for name in feature_names
+        }
+        vector = np.mean(np.stack([row["feature_vector"] for row in group]), axis=0)
+        macros.append({
+            "start_ms": group[0]["start_ms"],
+            "end_ms": group[-1]["end_ms"],
+            "duration_ms": group[-1]["end_ms"] - group[0]["start_ms"],
+            "bars": round(group[-1]["end_bar"] - group[0]["start_bar"], 4),
+            "start_bar": group[0]["start_bar"],
+            "end_bar": group[-1]["end_bar"],
+            "window_count": len(group),
+            "start_redline_index": group[0]["redline_index"],
+            "end_redline_index": group[-1]["redline_index"],
+            "meter": group[0]["meter"],
+            "features": features,
+            "feature_vector": vector,
+        })
+    _classify_windows(macros)
+    return macros
 
 
 def _cosine(left: np.ndarray, right: np.ndarray) -> float:
@@ -284,13 +397,12 @@ def analyze_structure_arc(
     bars_per_window: int = 4,
     motif_similarity_threshold: float = 0.965,
 ) -> dict:
-    """Describe a song as bar-aligned sections using four stems or mix RMS.
+    """Describe large texture-change sections using stems or mix RMS.
 
     The function never edits TimingPoints. Meter/period changes restart the bar
     phase at each authored red line so all boundaries remain on the source map's
-    original clock. Four-bar windows are classified individually; a final short
-    tail is reported with its measured fractional bar count instead of inventing
-    a red line or extending analysis beyond the audio.
+    original clock. Four-bar windows sample texture novelty; only separated
+    high-novelty changes become reported macro-section boundaries.
     """
     if type(sample_rate) is not int or sample_rate <= 0:
         raise ValueError("sample_rate 必须为正整数")
@@ -341,32 +453,71 @@ def analyze_structure_arc(
                 for name in _STEM_NAMES
             }
             total = math.sqrt(sum(value * value for value in values.values()))
-            vector = np.asarray([values[name] for name in _STEM_NAMES], dtype=np.float64)
+            if "piano" in stem_map:
+                piano_melody = _window_rms(
+                    stem_map["piano"], sample_rate,
+                    window["start_ms"], window["end_ms"],
+                )
+            else:
+                piano_melody = _window_band_rms(
+                    stem_map["other"], sample_rate,
+                    window["start_ms"], window["end_ms"], 250.0, 5000.0,
+                )
+                if piano_melody <= 1e-8:
+                    piano_melody = values["other"]
+            kick = _window_band_rms(
+                stem_map["drums"], sample_rate,
+                window["start_ms"], window["end_ms"], 30.0, 150.0,
+            )
+            snare = _window_band_rms(
+                stem_map["drums"], sample_rate,
+                window["start_ms"], window["end_ms"], 200.0, 4500.0,
+            )
+            if kick <= 1e-8:
+                kick = values["drums"] * 0.5
+            if snare <= 1e-8:
+                snare = values["drums"] * 0.5
+            texture = {
+                "vocals": values["vocals"],
+                "piano_melody": piano_melody,
+                "kick": kick,
+                "snare": snare,
+            }
+            vector = np.asarray([texture[name] for name in _TEXTURE_NAMES], dtype=np.float64)
         else:
             mix_rms = _window_rms(mix, sample_rate,
                                    window["start_ms"], window["end_ms"])
             total = mix_rms
-            values = {"mix_rms": mix_rms}
-            vector = np.asarray([mix_rms], dtype=np.float64)
+            values = {"mix_rms": mix_rms, "vocals_rms": 0.0, "drums_rms": 0.0}
+            texture = {"vocals": 0.0, "piano_melody": mix_rms, "kick": 0.0, "snare": 0.0}
+            vector = np.asarray([texture[name] for name in _TEXTURE_NAMES], dtype=np.float64)
         window["features"] = {**{
             (name if name.endswith("_rms") else f"{name}_rms"): round(value, 7)
             for name, value in values.items()
+        }, **{
+            f"{name}_rms": round(value, 7) for name, value in texture.items()
         },
                               "total_rms": round(total, 7)}
         window["feature_vector"] = vector
 
     _classify_windows(windows)
+    kiai_windows = [
+        {key: window[key] for key in ("start_ms", "end_ms", "role")}
+        for window in windows
+    ]
+    boundary_indexes = _macro_boundaries(windows)
+    macro_windows = _merge_macro_windows(windows, boundary_indexes)
     report_windows = []
-    for window in windows:
+    for window in macro_windows:
         row = {key: value for key, value in window.items()
                if key not in {"feature_vector"}}
         report_windows.append(row)
     # Repeated-section candidates are only advisory. The route may send the
     # high-confidence pair to v32_motifs, which still applies its onset/column
     # collision safety gates before making any chart change.
-    links = _motif_links(windows, threshold=motif_similarity_threshold)
+    links = _motif_links(macro_windows, threshold=motif_similarity_threshold)
     return {
-        "algorithm": "ranked_structure_arc_v1",
+        "algorithm": "ranked_structure_arc_v2_texture_change_points",
         "audio_source": source,
         "sample_rate": sample_rate,
         "duration_ms": round(duration, 3),
@@ -378,6 +529,9 @@ def analyze_structure_arc(
             for point in redlines
         ],
         "segments": report_windows,
+        "kiai_segments": kiai_windows,
+        "texture_change_boundaries": [round(macro_windows[index]["start_ms"], 3)
+                                       for index in range(1, len(macro_windows))],
         "motif_links": links,
         "classification_roles": list(_ROLE_NAMES),
         "timing_modified": False,
@@ -423,6 +577,41 @@ def _kiai_bar_lines(redlines, time_ms: float, *, start: bool) -> int:
     return round(offset + index * bar_ms)
 
 
+def _bars_between(redlines, start_ms: float, end_ms: float) -> float | None:
+    if end_ms <= start_ms:
+        return 0.0
+    clocks = []
+    for row in redlines:
+        try:
+            offset = float(row["offset_ms"])
+            bar_ms = float(row["beat_ms"]) * int(row["meter"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(offset) and math.isfinite(bar_ms) and bar_ms > 0:
+            clocks.append((offset, bar_ms))
+    clocks.sort()
+    if not clocks:
+        return None
+    bars = 0.0
+    cursor = start_ms
+    while cursor < end_ms - 1e-8:
+        active = None
+        next_offset = end_ms
+        for offset, bar_ms in clocks:
+            if offset <= cursor:
+                active = (offset, bar_ms)
+            elif offset < next_offset:
+                next_offset = offset
+        if active is None:
+            active = clocks[0]
+        stop = min(end_ms, next_offset)
+        if stop <= cursor:
+            stop = end_ms
+        bars += (stop - cursor) / active[1]
+        cursor = stop
+    return bars
+
+
 def add_kiai_timing_points(timing_points, structure_report, *, enabled: bool = True) -> tuple[list[str], dict]:
     """Add standard Kiai inherited points at chorus boundaries, idempotently.
 
@@ -454,7 +643,7 @@ def add_kiai_timing_points(timing_points, structure_report, *, enabled: bool = T
     if not isinstance(redlines, list):
         raise ValueError("段落结构报告的 redlines 必须为列表")
     skipped_unaligned = 0
-    segments = structure_report.get("segments")
+    segments = structure_report.get("kiai_segments", structure_report.get("segments"))
     if not isinstance(segments, list):
         raise ValueError("段落结构报告缺少 segments 列表")
     for segment in segments:
@@ -480,8 +669,13 @@ def add_kiai_timing_points(timing_points, structure_report, *, enabled: bool = T
         intervals.append((start, end))
     intervals.sort()
     merged: list[list[float]] = []
+    bridged_gaps = []
     for start, end in intervals:
-        if merged and start <= merged[-1][1] + 0.01:
+        gap_bars = _bars_between(redlines, merged[-1][1], start) if merged else None
+        if merged and (start <= merged[-1][1] + 0.01
+                       or (gap_bars is not None and gap_bars <= 4.0 + 1e-8)):
+            if gap_bars is not None and start > merged[-1][1] + 0.01:
+                bridged_gaps.append(round(gap_bars, 4))
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
@@ -513,6 +707,8 @@ def add_kiai_timing_points(timing_points, structure_report, *, enabled: bool = T
         "inserted_points": len(inserted),
         "preserved_redlines": redline_count,
         "skipped_unaligned_segments": skipped_unaligned,
+        "bridged_short_gaps": len(bridged_gaps),
+        "bridged_gap_bars": bridged_gaps,
         "intervals": [
             {"start_ms": round(start, 3), "end_ms": round(end, 3)}
             for start, end in merged

@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-03。阶段 #14 当前目标版本为 `v0.2.0-rc.6` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-04。阶段 #15 当前目标版本为 `v0.2.0-rc.7` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；阶段 #14 基于 `main/1b8b28a` 的唯一分支 `feat/v020-rc6-ranked-sculpt`，单一 worktree。合并后删除分支并保持干净 `main`。
+- 唯一开发目录 `D:\project\ManiaLab`；阶段 #15 基于 `main/7dfce10` 的唯一分支 `feat/v020-rc7-phrase-composer`，单一 worktree。合并后删除分支并保持干净 `main`。
 - C 盘停止线 5 GiB；缓存、临时文件、pytest、Playwright、构建与真实歌曲实验均置于 D 盘忽略目录。不提交用户素材、模型或实验产物。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -53,4 +53,15 @@
 - 放手 LN 精雕、四声部段落蓝图/Kiai、副歌重复形状安全联动、纯 vocals F0 与 6–10K 人体工学护栏落地；新增真实 RC5 三分支零长 LN、变速 Timing、单曲/批量导出回归。
 - 《探故知》真实 30 秒离线 CPU A/B：RC5 基线 7K/10K 各 301 音 / 184 LN；RC6 7K/10K 各 287 音 / 202 LN，分离缓存命中；主路 `80.282s`、纯人声补洞 `40.188s`，进程树峰值约 `1.224 GB` / `1.159 GB`。推算整曲约 8.7 分钟，未跑整曲。
 - RC6 四声部识别 1 段高潮并导出小节线对齐 Kiai 绿线（`25981–29181ms`）；7K F0 重排 16 组、人体工学总移轨 21 音、放手尾端 7 次 Tap-on-Release / 35 次拍线整理 / 12 次重叠修复 / 15 组阶梯；10K 对应 30 组 / 40 音 / 9 次 / 38 次 / 4 次 / 17 组。四谱 `off_grid=0`、LN 间隙/同轨冲突零违规，真实 OSZ CRC 与原音频 SHA-256 通过。最终 OSZ `1313173` bytes，SHA-256 `4149762a638ca1d90801588280689dd89bb490b027269bc6276c20bf4deeeb1e`；报告与 OSZ 位于忽略目录 `workspace_exp/rc6-real-music-20261203/`。
-- 全量 pytest `3019 passed, 76 skipped, 1 warning`；全量 Playwright `120 passed`，最终改动后真实 Flask/Playwright Kiai + 原音频 E2E 与双视口几何 `2 passed`。Workbench 最终代码本机便携构建、离线 EXE 与关停校验通过；ZIP `131579728` bytes，SHA-256 `e4ba56ba0bb43c0027d79bcc94ca11f004e8e684ecde9f74cf1c75ab98472cf1`，profile/文件清单校验确认含 V32 安装器且不含 Demucs 权重。PR/tag Windows CI 与 RC6 Pre-Release 待完成。
+- 全量 pytest `3019 passed, 76 skipped, 1 warning`；全量 Playwright `120 passed`，最终改动后真实 Flask/Playwright Kiai + 原音频 E2E 与双视口几何 `2 passed`。Workbench 最终代码本机便携构建、离线 EXE 与关停校验通过；ZIP `131579728` bytes，SHA-256 `e4ba56ba0bb43c0027d79bcc94ca11f004e8e684ecde9f74cf1c75ab98472cf1`，profile/文件清单校验确认含 V32 安装器且不含 Demucs 权重。RC6 PR/tag Windows CI 与 Pre-Release 已完成。
+
+## 阶段 #15（Workbench RC 7）
+
+- 新增乐句级 `pattern_composer_mode`（默认 `ranked_composer`，兼容旧 `ranked_polish_mode`）贯穿单曲、批量、续跑和前端；新增鼓组重拍补强、双手声部角色、4+4 镜像、音高引导与异轨接力。Demucs 混音权重调整为 vocals 1.35 / piano-melody 0.65 / drums 0.50 / bass 0.15，纯音乐以 other/piano + drums 驱动。
+- 段落改由四维声部纹理变点生成稀疏 Bookmarks，保留细粒度高潮检测并桥接不超过 4 小节的 Kiai 短谷。编排后执行减胶囊、放手接力修复、最小 LN 间隙、结构与拍格校验；FLN 保留原 LN 起止。
+- 最终离线《探故知》30 秒 RC6 vs RC7 A/B（150 BPM / offset 381ms / division 12，复用缓存 Demucs stems）：指标顺序为 tap-on-release / sync-release / ≥1 拍 LN / 0.25 拍 LN。7K RC6 `39.1/33.2/20.8/16.8%`；RC7 ranked `81.2/57.0/80.5/0.0%`，release `81.9/57.7/81.2/0.0%`。10K RC6 `39.6/34.7/21.3/16.8%`；RC7 ranked `87.5/70.5/86.9/0.0%`，release `87.5/69.3/86.9/0.0%`。四种图 `off_grid=0`、最终 anti-capsule pill `0`、最大同时按键 6，30 秒各 1 条蓝线 / 1 段 Kiai。新图和弦时刻数为单/双/三+ `117/47/29`；mrep4 同节奏槽镜像 `2/21=9.5%`，覆盖偏低，明确保留此限制。
+- 最终 A/B `.osz` 覆盖旧中间包：`workspace_exp/rc7-real-music-20261203/Tan Gu Zhi - RC6 vs RC7 Phrase Composer 30s.osz`，`1,317,001` bytes，SHA-256 `ce01c52e9ff5d1e16ad1bd5d37e409ae780ea60a95e44b07df5f1ea08edf443c`；ZIP CRC 通过，原音频 SHA-256 `6032b59c8331054c226e7d3afc61d15863a78e9ad1dbbb4ed229600c739ebff0` 不变。
+- 最终全量 pytest `3040 passed, 76 skipped, 1 warning`；最终全量 Playwright `120 passed`，真实 Flask 单曲/批量 E2E、原音频哈希与 Bookmarks/Kiai 校验均通过。
+- 离线真实《探故知》30 秒 A/B，150 BPM / offset 381ms / division 12，缓存分轨复用、未重跑推理：指标顺序为 tap-on-release / sync-release / ≥1 拍 LN / 0.25 拍 LN。7K RC6 `39.1/33.2/20.8/16.8%`；RC7 ranked `86.6/57.0/85.2/0.0%`，release `86.6/56.4/85.2/0.0%`。10K RC6 `39.6/34.7/21.3/16.8%`；RC7 ranked `91.0/69.1/89.0/0.0%`，release `90.6/68.9/90.6/0.0%`。7K/10K 两模式均 `off_grid=0`、最大同时按键 5–7、30 秒 1 条蓝线 / 1 段完整 Kiai。单/双/三+押时刻数 RC6 `132/32/29`、RC7 两模式 `117/47/29`；编排器实际逐起音重排 239–273 轨，补入鼓组重拍 15 音，招牌策略实际生效 6–10 乐句；mrep4 在节奏相同的 21 个半拍槽中镜像命中 `2/21 = 9.5%`，仍是低覆盖指标，不宣称镜像率已充分达成。
+- A/B `.osz` 位于忽略目录 `workspace_exp/rc7-real-music-20261203/`，ZIP CRC 通过，原音频 SHA-256 `6032b59c8331054c226e7d3afc61d15863a78e9ad1dbbb4ed229600c739ebff0` 保持不变；当前文件 `1,316,944` bytes，SHA-256 `3c3e5118ed044c5f3cb5d0a34b05ae786aae0c977eaf6a6052a062b45b34fa0b`。试听手感仍需用户在 osu! 实打评估。
+- 最终 Workbench 本机离线 EXE 校验与关停通过，ZIP `131583183` bytes，SHA-256 `0d05cc9055513a4079f3e8f11f2e8a29d675c3be693a6092aa08bd70c91f66ce`；CRC 与 `SHA256SUMS.txt` 一致，不包含 Demucs 权重。PR / Windows CI、RC7 tag CI 与 Pre-Release 待完成。

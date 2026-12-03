@@ -30,7 +30,7 @@ DEMUCS_MODEL_FILENAME = "hdemucs_high_trained.pt"
 DEMUCS_MODEL_URL = f"https://download.pytorch.org/torchaudio/models/{DEMUCS_MODEL_FILENAME}"
 DEMUCS_MODEL_BYTES = 334697255
 SOURCES = ("vocals", "drums", "bass", "other")
-_CACHE_REVISION = 2
+_CACHE_REVISION = 3
 _MAX_WORKER_SECONDS = 7200
 _MODEL_DOWNLOAD_TIMEOUT_SECONDS = 120
 _POLL_SECONDS = 0.25
@@ -411,9 +411,14 @@ def _mix_demucs(stems: dict[str, np.ndarray]) -> np.ndarray:
     lengths = {len(stems[name]) for name in SOURCES}
     if len(lengths) != 1:
         raise ValueError("Demucs 声部长度不一致，拒绝生成喂耳混音")
+    expected_length = next(iter(lengths))
+    melody = stems["piano"] if "piano" in stems else stems["other"]
+    if (not isinstance(melody, np.ndarray) or melody.ndim != 1
+            or len(melody) != expected_length or not np.isfinite(melody).all()):
+        raise ValueError("Demucs piano 声部无效或长度不一致，拒绝生成喂耳混音")
     mix = (
-        1.35 * stems["vocals"] + 0.55 * stems["drums"]
-        + 0.45 * stems["bass"] + 0.45 * stems["other"]
+        1.35 * stems["vocals"] + 0.50 * stems["drums"]
+        + 0.15 * stems["bass"] + 0.65 * melody
     )
     return _limited(mix)
 

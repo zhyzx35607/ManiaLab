@@ -162,7 +162,7 @@ def fixed_red_line(bpm, offset, meter=4):
 
 def export_osu(notes, keys, template_path: Path, title="Untitled", artist="Unknown", audio="audio.ogg",
                bpm=120.0, offset=0.0, original=None, version="ManiaLab", creator="ManiaLab", grid_division=None,
-               bookmarks=(), meter=4, track_metadata=None):
+               bookmarks=None, meter=4, track_metadata=None):
     report = validate(notes, keys)
     if not report["valid"]:
         raise ValueError("谱面未通过结构校验：" + report["issues"][0])
@@ -211,7 +211,7 @@ def export_osu(notes, keys, template_path: Path, title="Untitled", artist="Unkno
             if background and not replaced:
                 events.append(f'0,0,"{clean_meta(background)}",0,0')
             s["Events"] = events
-        if bookmarks:
+        if bookmarks is not None:
             editor = s.setdefault("Editor", [])
             bookmark_values = ",".join(str(value) for value in sorted(set(bookmarks)))
             s["Editor"] = [
@@ -236,7 +236,10 @@ def export_osu(notes, keys, template_path: Path, title="Untitled", artist="Unkno
     content = Template(template_path.read_text(encoding="utf-8")).substitute(substitutions)
     # New charts must not inherit the template's placeholder bookmark, including
     # songs with no internal section boundaries. Imported charts return above.
-    content = re.sub(r'(?m)^Bookmarks:.*$', 'Bookmarks: '+','.join(str(t) for t in sorted(set(bookmarks))), content)
+    bookmark_values = "" if bookmarks is None else ",".join(
+        str(value) for value in sorted(set(bookmarks))
+    )
+    content = re.sub(r'(?m)^Bookmarks:.*$', 'Bookmarks: ' + bookmark_values, content)
     if grid_division is not None:
         from .timing import grid_report
         content = re.sub(r"(?m)^BeatDivisor:.*$", f"BeatDivisor: {grid_division}", content)

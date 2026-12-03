@@ -103,6 +103,20 @@ async function verifyKiaiTiming(page, zipBytes, projectId) {
   );
   expect(timing).toContain('2000,-100,4,2,0,100,0,1');
   expect(timing).toContain('4000,-100,4,2,0,100,0,0');
+  const editorStart = rows.indexOf('[Editor]') + 1;
+  const editorRows = [];
+  if (editorStart > 0) {
+    for (const line of rows.slice(editorStart)) {
+      if (!line.trim() || line.startsWith('[')) break;
+      editorRows.push(line);
+    }
+  }
+  const bookmarkRow = editorRows.find(line => line.startsWith('Bookmarks:'));
+  const bookmarks = bookmarkRow
+    ? bookmarkRow.slice('Bookmarks:'.length).split(',').filter(Boolean).map(Number)
+    : [];
+  expect(bookmarks).toEqual(candidate.report.v32.structure_bookmarks || []);
+  expect(bookmarks.length).toBeLessThanOrEqual(3);
 }
 
 function timingRowsFromChart(text) {
@@ -161,6 +175,7 @@ test('single and batch live V32 routes accept default anti-leak options and expo
     timeshift_bias: 0.4,
     vocal_boost_mode: 'demucs',
     vocal_gap_fill: true,
+    pattern_composer_mode: 'ranked_composer',
     ranked_polish_mode: 'balanced',
     auto_kiai: true,
   });
@@ -214,6 +229,7 @@ test('single and batch live V32 routes accept default anti-leak options and expo
     timeshift_bias: 0.4,
     vocal_boost_mode: 'demucs',
     vocal_gap_fill: true,
+    pattern_composer_mode: 'ranked_composer',
     ranked_polish_mode: 'balanced',
     auto_kiai: true,
   });

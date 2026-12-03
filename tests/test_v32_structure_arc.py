@@ -26,12 +26,11 @@ def _four_bar_stems(levels, *, sample_rate=1000, seconds_per_window=8.0):
     return {name: np.concatenate(parts) for name, parts in result.items()}
 
 
-def test_four_stem_arc_classifies_sections_and_emits_advisory_repeat_links():
-    # At 120 BPM and 4/4, each window spans exactly four bars (8 seconds).
+def test_four_stem_arc_reports_sparse_texture_change_sections_and_kiai_windows():
+    # At 120 BPM and 4/4, analysis windows span four bars (8 seconds),
+    # but the report only exposes larger texture-change sections.
     stems = _four_bar_stems([
-        .08, .3, .48, .95,
-        {"vocals": .002, "drums": .04, "bass": .04, "other": .04},
-        .3, .48, .95, .08,
+        .08, .08, .3, .3, .95, .95, .08, .08,
     ])
     report = analyze_structure_arc(
         stems,
@@ -42,18 +41,15 @@ def test_four_stem_arc_classifies_sections_and_emits_advisory_repeat_links():
     assert report["audio_source"] == "demucs_four_stem"
     assert report["timing_modified"] is False
     assert report["bars_per_window"] == 4
-    assert [row["role"] for row in report["segments"]] == [
-        "intro", "verse", "pre_chorus", "chorus", "interlude",
-        "verse", "pre_chorus", "chorus", "outro",
-    ]
-    assert all(row["bars"] == 4 for row in report["segments"])
+    assert 2 <= len(report["segments"]) < 8
+    assert len(report["kiai_segments"]) == 8
     assert report["segments"][0]["start_ms"] == 0
-    assert report["segments"][-1]["end_ms"] == pytest.approx(72_000)
-    assert report["motif_links"]
-    link = report["motif_links"][0]
-    assert link["role"] in {"verse", "chorus"}
-    assert link["similarity"] >= .965
-    assert link["safe_for_chart_shape_review"] is True
+    assert report["segments"][-1]["end_ms"] == pytest.approx(64_000)
+    assert report["texture_change_boundaries"] == [
+        segment["start_ms"] for segment in report["segments"][1:]
+    ]
+    assert all("piano_melody_rms" in row["features"] for row in report["segments"])
+    assert report["motif_links"] == []
 
 
 def test_missing_or_incomplete_demucs_stems_falls_back_to_mix_envelope():
@@ -70,26 +66,26 @@ def test_missing_or_incomplete_demucs_stems_falls_back_to_mix_envelope():
         timing_points=["0,500,4,2,0,70,1,0"],
     )
     assert report["audio_source"] == "mixed_audio_rms_fallback"
-    assert [segment["features"].keys() for segment in report["segments"]] == [
-        {"mix_rms", "total_rms"},
-    ] * 3
-    assert report["segments"][1]["role"] == "chorus"
+    assert len(report["segments"]) == 3
+    assert all("piano_melody_rms" in segment["features"]
+               for segment in report["segments"])
+    assert any(segment["role"] == "chorus" for segment in report["kiai_segments"])
 
 
 def test_moderately_lifted_realistic_peak_is_chorus_without_promoting_flat_energy():
     redline = ["0,400,4,2,0,70,1,0"]
     lifted = analyze_structure_arc(
-        _four_bar_stems([.84, .82, .95, .99, 1.0], seconds_per_window=6.4),
+        _four_bar_stems([.05, .05, .95, .95], seconds_per_window=6.4),
         sample_rate=1000,
         timing_points=redline,
     )
     flat = analyze_structure_arc(
-        _four_bar_stems([.9] * 5, seconds_per_window=6.4),
+        _four_bar_stems([.9] * 4, seconds_per_window=6.4),
         sample_rate=1000,
         timing_points=redline,
     )
 
-    assert any(segment["role"] == "chorus" for segment in lifted["segments"])
+    assert any(segment["role"] == "chorus" for segment in lifted["kiai_segments"])
     assert all(segment["role"] != "chorus" for segment in flat["segments"])
 
 
@@ -110,15 +106,87 @@ def test_variable_redlines_and_meters_restart_section_grid_without_crossing_cloc
         {"offset_ms": 0, "beat_ms": 500, "meter": 4},
         {"offset_ms": 16000, "beat_ms": 400, "meter": 3},
     ]
-    assert any(segment["start_ms"] == 16_000 and segment["meter"] == 3
-               for segment in report["segments"])
+    assert report["segments"][0]["start_ms"] == 0
+    assert report["segments"][-1]["end_ms"] == 64_000
     for segment in report["segments"]:
         assert segment["duration_ms"] > 0
-        assert 0 < segment["bars"] <= 4
+        assert segment["bars"] > 0
         assert segment["end_ms"] <= 64_000
-    assert all(not (
-        segment["start_ms"] < 16_000 < segment["end_ms"]
-    ) for segment in report["segments"])
+    assert report["texture_change_boundaries"] == []
+
+
+def test_texture_change_sections_stay_sparse_for_short_and_song_length_pure_music():
+    patterns = [
+        {"vocals": 0.0, "drums": .35, "bass": .08, "other": .06},
+        {"vocals": 0.0, "drums": .08, "bass": .06, "other": .42},
+        {"vocals": 0.0, "drums": .22, "bass": .05, "other": .18},
+        {"vocals": 0.0, "drums": .06, "bass": .08, "other": .50},
+        {"vocals": 0.0, "drums": .30, "bass": .05, "other": .12},
+        {"vocals": 0.0, "drums": .10, "bass": .07, "other": .36},
+        {"vocals": 0.0, "drums": .40, "bass": .10, "other": .04},
+        {"vocals": 0.0, "drums": .07, "bass": .06, "other": .46},
+    ]
+    levels = [patterns[(index // 2) % len(patterns)] for index in range(23)]
+    stems = _four_bar_stems(levels)
+    short = analyze_structure_arc(
+        stems, sample_rate=1000, timing_points=["0,500,4,2,0,70,1,0"],
+        duration_ms=30_000,
+    )
+    full = analyze_structure_arc(
+        stems, sample_rate=1000, timing_points=["0,500,4,2,0,70,1,0"],
+        duration_ms=180_000,
+    )
+
+    assert len(short["texture_change_boundaries"]) <= 3
+    assert 5 <= len(full["texture_change_boundaries"]) <= 10
+    assert all(abs(boundary / 2_000 - round(boundary / 2_000)) < 1e-6
+               for boundary in full["texture_change_boundaries"])
+    assert all(segment["features"]["vocals_rms"] == 0
+               for segment in full["segments"])
+    assert all(segment["features"]["piano_melody_rms"] > 0
+               for segment in full["segments"])
+
+
+def test_kiai_bridges_four_bar_short_valley_using_piecewise_redline_clock():
+    timing, report = add_kiai_timing_points(
+        ["0,500,4,2,0,70,1,0", "6000,400,3,2,0,70,1,0"],
+        {
+            "redlines": [
+                {"offset_ms": 0, "beat_ms": 500, "meter": 4},
+                {"offset_ms": 6000, "beat_ms": 400, "meter": 3},
+            ],
+            "segments": [],
+            "kiai_segments": [
+                {"role": "chorus", "start_ms": 2000, "end_ms": 4000},
+                {"role": "chorus", "start_ms": 8400, "end_ms": 10800},
+            ],
+        },
+    )
+
+    assert report["kiai_segments"] == 1
+    assert report["bridged_short_gaps"] == 1
+    assert report["bridged_gap_bars"] == [3.0]
+    assert report["intervals"] == [{"start_ms": 2000, "end_ms": 10800}]
+    assert "2000,-100,4,2,0,100,0,1" in timing
+    assert "10800,-100,4,2,0,100,0,0" in timing
+
+
+def test_kiai_does_not_bridge_valley_longer_than_four_bars():
+    timing, report = add_kiai_timing_points(
+        ["0,500,4,2,0,70,1,0"],
+        {
+            "redlines": [{"offset_ms": 0, "beat_ms": 500, "meter": 4}],
+            "kiai_segments": [
+                {"role": "chorus", "start_ms": 0, "end_ms": 4000},
+                {"role": "chorus", "start_ms": 14000, "end_ms": 18000},
+            ],
+        },
+    )
+
+    assert report["kiai_segments"] == 2
+    assert report["bridged_short_gaps"] == 0
+    assert "0,-100,4,2,0,100,0,1" in timing
+    assert "14000,-100,4,2,0,100,0,1" in timing
 
 
 def test_empty_clock_fallback_validates_values_without_division_by_zero():
