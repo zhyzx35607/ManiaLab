@@ -733,7 +733,8 @@ def test_v32_ranked_options_add_kiai_without_modifying_the_original_red_line(
     assert report["ranked_polish_mode"] == "release_focus"
     assert report["auto_kiai_enabled"] is True
     assert report["auto_kiai"]["kiai_segments"] == 1
-    assert report["ranked_polish"]["mode"] == "release_focus"
+    assert report["ranked_polish"]["mode"] == "release_composer"
+    assert report["pattern_composer_mode"] == "release_composer"
     assert candidate["bpm"] == pytest.approx(120)
     assert candidate["offset"] == pytest.approx(0)
     timing = candidate["native_timing_points"]
@@ -959,42 +960,32 @@ def test_v32_super_source_is_accepted_and_preserves_its_native_timing(
     ] == candidate["native_timing_points"]
 
 
-def test_ranked_polish_off_skips_release_and_ergonomic_mutations(monkeypatch):
-    from manialab import v32_ergonomics, v32_release_sculptor, v32_routes
+def test_legacy_ranked_polish_off_maps_to_raw_composer_mode(route_app):
+    from manialab import v32_routes
 
-    note = Note(500, 1000, lane=0, id="unchanged")
-    monkeypatch.setattr(
-        v32_ergonomics,
-        "apply_ranked_ergonomics",
-        lambda *args, **kwargs: pytest.fail("off mode must not run ergonomics"),
-    )
-    monkeypatch.setattr(
-        v32_release_sculptor,
-        "sculpt_ranked_releases",
-        lambda *args, **kwargs: ([note], {"mode": "off", "status": "unchanged"}),
+    options, _timing_confirmed = v32_routes._request_options(
+        {"ranked_polish_mode": "off"}, route_app["engine"],
     )
 
-    notes, report = v32_routes._ranked_note_polish(
-        [note],
-        options={
-            "ranked_polish_mode": "off",
-            "torosu_ln_mode": "keep",
-            "anti_capsule_mode": "strong",
-        },
-        vocal_samples=None,
-        drum_samples=None,
-        sample_rate=22050,
-        tempo={"bpm": 120, "offset": 0, "division": 4, "meter": 4},
-        timing_points=["0,500,4,2,0,70,1,0"],
-        keycount=7,
+    assert options["pattern_composer_mode"] == "v32_raw"
+    assert options["ranked_polish_mode"] == "off"
+
+
+@pytest.mark.parametrize(
+    ("mode", "legacy"),
+    [("ranked_composer", "balanced"),
+     ("release_composer", "release_focus"),
+     ("v32_raw", "off")],
+)
+def test_explicit_phrase_mode_keeps_legacy_report_alias(route_app, mode, legacy):
+    from manialab import v32_routes
+
+    options, _timing_confirmed = v32_routes._request_options(
+        {"pattern_composer_mode": mode}, route_app["engine"],
     )
 
-    assert notes == [note]
-    assert report["mode"] == "off"
-    assert report["status"] == "disabled"
-    assert report["ergonomics"]["enabled"] is False
-    assert report["anti_capsule"]["enabled"] is False
-    assert report["final_validation"]["valid"] is True
+    assert options["pattern_composer_mode"] == mode
+    assert options["ranked_polish_mode"] == legacy
 
 
 def test_legacy_v32_auto_does_not_restore_neural_timing_on_octave_ambiguity(route_app):

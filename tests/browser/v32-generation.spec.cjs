@@ -106,6 +106,7 @@ test('V32 controls submit the selected model and generation settings through the
     timeshift_bias: 0.4,
     vocal_boost_mode: 'demucs',
     vocal_gap_fill: true,
+    pattern_composer_mode: 'ranked_composer',
     ranked_polish_mode: 'balanced',
     auto_kiai: true,
     positive_descriptors: [],

@@ -301,11 +301,25 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         vocal_gap_fill = payload.get("vocal_gap_fill", True)
         if type(vocal_gap_fill) is not bool:
             raise ValueError("vocal_gap_fill 必须为布尔值")
-        ranked_polish_mode = payload.get("ranked_polish_mode", "balanced")
-        if ranked_polish_mode not in ("off", "balanced", "release_focus"):
+        legacy_composer_modes = {
+            "off": "v32_raw",
+            "balanced": "ranked_composer",
+            "release_focus": "release_composer",
+        }
+        legacy_polish_modes = {value: key for key, value in legacy_composer_modes.items()}
+        pattern_composer_mode = payload.get("pattern_composer_mode")
+        if pattern_composer_mode is None:
+            ranked_polish_mode = payload.get("ranked_polish_mode", "balanced")
+            if ranked_polish_mode not in legacy_composer_modes:
+                raise ValueError(
+                    "ranked_polish_mode 必须为 off、balanced 或 release_focus"
+                )
+            pattern_composer_mode = legacy_composer_modes[ranked_polish_mode]
+        elif pattern_composer_mode not in legacy_polish_modes:
             raise ValueError(
-                "ranked_polish_mode 必须为 off、balanced 或 release_focus"
+                "pattern_composer_mode 必须为 ranked_composer、release_composer 或 v32_raw"
             )
+        ranked_polish_mode = legacy_polish_modes[pattern_composer_mode]
         auto_kiai = payload.get("auto_kiai", True)
         if type(auto_kiai) is not bool:
             raise ValueError("auto_kiai 必须为布尔值")
@@ -315,6 +329,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         payload["timeshift_bias"] = float(timeshift_bias)
         payload["vocal_boost_mode"] = vocal_boost_mode
         payload["vocal_gap_fill"] = vocal_gap_fill
+        payload["pattern_composer_mode"] = pattern_composer_mode
         payload["ranked_polish_mode"] = ranked_polish_mode
         payload["auto_kiai"] = auto_kiai
         if (not isinstance(key_style, str)
@@ -394,6 +409,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 "timeshift_bias": float(timeshift_bias),
                 "vocal_boost_mode": vocal_boost_mode,
                 "vocal_gap_fill": vocal_gap_fill,
+                "pattern_composer_mode": pattern_composer_mode,
                 "ranked_polish_mode": ranked_polish_mode,
                 "auto_kiai": auto_kiai,
                 "symmetrical": symmetrical,
@@ -472,6 +488,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     "timeshift_bias": float(timeshift_bias),
                     "vocal_boost_mode": vocal_boost_mode,
                     "vocal_gap_fill": vocal_gap_fill,
+                    "pattern_composer_mode": pattern_composer_mode,
                     "ranked_polish_mode": ranked_polish_mode,
                     "auto_kiai": auto_kiai,
                     "symmetrical": symmetrical,
