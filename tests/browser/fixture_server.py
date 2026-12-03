@@ -467,6 +467,8 @@ def main():
         original_v32_status = app.extensions['v32_engine'].status
         original_v32_generate = app.extensions['v32_engine'].generate
         original_separator_status = app.extensions['v32_separator'].status
+        from manialab import v32_routes
+        original_structure_analyzer = v32_routes.analyze_structure_arc
         @app.post('/__fixture/enable-v32-inference')
         def enable_v32_inference():
             app.extensions['v32_engine'].status = fixture_v32_inference(app)
@@ -477,7 +479,30 @@ def main():
             app.extensions['v32_engine'].status = original_v32_status
             app.extensions['v32_engine'].generate = original_v32_generate
             app.extensions['v32_separator'].status = original_separator_status
+            v32_routes.analyze_structure_arc = original_structure_analyzer
             return {'enabled': False}
+
+        @app.post('/__fixture/force-ranked-chorus')
+        def force_ranked_chorus():
+            """Make the measured V32 route emit one known bar-aligned Kiai interval."""
+            def structure(_stems=None, **kwargs):
+                duration = int(kwargs.get('duration_ms') or 0)
+                end = min(4000, duration)
+                start = min(2000, max(0, end - 1))
+                return {
+                    'algorithm': 'playwright-kiai-fixture',
+                    'audio_source': 'mixed_audio_rms_fallback',
+                    'sample_rate': 22050,
+                    'duration_ms': duration,
+                    'redline_count': len(kwargs.get('timing_points') or []),
+                    'segments': ([{'role': 'chorus', 'start_ms': start, 'end_ms': end,
+                                   'confidence': 0.99, 'evidence': ['fixture']}]
+                                 if end > start else []),
+                    'motif_links': [],
+                    'timing_modified': False,
+                }
+            v32_routes.analyze_structure_arc = structure
+            return {'enabled': True}
 
         projects = app.extensions['projects']
         pid, folder = projects.create()

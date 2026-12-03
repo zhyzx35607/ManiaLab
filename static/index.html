@@ -66,7 +66,7 @@
               accept=".mp3,.wav,.flac,.ogg,.m4a,.opus,.aac,.osu,.osz" /></label
           >
           <details class="batch-panel">
-            <summary>20 首批量出谱包 <span>串行生成 · 单首落盘 · 可恢复</span></summary>
+            <summary class="batch-panel-summary"><span class="batch-panel-title">20 首批量出谱包</span><span class="batch-panel-subtitle">串行生成 · 单首落盘 · 可恢复</span></summary>
             <p class="muted compact">批量分析最多同时处理 2 首；V32 生成逐首串行，完成结果立即保存。刷新页面或重启后可恢复并仅续跑未完成歌曲。</p>
             <label class="batch-drop">选择 2–20 首音频<input id="batchFiles" type="file" multiple accept=".mp3,.wav,.flac,.ogg,.m4a,.opus,.aac"></label>
             <label class="field">批量生成引擎<select id="batchEngine">
@@ -75,7 +75,7 @@
               <option value="traditional">传统 CPU · 完整采音</option>
             </select></label>
             <p id="batchFastTimingNote" class="muted compact">V32 仅测 BPM / Offset 与波形，不运行 Basic Pitch；需要完整采音时切换传统 CPU。</p>
-            <label class="check"><input id="batchMetadataEnrich" type="checkbox" /> 联网补全译名与标签（发送曲名和歌手）</label>
+            <label class="check batch-enrich-check"><input id="batchMetadataEnrich" type="checkbox" /><span>联网补全译名与标签（发送曲名和歌手）</span></label>
             <p id="batchFileSummary" class="muted compact" aria-live="polite">尚未选择歌曲。</p>
             <button id="batchAnalyze" class="secondary full" disabled>导入并开始批量极速测拍线</button>
             <button id="batchCompleteAnalysis" class="quiet full hidden" type="button">为这些歌曲补跑完整传统采音</button>
@@ -114,6 +114,12 @@
                 </select></label>
                 <label class="check"><input id="batchVocalGapFill" type="checkbox" checked />双路人声补洞与高能断片自救</label>
               </div>
+              <div class="batch-options v32-native-controls">
+                <label class="field">Ranked 放手精雕<select id="batchRankedPolishMode">
+                  <option value="off">关闭</option><option value="balanced" selected>平衡精雕 · 推荐</option><option value="release_focus">强化放手与协调</option>
+                </select></label>
+                <label class="check"><input id="batchAutoKiai" type="checkbox" checked />按副歌结构自动添加 Kiai 绿线</label>
+              </div>
               <label class="field">一键预设<select id="batchPreset">
                 <option value="rice_stream">切指偏米 · rice_stream</option>
                 <option value="rice_jack">叠键偏米 · rice_jack</option>
@@ -130,7 +136,17 @@
               <div class="batch-options">
                 <label class="field">目标难度 / 星<input id="batchDifficulty" type="number" min="0" max="15" step=".1" value="5.5" /></label>
                 <label class="field">CFG 防发散<input id="batchCfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
-                <label class="field">LoRA<select id="batchLora"><option value="">不挂载 LoRA</option></select></label>
+                <details id="batchLoraAdvanced" class="lora-advanced">
+                  <summary>高级：实验性 LoRA（默认不启用，推荐纯旗舰底座）</summary>
+                  <div class="details-body">
+                    <label class="field">LoRA<select id="batchLora"><option value="">不挂载 LoRA</option></select></label>
+                    <label class="field">自定义 LoRA 路径（可选）<input id="batchLoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
+                    <div class="lora-actions"><button id="verifyBatchLora" class="quiet" type="button">验证底座</button><button id="refreshBatchLoras" class="quiet" type="button">刷新列表</button></div>
+                    <p id="batchLoraStatus" class="muted compact" aria-live="polite">未使用 LoRA</p>
+                    <label class="check hidden"><input id="batchForceLoraDescriptors" type="checkbox" />强制向 LoRA 注入已选标签</label>
+                    <p id="batchLoraDescriptorHint" class="muted compact hidden">LoRA 默认不注入已选标签或年份；勾选后才注入已选标签。</p>
+                  </div>
+                </details>
                 <label class="field">减胶囊<select id="batchAntiCapsuleMode">
                   <option value="off">关闭</option><option value="moderate" selected>适度分散 · 推荐</option><option value="strong">强力分散</option>
                 </select></label>
@@ -160,12 +176,6 @@
               <label class="range-field">LN 条件比例 <output id="batchHoldRatioOut">30%</output>
                 <input id="batchHoldRatio" type="range" min="0" max=".85" step=".05" value=".3" />
               </label>
-              <label class="field">自定义 LoRA 路径（可选）<input id="batchLoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
-              <button id="verifyBatchLora" class="quiet full" type="button">验证 LoRA 底座</button>
-              <button id="refreshBatchLoras" class="quiet full" type="button">刷新本机 LoRA</button>
-              <p id="batchLoraStatus" class="muted compact" aria-live="polite">未使用 LoRA</p>
-              <label class="check hidden"><input id="batchForceLoraDescriptors" type="checkbox" />强制向 LoRA 注入已选标签</label>
-              <p id="batchLoraDescriptorHint" class="muted compact hidden">LoRA 默认不注入已选标签或年份；勾选后才注入已选标签。</p>
               <div class="batch-options">
                 <label class="field">统一谱师名<input id="batchScribe" type="text" maxlength="64" value="zhyzx35607" /></label>
                 <label class="field">预设版本后缀<input id="batchVersionSuffix" type="text" maxlength="48" placeholder="例如 stream-v1" /></label>
@@ -814,6 +824,12 @@
                 </select></label>
                 <label class="check"><input id="v32VocalGapFill" type="checkbox" checked />双路人声补洞与高能断片自救</label>
               </div>
+              <div class="batch-options v32-native-controls">
+                <label class="field">Ranked 放手精雕<select id="v32RankedPolishMode">
+                  <option value="off">关闭</option><option value="balanced" selected>平衡精雕 · 推荐</option><option value="release_focus">强化放手与协调</option>
+                </select></label>
+                <label class="check"><input id="v32AutoKiai" type="checkbox" checked />按副歌结构自动添加 Kiai 绿线</label>
+              </div>
               <div class="v32-options v32-native-controls">
                 <label class="field">原生键型<select id="v32KeyStyle">
                   <option value="auto" selected>跟随预设</option>
@@ -850,13 +866,17 @@
               <label class="check"><input id="leakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
               <label class="check v32-native-controls"><input id="starLockEnabled" type="checkbox" />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
               <label class="check v32-native-controls"><input id="paragraphGuardEnabled" type="checkbox" />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
-              <label class="field">本机 LoRA<select id="v32LoraSelect"><option value="">不挂载 LoRA</option></select></label>
-              <button id="refreshLoras" class="quiet full" type="button">刷新本机 LoRA</button>
-              <label class="field">自定义 LoRA 路径（可选）<input id="v32LoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
-              <button id="verifySingleLora" class="quiet full" type="button">验证 LoRA 底座</button>
-              <p id="loraEffectiveStatus" class="muted compact" aria-live="polite">本次未使用 LoRA</p>
-              <label class="check hidden"><input id="v32ForceLoraDescriptors" type="checkbox" />强制向 LoRA 注入已选标签</label>
-              <p id="v32LoraDescriptorHint" class="muted compact hidden">LoRA 默认不注入已选标签或年份；勾选后才注入已选标签。</p>
+              <details id="singleLoraAdvanced" class="lora-advanced">
+                <summary>高级：实验性 LoRA（默认不启用，推荐纯旗舰底座）</summary>
+                <div class="details-body">
+                  <label class="field">本机 LoRA<select id="v32LoraSelect"><option value="">不挂载 LoRA</option></select></label>
+                  <label class="field">自定义 LoRA 路径（可选）<input id="v32LoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
+                  <div class="lora-actions"><button id="verifySingleLora" class="quiet" type="button">验证底座</button><button id="refreshLoras" class="quiet" type="button">刷新列表</button></div>
+                  <p id="loraEffectiveStatus" class="muted compact" aria-live="polite">本次未使用 LoRA</p>
+                  <label class="check hidden"><input id="v32ForceLoraDescriptors" type="checkbox" />强制向 LoRA 注入已选标签</label>
+                  <p id="v32LoraDescriptorHint" class="muted compact hidden">LoRA 默认不注入已选标签或年份；勾选后才注入已选标签。</p>
+                </div>
+              </details>
               <button id="v32Generate" class="primary full" disabled>生成 V32 候选</button>
             </div>
           </details>

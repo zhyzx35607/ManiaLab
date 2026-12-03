@@ -228,14 +228,16 @@ def snap_chart_to_grid(
         raise ValueError("拍格周期无效")
     notes = []
     moved = []
+    downgraded_holds = []
     for note in parsed["notes"]:
         start = round(offset_ms + round((note.start - offset_ms) / tick) * tick)
         end = (
             round(offset_ms + round((note.end - offset_ms) / tick) * tick)
             if note.hold else start
         )
-        if note.hold and end <= start:
-            end = start + max(1, round(tick))
+        downgrade = note.hold and end <= start
+        if downgrade:
+            end = start
         if start != note.start or end != note.end:
             moved.append({
                 "old_start_ms": note.start,
@@ -245,7 +247,16 @@ def snap_chart_to_grid(
             })
         fields = note.raw.split(",")
         fields[2] = str(start)
-        if note.hold:
+        if downgrade:
+            fields[3] = str((int(fields[3]) & ~128) | 1)
+            tail = fields[5].split(":")
+            fields[5] = ":".join(tail[1:]) if len(tail) > 1 else "0:0:0:0:"
+            downgraded_holds.append({
+                "old_start_ms": note.start,
+                "old_end_ms": note.end,
+                "new_start_ms": start,
+            })
+        elif note.hold:
             tail = fields[5].split(":")
             tail[0] = str(end)
             fields[5] = ":".join(tail)
@@ -260,6 +271,8 @@ def snap_chart_to_grid(
         "division": division,
         "tick_ms": tick,
         "adjusted_objects": len(moved),
+        "holds_downgraded_to_taps": len(downgraded_holds),
+        "downgraded_holds": downgraded_holds,
         "max_endpoint_shift_ms": max(
             (
                 max(abs(row["old_start_ms"] - row["new_start_ms"]),

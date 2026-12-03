@@ -595,6 +595,161 @@ def test_v32_default_anti_leak_does_two_real_route_passes_and_exports_original_a
         assert hashlib.sha256(archive.read(audio_name)).hexdigest() == original_digest
 
 
+def test_main_vocal_and_patch_outputs_sanitize_zero_length_holds_before_route_parse(
+    route_app, monkeypatch,
+):
+    import manialab.v32_routes as routes
+
+    engine = route_app["engine"]
+    original_generate = engine.generate
+    generated_maps = 0
+
+    def generate_with_zero_length_hold(**kwargs):
+        nonlocal generated_maps
+        result = original_generate(**kwargs)
+        generated_maps += 1
+        rows = result["map"].read_text(encoding="utf-8").splitlines()
+        hit_objects = rows.index("[HitObjects]") + 1
+        fields = rows[hit_objects].split(",")
+        fields[3] = str(int(fields[3]) | 128)
+        tail = fields[5].split(":")
+        tail[0] = fields[2]
+        fields[5] = ":".join(tail)
+        rows[hit_objects] = ",".join(fields)
+        result["map"].write_text("\n".join(rows) + "\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(engine, "generate", generate_with_zero_length_hold)
+    stems = {
+        "vocals": np.full(90000, 0.3, dtype=np.float32),
+        "drums": np.full(90000, 0.1, dtype=np.float32),
+        "bass": np.zeros(90000, dtype=np.float32),
+        "other": np.zeros(90000, dtype=np.float32),
+    }
+
+    def prepare(audio_path, **kwargs):
+        return SimpleNamespace(
+            inference_path=Path(audio_path),
+            stems=stems,
+            sample_rate=22050,
+            report={
+                "requested_mode": kwargs["mode"],
+                "effective_mode": "demucs",
+                "cache_hit": True,
+                "separation_seconds": 0.0,
+                "fallback_reason": None,
+                "audio_sha256": sha256_file(audio_path),
+            },
+        )
+
+    monkeypatch.setattr(routes, "prepare_vocal_boost", prepare)
+    monkeypatch.setattr(
+        routes,
+        "detect_abnormal_dropouts",
+        lambda *args, **kwargs: [{
+            "core_start_ms": 2000,
+            "core_end_ms": 4000,
+            "energy_rms": 0.2,
+            "threshold_rms": 0.1,
+        }],
+    )
+    original_parse = routes.parse_osu
+
+    def reject_unsanitized_holds(chart):
+        in_objects = False
+        for line in chart.splitlines():
+            if line.strip() == "[HitObjects]":
+                in_objects = True
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                in_objects = False
+            if not in_objects or not line.strip():
+                continue
+            fields = line.split(",")
+            if len(fields) >= 6 and int(fields[3]) & 128:
+                assert int(fields[5].split(":", 1)[0]) > int(fields[2])
+        return original_parse(chart)
+
+    monkeypatch.setattr(routes, "parse_osu", reject_unsanitized_holds)
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32/generate",
+        json={
+            "preset": "hybrid_adaptive",
+            "keys": 7,
+            "generation_strategy": "native",
+            "division": 4,
+            "vocal_boost_mode": "demucs",
+            "vocal_gap_fill": True,
+        },
+    )
+    assert response.status_code == 200, response.json
+    result = _wait_job(route_app["client"], response.json["id"])
+    assert result["status"] == "done", result
+    assert generated_maps == 3
+    candidate = route_app["projects"].load(route_app["project_id"])["variants"][-1]
+    anti_leak = candidate["report"]["v32"]["vocal_anti_leak"]
+    assert candidate["report"]["v32"]["hold_repair"]["downgraded"] == 1
+    assert anti_leak["vocal_gap_fill"]["zero_length_holds_repaired"] == 1
+    assert anti_leak["dropout_inpaint"]["segments"][0]["zero_length_holds_repaired"] == 1
+
+
+def test_v32_ranked_options_add_kiai_without_modifying_the_original_red_line(
+    route_app, monkeypatch,
+):
+    import manialab.v32_routes as routes
+
+    redline = "0.000,500.00000000,4,2,0,70,1,0"
+    monkeypatch.setattr(
+        routes,
+        "analyze_structure_arc",
+        lambda *args, **kwargs: {
+            "algorithm": "route-test-arc",
+            "audio_source": "mixed_audio_rms_fallback",
+            "segments": [{
+                "role": "chorus", "start_ms": 2000.0, "end_ms": 4000.0,
+                "confidence": 0.99, "evidence": ["fixture"],
+            }],
+            "motif_links": [],
+            "timing_modified": False,
+        },
+    )
+    response = route_app["client"].post(
+        f"/api/projects/{route_app['project_id']}/v32/generate",
+        json={
+            "preset": "hybrid_adaptive",
+            "keys": 7,
+            "generation_strategy": "native",
+            "division": 4,
+            "ranked_polish_mode": "release_focus",
+            "auto_kiai": True,
+        },
+    )
+    assert response.status_code == 200, response.json
+    job = _wait_job(route_app["client"], response.json["id"])
+    assert job["status"] == "done", job
+
+    candidate = route_app["projects"].load(route_app["project_id"])["variants"][-1]
+    report = candidate["report"]["v32"]
+    assert report["ranked_polish_mode"] == "release_focus"
+    assert report["auto_kiai_enabled"] is True
+    assert report["auto_kiai"]["kiai_segments"] == 1
+    assert report["ranked_polish"]["mode"] == "release_focus"
+    assert candidate["bpm"] == pytest.approx(120)
+    assert candidate["offset"] == pytest.approx(0)
+    timing = candidate["native_timing_points"]
+    assert redline in timing
+    assert "2000,-100,4,2,0,100,0,1" in timing
+    assert "4000,-100,4,2,0,100,0,0" in timing
+
+    export = route_app["client"].get(
+        f"/api/projects/{route_app['project_id']}/export/osu",
+    )
+    assert export.status_code == 200, export.json
+    parsed = parse_osu(export.data.decode("utf-8"))
+    assert parsed["timing"] == timing
+    assert [line for line in parsed["timing"] if line.split(",")[6].strip() == "1"] == [redline]
+
+
 def test_v32_star_lock_retries_once_and_keeps_only_the_closer_candidate(route_app, monkeypatch):
     from manialab import v32_difficulty
 
@@ -723,8 +878,43 @@ def test_legacy_v32_auto_maps_to_local_single_redline(route_app):
     assert exported_timing == candidate["native_timing_points"]
 
 
-def test_v32_super_source_is_accepted_and_preserves_its_native_timing(route_app):
+def test_v32_super_source_is_accepted_and_preserves_its_native_timing(
+    route_app, monkeypatch,
+):
     import manialab.v32_routes as routes
+    from manialab.v32_charts import _format_sections
+
+    engine = route_app["engine"]
+    original_generate = engine.generate
+
+    def generate_with_variable_redlines(**kwargs):
+        result = original_generate(**kwargs)
+        parts = sections(_osu(kwargs["keycount"]))
+        first, second = parts["HitObjects"][:2]
+        first_fields = first.split(",")
+        first_fields[2] = "500"
+        first_fields[3] = "128"
+        first_tail = first_fields[5].split(":")
+        first_tail[0] = "1000"
+        first_fields[5] = ":".join(first_tail)
+        second_fields = second.split(",")
+        second_fields[2] = "2150"
+        second_fields[3] = "128"
+        second_tail = second_fields[5].split(":")
+        second_tail[0] = "2300"
+        second_fields[5] = ":".join(second_tail)
+        parts["HitObjects"] = [
+            ",".join(first_fields), ",".join(second_fields),
+        ]
+        parts["TimingPoints"] = [
+            "0.000,500.00000000,4,2,0,70,1,0",
+            "2000.000,600.00000000,3,2,0,70,1,0",
+            "2150,-100,4,2,0,100,0,1",
+        ]
+        result["map"].write_text(_format_sections(parts), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(engine, "generate", generate_with_variable_redlines)
 
     options, confirmed = routes._request_options(
         {
@@ -755,6 +945,10 @@ def test_v32_super_source_is_accepted_and_preserves_its_native_timing(route_app)
     assert candidate["timing_source"] == "v32_super"
     assert candidate["native_timing_points"]
     assert candidate["report"]["grid"]["native_timing"] is True
+    assert candidate["report"]["grid"]["off_grid"] == 0
+    assert candidate["report"]["grid"]["timing_source"] == "v32_super"
+    assert candidate["report"]["grid"]["redline_count"] == 2
+    assert candidate["report"]["v32"]["minimum_ln_gap"]["division"] == 4
     exported = route_app["client"].get(
         f"/api/projects/{route_app['project_id']}/export/osu"
     )
@@ -763,6 +957,44 @@ def test_v32_super_source_is_accepted_and_preserves_its_native_timing(route_app)
         line for line in parse_osu(exported.data.decode("utf-8"))["timing"]
         if line.strip()
     ] == candidate["native_timing_points"]
+
+
+def test_ranked_polish_off_skips_release_and_ergonomic_mutations(monkeypatch):
+    from manialab import v32_ergonomics, v32_release_sculptor, v32_routes
+
+    note = Note(500, 1000, lane=0, id="unchanged")
+    monkeypatch.setattr(
+        v32_ergonomics,
+        "apply_ranked_ergonomics",
+        lambda *args, **kwargs: pytest.fail("off mode must not run ergonomics"),
+    )
+    monkeypatch.setattr(
+        v32_release_sculptor,
+        "sculpt_ranked_releases",
+        lambda *args, **kwargs: ([note], {"mode": "off", "status": "unchanged"}),
+    )
+
+    notes, report = v32_routes._ranked_note_polish(
+        [note],
+        options={
+            "ranked_polish_mode": "off",
+            "torosu_ln_mode": "keep",
+            "anti_capsule_mode": "strong",
+        },
+        vocal_samples=None,
+        drum_samples=None,
+        sample_rate=22050,
+        tempo={"bpm": 120, "offset": 0, "division": 4, "meter": 4},
+        timing_points=["0,500,4,2,0,70,1,0"],
+        keycount=7,
+    )
+
+    assert notes == [note]
+    assert report["mode"] == "off"
+    assert report["status"] == "disabled"
+    assert report["ergonomics"]["enabled"] is False
+    assert report["anti_capsule"]["enabled"] is False
+    assert report["final_validation"]["valid"] is True
 
 
 def test_legacy_v32_auto_does_not_restore_neural_timing_on_octave_ambiguity(route_app):

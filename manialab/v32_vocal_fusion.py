@@ -123,12 +123,55 @@ def _same_lane_safe(
     for existing in notes:
         if existing.lane != candidate.lane:
             continue
+        if existing.start == candidate.start:
+            return False
         if existing.start <= candidate.start:
             if existing.end + minimum_gap_ms > candidate.start:
                 return False
         elif candidate.end + minimum_gap_ms > existing.start:
             return False
     return True
+
+
+def _repair_same_lane_overlaps(
+    notes: list[Note],
+    *,
+    keys: int,
+) -> tuple[list[Note], int]:
+    """Reassign only notes on conflicting lanes without changing their attacks.
+
+    Existing lane preference wins whenever it is safe. If upstream output has a
+    repeated lane onset or an LN that covers a later attack, the conflicting
+    event is moved to the least-loaded safe lane. Impossible chords are rejected
+    explicitly instead of returning a chart that can fail later in export.
+    """
+    accepted: list[Note] = []
+    moved = 0
+    for note in sorted(notes, key=lambda item: (item.start, item.lane, item.end)):
+        if note.lane < 0 or note.lane >= keys:
+            raise ValueError("音符轨道超出模型键数，无法执行安全冲突清理")
+        if _same_lane_safe(accepted, note, minimum_gap_ms=0):
+            accepted.append(note)
+            continue
+        safe_lanes = [
+            lane for lane in range(keys)
+            if _same_lane_safe(accepted, replace(note, lane=lane), minimum_gap_ms=0)
+        ]
+        if not safe_lanes:
+            raise ValueError(
+                f"{note.start}ms 同刻物件超过 {keys} 轨，无法安全消除同轨重叠"
+            )
+        lane = min(
+            safe_lanes,
+            key=lambda candidate: (
+                sum(item.lane == candidate for item in accepted),
+                abs(candidate - note.lane),
+                candidate,
+            ),
+        )
+        accepted.append(replace(note, lane=lane))
+        moved += lane != note.lane
+    return sorted(accepted, key=lambda item: (item.start, item.lane, item.end)), moved
 
 
 def _lane_cost(
@@ -185,6 +228,8 @@ def merge_vocal_gap_fill(
     tolerance_ms = max(round(beat_ms / 12), 40)
     minimum_gap_ms = max(round(beat_ms / 4), _MIN_RELEASE_GAP_MS)
     gate, peak_rms = _vocal_gate(samples, rate)
+
+    main, main_conflicts_reassigned = _repair_same_lane_overlaps(main, keys=keys)
 
     grouped: dict[int, list[Note]] = {}
     invalid = 0
@@ -252,12 +297,15 @@ def merge_vocal_gap_fill(
         additions.append(replace(proposed, lane=lane))
 
     merged = sorted(main + additions, key=lambda note: (note.start, note.lane, note.end))
+    merged, merged_conflicts_reassigned = _repair_same_lane_overlaps(merged, keys=keys)
     return merged, {
         "algorithm": "vocal_gap_fill_v1",
         "main_objects": len(main),
         "vocal_candidates": len(vocals),
         "onset_groups": len(grouped),
         "inserted_objects": len(additions),
+        "preexisting_overlaps_reassigned": main_conflicts_reassigned,
+        "overlap_conflicts_reassigned": merged_conflicts_reassigned,
         "vocal_rms_gate": gate,
         "vocal_rms_peak": peak_rms,
         "nearby_tolerance_ms": tolerance_ms,
@@ -347,6 +395,7 @@ def splice_inpainted_segment(
     main_notes,
     patch_notes,
     *,
+    keys,
     core_start_ms,
     core_end_ms,
 ) -> tuple[list[Note], dict]:
@@ -356,6 +405,8 @@ def splice_inpainted_segment(
     if (type(core_start_ms) is not int or type(core_end_ms) is not int
             or core_start_ms < 0 or core_end_ms <= core_start_ms):
         raise ValueError("补洞核心区间无效")
+    if type(keys) is not int or keys not in range(_MIN_KEYS, _MAX_KEYS + 1):
+        raise ValueError("keys 必须为 6–10")
 
     report = {
         "patch_candidates": len(patches),
@@ -371,7 +422,7 @@ def splice_inpainted_segment(
         if not core_start_ms <= patch.start < core_end_ms:
             report["outside_core"] += 1
             continue
-        if patch.lane < 0 or patch.lane >= _MAX_KEYS:
+        if patch.lane < 0 or patch.lane >= keys:
             report["invalid_lane"] += 1
             continue
         end = patch.end
@@ -389,11 +440,8 @@ def splice_inpainted_segment(
             raw="",
             id=f"vocal-dropout-{index}-{patch.id or patch.start}",
         )
-        lane_notes = [
-            note for note in main + additions if note.lane == candidate.lane
-        ]
         conflicts = not _same_lane_safe(
-            lane_notes,
+            main + additions,
             candidate,
             minimum_gap_ms=_MIN_RELEASE_GAP_MS,
         )
@@ -402,6 +450,9 @@ def splice_inpainted_segment(
             continue
         additions.append(candidate)
 
-    merged = sorted(main + additions, key=lambda note: (note.start, note.lane, note.end))
+    merged, overlap_reassignments = _repair_same_lane_overlaps(
+        main + additions, keys=keys,
+    )
     report["inserted_objects"] = len(additions)
+    report["overlap_conflicts_reassigned"] = overlap_reassignments
     return merged, report

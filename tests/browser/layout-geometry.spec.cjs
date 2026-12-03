@@ -55,11 +55,33 @@ async function assertGeometry(page, mode, viewport) {
       const rect = element.getBoundingClientRect();
       return rect.left < 0 || rect.right > window.innerWidth;
     }).map(element => `${element.tagName.toLowerCase()}#${element.id}.${element.className}`);
+    const rectInside = (child, parent) => child.left >= parent.left
+      && child.right <= parent.right && child.top >= parent.top && child.bottom <= parent.bottom;
+    const batchHeading = document.querySelector('.batch-panel-summary');
+    const batchTitle = document.querySelector('.batch-panel-title');
+    const batchSubtitle = document.querySelector('.batch-panel-subtitle');
+    const enrichLabel = document.querySelector('.batch-enrich-check');
+    const enrichCheckbox = document.querySelector('#batchMetadataEnrich');
+    const enrichText = enrichLabel?.querySelector('span');
+    const rect = element => element?.getBoundingClientRect().toJSON() || null;
     return {
       viewportWidth: window.innerWidth,
       documentWidth: document.documentElement.scrollWidth,
       overlaps,
       outOfViewport,
+      batchHeading: {
+        titleInside: !!(batchTitle && batchHeading && rectInside(batchTitle.getBoundingClientRect(), batchHeading.getBoundingClientRect())),
+        subtitleInside: !!(batchSubtitle && batchHeading && rectInside(batchSubtitle.getBoundingClientRect(), batchHeading.getBoundingClientRect())),
+        title: rect(batchTitle),
+        subtitle: rect(batchSubtitle),
+      },
+      batchMetadataEnrich: {
+        checkboxInside: !!(enrichCheckbox && enrichLabel && rectInside(enrichCheckbox.getBoundingClientRect(), enrichLabel.getBoundingClientRect())),
+        textInside: !!(enrichText && enrichLabel && rectInside(enrichText.getBoundingClientRect(), enrichLabel.getBoundingClientRect())),
+        label: rect(enrichLabel),
+        checkbox: rect(enrichCheckbox),
+        text: rect(enrichText),
+      },
       batchDownloads: [...document.querySelectorAll('.batch-item [data-batch-download]')].map(link => {
         const rect = link.getBoundingClientRect();
         const item = link.closest('.batch-item').getBoundingClientRect();
@@ -83,6 +105,20 @@ async function assertGeometry(page, mode, viewport) {
     .toEqual([]);
   expect(result.overlaps, `${mode} ${viewport.width}: same-parent controls/panels must not overlap`)
     .toEqual([]);
+  if (mode === 'batch') {
+    expect(result.batchHeading.titleInside, `${viewport.width}: batch title stays inside summary`)
+      .toBe(true);
+    expect(result.batchHeading.subtitleInside, `${viewport.width}: batch subtitle stays inside summary`)
+      .toBe(true);
+    expect(result.batchHeading.title.bottom, `${viewport.width}: title/subtitle do not overlap`)
+      .toBeLessThanOrEqual(result.batchHeading.subtitle.top);
+    expect(result.batchMetadataEnrich.checkboxInside, `${viewport.width}: privacy checkbox stays inside label`)
+      .toBe(true);
+    expect(result.batchMetadataEnrich.textInside, `${viewport.width}: privacy label stays inside panel`)
+      .toBe(true);
+    expect(result.batchMetadataEnrich.text.right, `${viewport.width}: privacy copy does not spill out`)
+      .toBeLessThanOrEqual(result.batchMetadataEnrich.label.right);
+  }
   for (const button of result.batchDownloads) {
     expect(button.height, `${mode} ${viewport.width}: ${button.text} stays one line`)
       .toBeLessThanOrEqual(36);
@@ -153,6 +189,8 @@ test('single and batch workspaces have zero sibling overlap at release viewports
     await page.setViewportSize(viewport);
     await page.goto('/');
     await expect(page.locator('#recent option')).toContainText(['UI synthetic']);
+    await expect(page.locator('#singleLoraAdvanced')).toHaveJSProperty('open', false);
+    await expect(page.locator('#batchLoraAdvanced')).toHaveJSProperty('open', false);
     await page.locator('#recent').selectOption({ label: 'UI synthetic' });
     await expect(page.locator('#projectTitle')).toHaveText('UI synthetic');
     await openAllVisiblePanels(page);

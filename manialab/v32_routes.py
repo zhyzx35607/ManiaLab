@@ -57,6 +57,7 @@ from .v32_vocal_fusion import (
     merge_vocal_gap_fill,
     splice_inpainted_segment,
 )
+from .v32_structure_arc import analyze_structure_arc, add_kiai_timing_points
 
 
 DIVISIONS = (3, 4, 6, 8, 12, 16, 48)
@@ -83,6 +84,8 @@ _ALLOWED_PAYLOAD = {
     "timeshift_bias",
     "vocal_boost_mode",
     "vocal_gap_fill",
+    "ranked_polish_mode",
+    "auto_kiai",
     "symmetrical",
     "star_lock_enabled",
     "paragraph_guard_enabled",
@@ -348,6 +351,12 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     vocal_gap_fill = payload.get("vocal_gap_fill", True)
     if type(vocal_gap_fill) is not bool:
         raise ValueError("双路人声补洞选项必须为布尔值")
+    ranked_polish_mode = payload.get("ranked_polish_mode", "balanced")
+    if ranked_polish_mode not in ("off", "balanced", "release_focus"):
+        raise ValueError("Ranked 放手精雕模式必须为 off、balanced 或 release_focus")
+    auto_kiai = payload.get("auto_kiai", True)
+    if type(auto_kiai) is not bool:
+        raise ValueError("自动 Kiai 选项必须为布尔值")
     timeshift_bias = payload.get("timeshift_bias", 0.4)
     _validate_lora_base_model(lora_path, model_variant)
     timing_confirmed = payload.get("timing_confirmed", False)
@@ -417,6 +426,8 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     options["symmetrical"] = symmetrical
     options["vocal_boost_mode"] = vocal_boost_mode
     options["vocal_gap_fill"] = vocal_gap_fill
+    options["ranked_polish_mode"] = ranked_polish_mode
+    options["auto_kiai"] = auto_kiai
     return options, timing_confirmed
 
 
@@ -634,6 +645,141 @@ def _postprocess_generated_notes(
         "motif": motif_report,
         "anti_capsule": capsule_report,
     }
+
+
+def _apply_structure_motif_links(
+    notes,
+    *,
+    structure_arc: dict,
+    audio: np.ndarray,
+    sample_rate: int,
+    bpm: float,
+    offset_ms: float,
+    keycount: int,
+    options: dict,
+) -> tuple[list, dict]:
+    links = structure_arc.get("motif_links", [])
+    report = {
+        "enabled": bool(options.get("auto_kiai")),
+        "structure_links": len(links),
+        "reused_notes": 0,
+        "reason": None,
+    }
+    if not links:
+        report["reason"] = "no_high_confidence_repeat_sections"
+        return list(notes), report
+    if options.get("motif_mode") != "off":
+        report["reason"] = "explicit_motif_mode_already_applied"
+        return list(notes), report
+    if not options.get("auto_kiai"):
+        report["reason"] = "automatic_structure_disabled"
+        return list(notes), report
+
+    from .v32_motifs import apply_motifs
+
+    before = list(notes)
+    result, motif_report = apply_motifs(
+        before,
+        audio=audio,
+        sample_rate=sample_rate,
+        bpm=bpm,
+        offset_ms=offset_ms,
+        keycount=keycount,
+        mode="mirror",
+    )
+    if (len(result) != len(before)
+            or any((old.start, old.end) != (new.start, new.end)
+                   for old, new in zip(before, result))
+            or not validate(result, keycount)["valid"]):
+        raise ValueError("Ranked 副歌形状复用违反保时、保数或轨道冲突护栏")
+    report.update({
+        "reason": "applied" if motif_report.get("reused_notes") else "no_safe_shape_match",
+        "motif_mode": "mirror",
+        "motif_report": motif_report,
+        "reused_notes": motif_report.get("reused_notes", 0),
+    })
+    return result, report
+
+
+def _ranked_note_polish(
+    notes,
+    *,
+    options: dict,
+    vocal_samples,
+    drum_samples,
+    sample_rate: int,
+    tempo: dict,
+    timing_points: list[str],
+    keycount: int,
+) -> tuple[list, dict]:
+    from .v32_ergonomics import apply_ranked_ergonomics
+    from .v32_release_sculptor import sculpt_ranked_releases
+
+    original = list(notes)
+    sculpted, release_report = sculpt_ranked_releases(
+        original,
+        keys=keycount,
+        bpm=tempo["bpm"],
+        offset_ms=tempo["offset"],
+        division=tempo["division"],
+        timing_points=timing_points,
+        mode=options["ranked_polish_mode"],
+        allow_fl_n=options["torosu_ln_mode"] == "fln",
+    )
+    if options["ranked_polish_mode"] == "off":
+        validation = validate(sculpted, keycount)
+        if not validation["valid"]:
+            raise ValueError("Ranked 精雕关闭时输入谱仍存在轨道冲突")
+        release_report.update({
+            "status": "disabled",
+            "ergonomics": {"enabled": False, "reason": "ranked_polish_off"},
+            "anti_capsule": {"enabled": False, "reason": "ranked_polish_off"},
+            "final_validation": {
+                "valid": validation["valid"],
+                "same_lane_overlaps": validation["issue_count"],
+                "objects": validation["notes"],
+                "ln": validation["ln"],
+            },
+        })
+        return sculpted, release_report
+
+    ergonomic_notes, ergonomic_report = apply_ranked_ergonomics(
+        sculpted,
+        keys=keycount,
+        bpm=tempo["bpm"],
+        division=tempo["division"],
+        offset_ms=tempo["offset"],
+        vocal_samples=vocal_samples,
+        drum_samples=drum_samples,
+        sample_rate=sample_rate,
+        meter=tempo.get("meter", 4),
+    )
+    identities_before = sorted((note.id, note.start, note.end) for note in sculpted)
+    identities_after = sorted((note.id, note.start, note.end) for note in ergonomic_notes)
+    if len(ergonomic_notes) != len(original) or identities_before != identities_after:
+        raise ValueError("Ranked 人体工学重排改变了音符起止时间或数量")
+    from .anti_capsule import reduce_capsules
+
+    polished, capsule_report = reduce_capsules(
+        ergonomic_notes,
+        keycount,
+        mode=options["anti_capsule_mode"],
+    )
+    validation = validate(polished, keycount)
+    if not validation["valid"]:
+        raise ValueError("Ranked 精雕产生轨道冲突：" + validation["issues"][0])
+    report = {
+        **release_report,
+        "ergonomics": ergonomic_report,
+        "anti_capsule": capsule_report,
+        "final_validation": {
+            "valid": validation["valid"],
+            "same_lane_overlaps": validation["issue_count"],
+            "objects": validation["notes"],
+            "ln": validation["ln"],
+        },
+    }
+    return polished, report
 
 
 def _apply_paragraph_guard(
@@ -1172,6 +1318,10 @@ def build_v32_operation(
                 "或关闭 LoRA/显式标签后重试。",
                 log_path=log_path,
             )
+        raw_chart, main_hold_repair = sanitize_zero_length_model_holds(
+            raw_chart,
+            error_context=error_context,
+        )
         vocal_anti_leak = {
             "enabled": options["vocal_gap_fill"],
             "requested_timeshift_bias": options["timeshift_bias"],
@@ -1193,6 +1343,10 @@ def build_v32_operation(
                 message_prefix="双路人声补洞 · ",
             )
             vocal_chart = Path(vocal_inference["map"]).read_text(encoding="utf-8-sig")
+            vocal_chart, vocal_hold_repair = sanitize_zero_length_model_holds(
+                vocal_chart,
+                error_context=error_context + "；双路纯人声补洞输出",
+            )
             vocal_parsed = parse_osu(vocal_chart)
             if vocal_parsed["keys"] != model_keys:
                 raise ValueError(
@@ -1215,6 +1369,7 @@ def build_v32_operation(
             )
             vocal_anti_leak["vocal_gap_fill"] = merge_report | {
                 "enabled": True,
+                "zero_length_holds_repaired": vocal_hold_repair["downgraded"],
                 "inference_seconds": vocal_inference.get("elapsed_seconds"),
                 "inference_peak_rss_bytes": vocal_inference.get("peak_rss_bytes"),
                 "timeshift_bias": min(1.5, max(options["timeshift_bias"] + .3, .6)),
@@ -1252,6 +1407,12 @@ def build_v32_operation(
                     message_prefix=f"断片自救 {index + 1}/{len(dropout_rows)} · ",
                 )
                 patch_chart = Path(patch["map"]).read_text(encoding="utf-8-sig")
+                patch_chart, patch_hold_repair = sanitize_zero_length_model_holds(
+                    patch_chart,
+                    error_context=(
+                        error_context + f"；断片局部重绘 {index + 1}/{len(dropout_rows)}"
+                    ),
+                )
                 patch_parsed = parse_osu(patch_chart)
                 if patch_parsed["keys"] != model_keys:
                     raise ValueError(
@@ -1262,6 +1423,7 @@ def build_v32_operation(
                     patch_parsed["notes"],
                     core_start_ms=int(gap["core_start_ms"]),
                     core_end_ms=int(gap["core_end_ms"]),
+                    keys=model_keys,
                 )
                 if splice_report.get("inserted_objects"):
                     raw_chart = export_osu(
@@ -1275,6 +1437,7 @@ def build_v32_operation(
                     "lookback": 0.0,
                     "timeshift_bias": min(1.5, max(options["timeshift_bias"] + .4, .8)),
                     "inference_seconds": patch.get("elapsed_seconds"),
+                    "zero_length_holds_repaired": patch_hold_repair["downgraded"],
                     "splice": splice_report,
                 })
                 dropout_report["repaired_segments"] += bool(
@@ -1282,16 +1445,13 @@ def build_v32_operation(
                 )
                 dropout_report["inserted_objects"] += splice_report.get("inserted_objects", 0)
 
-        raw_chart, hold_repair = sanitize_zero_length_model_holds(
-            raw_chart,
-            error_context=error_context,
-        )
+        hold_repair = main_hold_repair
         parsed_model = parse_osu(raw_chart)
         if parsed_model["keys"] != model_keys:
             raise ValueError(
                 f"V32 输出应为 {model_keys}K，实际为 {parsed_model['keys']}K"
             )
-        native_timing_points = (
+        red_timing_points = (
             [line for line in parsed_model["timing"] if line.strip()]
             if not local_timing
             else [
@@ -1300,15 +1460,31 @@ def build_v32_operation(
             ]
         )
         tempo = clock_from_timing_points(
-            native_timing_points,
+            red_timing_points,
             tempo,
             source="manual" if local_timing else timing_source,
+        )
+        structure_arc = analyze_structure_arc(
+            vocal_boost.stems,
+            mixed_audio=decoded_samples,
+            sample_rate=22050,
+            timing_points=red_timing_points,
+            bpm=tempo["bpm"],
+            offset_ms=tempo["offset"],
+            meter=tempo.get("meter", 4),
+            duration_ms=round(len(decoded_samples) * 1000 / 22050),
+        )
+        native_timing_points, kiai_report = add_kiai_timing_points(
+            red_timing_points,
+            structure_arc,
+            enabled=options["auto_kiai"],
         )
         reference_parts["TimingPoints"] = list(native_timing_points)
         reference = _format_sections(reference_parts)
         if not local_timing:
             native_chart, native_gap_report = enforce_minimum_ln_gap(
                 raw_chart,
+                division=tempo["division"],
                 allow_fl_n=options["torosu_ln_mode"] == "fln",
             )
             snapped = native_chart
@@ -1338,7 +1514,7 @@ def build_v32_operation(
             22050,
             grid_bpm=tempo["bpm"] if local_timing else None,
             grid_offset_ms=tempo["offset"],
-            grid_division=tempo["division"] if local_timing else 12,
+            grid_division=tempo["division"],
             native_timing_grid=not local_timing,
         )
         if options["torosu_ln_mode"] != "keep":
@@ -1409,6 +1585,17 @@ def build_v32_operation(
             keycount=target_keys,
             cancelled=cancelled,
         )
+        converted_notes, structure_motif_report = _apply_structure_motif_links(
+            converted_notes,
+            structure_arc=structure_arc,
+            audio=decoded_samples,
+            sample_rate=22050,
+            bpm=tempo["bpm"],
+            offset_ms=tempo["offset"],
+            keycount=target_keys,
+            options=options,
+        )
+        postprocess_report["ranked_structure_motifs"] = structure_motif_report
         if options["leak_radar"]:
             leak_radar_report = detect_leak_radar_bookmarks(
                 decoded_samples,
@@ -1459,9 +1646,31 @@ def build_v32_operation(
                     + (f" · {options['preset']}" if options["preset"] else "")
                 ),
             )
+        notes, ranked_polish_report = _ranked_note_polish(
+            notes,
+            options=options,
+            vocal_samples=vocal_boost.stems.get("vocals"),
+            drum_samples=vocal_boost.stems.get("drums"),
+            sample_rate=vocal_boost.sample_rate,
+            tempo=tempo,
+            timing_points=red_timing_points,
+            keycount=target_keys,
+        )
+        if ranked_polish_report["anti_capsule"].get("enabled", True):
+            postprocess_report["anti_capsule"] = ranked_polish_report["anti_capsule"]
+        output_text = export_osu(
+            notes,
+            target_keys,
+            None,
+            original=reference,
+            version=(
+                f"V32 {options['model_variant']} · {strategy}"
+                + (f" · {options['preset']}" if options["preset"] else "")
+            ),
+        )
         output_text, minimum_ln_gap_report = enforce_minimum_ln_gap(
             output_text,
-            division=tempo["division"] if local_timing else 12,
+            division=tempo["division"],
             allow_fl_n=options["torosu_ln_mode"] == "fln",
         )
         if native_gap_report is not None:
@@ -1474,18 +1683,23 @@ def build_v32_operation(
         if not report["valid"]:
             raise ValueError("V32/Torosu 输出未通过结构校验：" + report["issues"][0])
         beat_ms = 60000 / tempo["bpm"]
-        if local_timing:
-            report["grid"] = grid_report(notes, tempo)
-            if report["grid"]["off_grid"]:
-                raise ValueError("V32/Torosu 输出存在未落拍物件，未保存候选")
-        else:
-            report["grid"] = {
+        report["grid"] = grid_report(
+            notes,
+            tempo,
+            timing_points=red_timing_points,
+        )
+        if not local_timing:
+            report["grid"].update({
                 "native_timing": True,
                 "timing_source": timing_source,
-                "validation": "upstream_resnap_events",
-                "endpoints": sum(2 if note.hold else 1 for note in notes),
-                "off_grid": None,
-            }
+                "validation": "native_redline_grid",
+            })
+        if report["grid"]["off_grid"]:
+            raise ValueError(
+                "V32/Torosu 输出存在未落拍物件，未保存候选："
+                f"{report['grid']['off_grid']} 个端点，"
+                f"最大偏差 {report['grid']['max_error_ms']}ms"
+            )
         report["layout"] = layout_metrics(
             notes, target_keys, beat_ms, key_layout=key_layout,
         )
@@ -1526,12 +1740,16 @@ def build_v32_operation(
             "cfg_scale": options["cfg_scale"],
             "timeshift_bias": options["timeshift_bias"],
             "vocal_boost_mode": options["vocal_boost_mode"],
+            "ranked_polish_mode": options["ranked_polish_mode"],
+            "auto_kiai_enabled": options["auto_kiai"],
             "timing_source": timing_source,
             "timing_fallback": timing_fallback,
             "timing_generator": (
                 "super" if timing_source == "v32_super" else "local_timing"
             ),
-            "timing_points": len(native_timing_points),
+            "timing_points": len(red_timing_points),
+            "ranked_structure_arc": structure_arc,
+            "auto_kiai": kiai_report,
             "key_style": options["key_style"],
             "descriptors": (
                 list(options["descriptors"])
@@ -1571,6 +1789,7 @@ def build_v32_operation(
             "energy_trim": trim_report,
             "energy_source": energy_source,
             "vocal_anti_leak": vocal_anti_leak,
+            "ranked_polish": ranked_polish_report,
             "leak_radar": {
                 "enabled": options["leak_radar"],
                 "bookmarks_written": len(leak_radar_report["bookmarks"]),
@@ -1602,6 +1821,15 @@ def build_v32_operation(
                 "preset": options["preset"],
                 "model_revision": inference["model_revision"],
                 "torosu": torosu_report,
+                "structure": {
+                    "segments": structure_arc["segments"],
+                    "boundaries": sorted({
+                        round(segment[key])
+                        for segment in structure_arc["segments"]
+                        for key in ("start_ms", "end_ms")
+                    }),
+                    "motif_links": structure_arc["motif_links"],
+                },
             },
             "preset": options["preset"],
             "timing_source": timing_source,
@@ -1665,6 +1893,17 @@ def build_v32_operation(
                     keycount=target_keys,
                     cancelled=cancelled,
                 )
+                target_notes, target_structure_motifs = _apply_structure_motif_links(
+                    target_notes,
+                    structure_arc=structure_arc,
+                    audio=decoded_samples,
+                    sample_rate=22050,
+                    bpm=tempo["bpm"],
+                    offset_ms=tempo["offset"],
+                    keycount=target_keys,
+                    options=options,
+                )
+                target_postprocess_report["ranked_structure_motifs"] = target_structure_motifs
                 target_text = export_osu(
                     target_notes,
                     target_keys,
@@ -1700,9 +1939,31 @@ def build_v32_operation(
                             + (f" · {options['preset']}" if options["preset"] else "")
                         ),
                     )
+                target_ranked_polish, target_ranked_polish_report = _ranked_note_polish(
+                    target_notes,
+                    options=options,
+                    vocal_samples=vocal_boost.stems.get("vocals"),
+                    drum_samples=vocal_boost.stems.get("drums"),
+                    sample_rate=vocal_boost.sample_rate,
+                    tempo=tempo,
+                    timing_points=red_timing_points,
+                    keycount=target_keys,
+                )
+                if target_ranked_polish_report["anti_capsule"].get("enabled", True):
+                    target_postprocess_report["anti_capsule"] = target_ranked_polish_report["anti_capsule"]
+                target_text = export_osu(
+                    target_ranked_polish,
+                    target_keys,
+                    None,
+                    original=reference,
+                    version=(
+                        f"V32 {options['model_variant']} · {strategy}"
+                        + (f" · {options['preset']}" if options["preset"] else "")
+                    ),
+                )
                 target_text, target_minimum_ln_gap = enforce_minimum_ln_gap(
                     target_text,
-                    division=tempo["division"] if local_timing else 12,
+                    division=tempo["division"],
                     allow_fl_n=options["torosu_ln_mode"] == "fln",
                 )
                 target_notes = parse_osu(target_text)["notes"]
@@ -1713,20 +1974,23 @@ def build_v32_operation(
                         f"V32/Torosu 输出未通过 {target_keys}K 结构校验："
                         + target_report["issues"][0]
                     )
-                if local_timing:
-                    target_report["grid"] = grid_report(target_notes, tempo)
-                    if target_report["grid"]["off_grid"]:
-                        raise ValueError(
-                            f"V32/Torosu {target_keys}K 输出存在未落拍物件，未保存候选"
-                        )
-                else:
-                    target_report["grid"] = {
+                target_report["grid"] = grid_report(
+                    target_notes,
+                    tempo,
+                    timing_points=red_timing_points,
+                )
+                if not local_timing:
+                    target_report["grid"].update({
                         "native_timing": True,
                         "timing_source": timing_source,
-                        "validation": "upstream_resnap_events",
-                        "endpoints": sum(2 if note.hold else 1 for note in target_notes),
-                        "off_grid": None,
-                    }
+                        "validation": "native_redline_grid",
+                    })
+                if target_report["grid"]["off_grid"]:
+                    raise ValueError(
+                        f"V32/Torosu {target_keys}K 输出存在未落拍物件，未保存候选："
+                        f"{target_report['grid']['off_grid']} 个端点，"
+                        f"最大偏差 {target_report['grid']['max_error_ms']}ms"
+                    )
                 target_report["layout"] = layout_metrics(
                     target_notes, target_keys, beat_ms,
                     key_layout=target_layout,
@@ -1760,6 +2024,8 @@ def build_v32_operation(
                 target_report["v32"]["star_measurement"] = target_star_measurement
                 target_report["v32"]["paragraph_guard"] = target_paragraph_guard
                 target_report["v32"]["minimum_ln_gap"] = target_minimum_ln_gap
+                target_report["v32"]["ranked_polish"] = target_ranked_polish_report
+                target_report["v32"]["ranked_structure_motifs"] = target_structure_motifs
                 target_report["v32"]["timing_source"] = timing_source
                 target_report["v32"]["torosu"] = target_torosu
                 target_postprocess_report["anti_capsule"]["torosu_pill_before"] = target_initial_torosu.get("pill_count", 0)

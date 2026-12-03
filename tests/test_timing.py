@@ -25,6 +25,32 @@ def test_original_red_lines_change_period_and_ignore_inherited_velocity():
     assert BeatClock([], 400)(1000) == 400
 
 
+def test_grid_report_uses_local_redlines_and_ignores_kiai_inherited_points():
+    timing_points = [
+        "0,500,4,2,0,70,1,0",
+        "2000,-100,4,2,0,100,0,1",
+        "2000,600,3,2,0,70,1,0",
+    ]
+    notes = [Note(500, 1000, 0), Note(2150, 2300, 1)]
+
+    report = grid_report(
+        notes,
+        {"bpm": 120, "offset": 0, "division": 4},
+        timing_points=timing_points,
+    )
+
+    assert report["timing_source"] == "native_redlines"
+    assert report["redline_count"] == 2
+    assert report["division"] == 4
+    assert report["endpoints"] == 4
+    assert report["off_grid"] == 0
+    assert grid_report(
+        [Note(2220, 2220, 2)],
+        {"bpm": 120, "offset": 0, "division": 4},
+        timing_points=timing_points,
+    )["off_grid"] == 1
+
+
 def test_mapping_clock_is_explicit_and_keeps_raw_audio_evidence():
     notes = [Note(115, 865, id='tone'), Note(5, 5, id='intro')]
     before = [n.data() for n in notes]

@@ -69,6 +69,7 @@ test('V32 controls submit the selected model and generation settings through the
   await page.locator('[name="singleKeyset"][value="7"]').check();
   await page.locator('#v32HoldRatio').fill('0.65');
   await page.locator('#v32Temperature').fill('1.3');
+  await page.locator('#singleLoraAdvanced > summary').click();
   await page.locator('#v32LoraPath').fill('models/10k-lora');
   await expect(page.locator('#v32ForceLoraDescriptors')).toBeHidden();
   await page.route('**/api/v32/lora-check', route => route.fulfill({
@@ -105,6 +106,8 @@ test('V32 controls submit the selected model and generation settings through the
     timeshift_bias: 0.4,
     vocal_boost_mode: 'demucs',
     vocal_gap_fill: true,
+    ranked_polish_mode: 'balanced',
+    auto_kiai: true,
     positive_descriptors: [],
     symmetrical: false,
     negative_filters_enabled: false,

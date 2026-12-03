@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-03。阶段 #13 当前目标版本为 `v0.2.0-rc.5` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-03。阶段 #14 当前目标版本为 `v0.2.0-rc.6` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；阶段 #12 从 RC2 `main/21355d1` 开始，RC3 为 `fix/v020-rc3-local-timing-lora`，RC4 单一分支 `fix/v020-rc4-batch-routing`，单一 worktree。合并后删除分支并保持干净 `main`。
+- 唯一开发目录 `D:\project\ManiaLab`；阶段 #14 基于 `main/1b8b28a` 的唯一分支 `feat/v020-rc6-ranked-sculpt`，单一 worktree。合并后删除分支并保持干净 `main`。
 - C 盘停止线 5 GiB；缓存、临时文件、pytest、Playwright、构建与真实歌曲实验均置于 D 盘忽略目录。不提交用户素材、模型或实验产物。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -45,3 +45,12 @@
 - 真实《探故知》30 秒 CPU A/B（150 BPM、381 ms、12 等分）：RC4 bias=0/off/false 推理 63.343 s；RC5 bias=0.4/demucs/true 分离 15.579 s、主路 60.937 s、补洞路 34.938 s、总作业 118.18 s，安全补入 18 音。7K/10K 物件 268→301、LN 168→184；四图均单红线、`off_grid=0`、LN 间隙零违规，RC5 胶囊清理后为 0。高能断片检测为 0 段。基于 564 个 Demucs 人声能量帧的覆盖代理为 RC4 93.1%/93.4%、RC5 89.4%/89.5%；该 RMS 代理不是人声转写或主观音质结论，仍待人工 osu! 试听实打。
 - A/B `.osz`：`workspace_exp/rc5-real-music-20261202/Tan Gu Zhi - RC4 vs RC5 Vocal Anti-Leak 30s.osz`；原音频 SHA-256 `6032b59c8331054c226e7d3afc61d15863a78e9ad1dbbb4ed229600c739ebff0`，ZIP CRC 与四图音频哈希通过。完整报告留在同目录忽略产物。
 - 全量 pytest `2956 passed, 76 skipped, 1 warning`；全量 Playwright `120 passed`；双视口 1440×900 / 1280×800 几何通过。RC5 Workbench 本机便携构建、离线 EXE/关停、PR/tag CI 与 Pre-Release 均纳入本工单验收。
+
+## 阶段 #14（Workbench RC 6）
+
+- RC5 零长 LN 三条真实路由分支均在解析前清理；拍格吸附塌缩 LN 降级 tap；双路融合/断片拼接修复同轨重叠。LoRA 控件默认折叠且旧接口兼容；批量标题和隐私复选框通过 1440×900 / 1280×800 几何检查。
+- 新增 `ranked_polish_mode` / `auto_kiai` 单曲、批量、旧任务续跑贯通与不 Mock Flask/Playwright 测试；原生变速红线网格报告逐线校验且忽略 Kiai 绿线，最终 LN 门禁使用实际 division。`off` 模式不运行精雕/人体工学/减胶囊。
+- 放手 LN 精雕、四声部段落蓝图/Kiai、副歌重复形状安全联动、纯 vocals F0 与 6–10K 人体工学护栏落地；新增真实 RC5 三分支零长 LN、变速 Timing、单曲/批量导出回归。
+- 《探故知》真实 30 秒离线 CPU A/B：RC5 基线 7K/10K 各 301 音 / 184 LN；RC6 7K/10K 各 287 音 / 202 LN，分离缓存命中；主路 `80.282s`、纯人声补洞 `40.188s`，进程树峰值约 `1.224 GB` / `1.159 GB`。推算整曲约 8.7 分钟，未跑整曲。
+- RC6 四声部识别 1 段高潮并导出小节线对齐 Kiai 绿线（`25981–29181ms`）；7K F0 重排 16 组、人体工学总移轨 21 音、放手尾端 7 次 Tap-on-Release / 35 次拍线整理 / 12 次重叠修复 / 15 组阶梯；10K 对应 30 组 / 40 音 / 9 次 / 38 次 / 4 次 / 17 组。四谱 `off_grid=0`、LN 间隙/同轨冲突零违规，真实 OSZ CRC 与原音频 SHA-256 通过。最终 OSZ `1313173` bytes，SHA-256 `4149762a638ca1d90801588280689dd89bb490b027269bc6276c20bf4deeeb1e`；报告与 OSZ 位于忽略目录 `workspace_exp/rc6-real-music-20261203/`。
+- 全量 pytest `3019 passed, 76 skipped, 1 warning`；全量 Playwright `120 passed`，最终改动后真实 Flask/Playwright Kiai + 原音频 E2E 与双视口几何 `2 passed`。Workbench 最终代码本机便携构建、离线 EXE 与关停校验通过；ZIP `131579728` bytes，SHA-256 `e4ba56ba0bb43c0027d79bcc94ca11f004e8e684ecde9f74cf1c75ab98472cf1`，profile/文件清单校验确认含 V32 安装器且不含 Demucs 权重。PR/tag Windows CI 与 RC6 Pre-Release 待完成。
