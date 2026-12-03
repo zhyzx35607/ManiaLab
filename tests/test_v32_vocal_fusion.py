@@ -1,5 +1,6 @@
 """Pure-policy tests for human-vocal additions and dropout patch splicing."""
 import numpy as np
+import pytest
 
 from manialab.domain import Note
 from manialab.v32_vocal_fusion import (
@@ -140,7 +141,7 @@ def test_splice_keeps_core_attacks_clips_ln_to_core_and_drops_outside_objects():
     ]
 
     merged, report = splice_inpainted_segment(
-        main, patches, core_start_ms=2000, core_end_ms=5000,
+        main, patches, keys=7, core_start_ms=2000, core_end_ms=5000,
     )
 
     additions = [note for note in merged if note.source == "vocal_dropout_inpaint"]
@@ -165,7 +166,7 @@ def test_splice_rejects_patch_that_collides_with_boundary_active_ln_or_existing_
     ]
 
     merged, report = splice_inpainted_segment(
-        main, patches, core_start_ms=2500, core_end_ms=5000,
+        main, patches, keys=7, core_start_ms=2500, core_end_ms=5000,
     )
 
     additions = [note for note in merged if note.source == "vocal_dropout_inpaint"]
@@ -177,7 +178,65 @@ def test_splice_rejects_patch_that_collides_with_boundary_active_ln_or_existing_
 def test_splice_never_truncates_an_ln_to_zero_length():
     merged, report = splice_inpainted_segment(
         [], [Note(4950, 5100, lane=0, id="too-short-after-clip")],
-        core_start_ms=4000, core_end_ms=5000,
+        keys=7, core_start_ms=4000, core_end_ms=5000,
     )
     assert merged == []
     assert report["boundary_conflict"] == 1
+
+
+def test_vocal_merge_reassigns_a_preexisting_same_lane_ln_overlap_without_dropping_attacks():
+    vocal = np.full(20000, 0.5, dtype=np.float32)
+    main = [
+        Note(1000, 3000, lane=6, id="hold"),
+        Note(2000, 2000, lane=6, id="overlapping-attack"),
+    ]
+    merged, report = merge_vocal_gap_fill(
+        main,
+        [],
+        vocal,
+        1000,
+        keys=7,
+        bpm=120,
+        offset_ms=0,
+        division=4,
+    )
+    assert len(merged) == 2
+    assert {note.id for note in merged} == {"hold", "overlapping-attack"}
+    assert merged[0].lane == 6
+    assert merged[1].lane != 6
+    assert report["preexisting_overlaps_reassigned"] == 1
+    by_lane = {}
+    for note in merged:
+        by_lane.setdefault(note.lane, []).append(note)
+    assert all(
+        left.end <= right.start
+        for lane_notes in by_lane.values()
+        for left, right in zip(sorted(lane_notes, key=lambda row: row.start),
+                               sorted(lane_notes, key=lambda row: row.start)[1:])
+    )
+
+
+def test_vocal_merge_reassigns_same_track_same_onset_taps():
+    samples = np.full(4000, 0.4, dtype=np.float32)
+    main = [
+        Note(1000, 1000, lane=2, id="first"),
+        Note(1000, 1000, lane=2, id="second"),
+    ]
+
+    merged, report = merge_vocal_gap_fill(
+        main, [], samples, 1000, keys=7, bpm=120, offset_ms=0, division=4,
+    )
+
+    assert len(merged) == 2
+    assert {note.id for note in merged} == {"first", "second"}
+    assert len({note.lane for note in merged}) == 2
+    assert report["preexisting_overlaps_reassigned"] == 1
+
+
+def test_splice_rejects_lane_outside_model_keycount():
+    merged, report = splice_inpainted_segment(
+        [], [Note(2500, 2500, lane=8)], keys=7,
+        core_start_ms=2000, core_end_ms=3000,
+    )
+    assert merged == []
+    assert report["invalid_lane"] == 1

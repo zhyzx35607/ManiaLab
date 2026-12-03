@@ -82,6 +82,42 @@ async function verifyOriginalAudio(page, zipBytes, projectId) {
   }
 }
 
+async function verifyKiaiTiming(page, zipBytes, projectId) {
+  const project = await (await page.request.get(`/api/projects/${projectId}`)).json();
+  const candidate = project.variants[project.active];
+  const expected = candidate.native_timing_points.filter(line => line.trim());
+  const files = verifyZip(zipBytes);
+  const chartName = [...files.keys()].find(name => name.endsWith('.osu'));
+  const rows = chartName ? files.get(chartName).toString('utf8').split(/\r?\n/) : [];
+  const timingStart = rows.indexOf('[TimingPoints]') + 1;
+  const timing = [];
+  if (timingStart > 0) {
+    for (const line of rows.slice(timingStart)) {
+      if (!line.trim() || line.startsWith('[')) break;
+      timing.push(line);
+    }
+  }
+  expect(timing).toEqual(expected);
+  expect(timing.filter(line => line.split(',')[6]?.trim() === '1')).toEqual(
+    expected.filter(line => line.split(',')[6]?.trim() === '1'),
+  );
+  expect(timing).toContain('2000,-100,4,2,0,100,0,1');
+  expect(timing).toContain('4000,-100,4,2,0,100,0,0');
+}
+
+function timingRowsFromChart(text) {
+  const rows = text.split(/\r?\n/);
+  const timingStart = rows.indexOf('[TimingPoints]') + 1;
+  const timing = [];
+  if (timingStart > 0) {
+    for (const line of rows.slice(timingStart)) {
+      if (!line.trim() || line.startsWith('[')) break;
+      timing.push(line);
+    }
+  }
+  return timing;
+}
+
 test.afterEach(async ({ page }) => {
   const token = await page.locator('meta[name="manialab-token"]')
     .getAttribute('content').catch(() => null);
@@ -125,7 +161,11 @@ test('single and batch live V32 routes accept default anti-leak options and expo
     timeshift_bias: 0.4,
     vocal_boost_mode: 'demucs',
     vocal_gap_fill: true,
+    ranked_polish_mode: 'balanced',
+    auto_kiai: true,
   });
+  const forcedArc = await page.request.post('/__fixture/force-ranked-chorus', { headers });
+  expect(forcedArc.status()).toBe(200);
   const singleAliasResponse = await page.request.post(
     `/api/projects/${singleId}/v32/generate`,
     {
@@ -147,7 +187,9 @@ test('single and batch live V32 routes accept default anti-leak options and expo
   expect(singleAliasJob.status).toBe('done');
   const singleExport = await page.request.get(`/api/projects/${singleId}/export/osz`);
   expect(singleExport.status()).toBe(200);
-  await verifyOriginalAudio(page, await singleExport.body(), singleId);
+  const singleBytes = await singleExport.body();
+  await verifyOriginalAudio(page, singleBytes, singleId);
+  await verifyKiaiTiming(page, singleBytes, singleId);
 
   await page.locator('[data-work-mode="batch"]').click();
   await page.locator('#batchFiles').setInputFiles([
@@ -172,6 +214,8 @@ test('single and batch live V32 routes accept default anti-leak options and expo
     timeshift_bias: 0.4,
     vocal_boost_mode: 'demucs',
     vocal_gap_fill: true,
+    ranked_polish_mode: 'balanced',
+    auto_kiai: true,
   });
   const batchJobId = (await response.json()).id;
   await expect(page.locator('#batchStatus')).toContainText('统一生成结束：2/2 首成功', {
@@ -192,9 +236,12 @@ test('single and batch live V32 routes accept default anti-leak options and expo
   const job = await (await page.request.get(`/api/jobs/${batchJobId}`)).json();
   expect(job.status).toBe('done');
   const expectedAudioHashes = new Set();
+  const expectedProjectsByAudioHash = new Map();
   for (const item of job.items) {
     const project = await (await page.request.get(`/api/projects/${item.project}`)).json();
-    expectedAudioHashes.add(project.analysis.audio_sha256);
+    const audioHash = project.analysis.audio_sha256;
+    expectedAudioHashes.add(audioHash);
+    expectedProjectsByAudioHash.set(audioHash, project);
   }
   const exportedAudioHashes = new Set();
   for (const [, content] of chartMembers) {
@@ -203,7 +250,15 @@ test('single and batch live V32 routes accept default anti-leak options and expo
     const audioName = text.match(/^AudioFilename:\s*([^\r\n]+)/m)?.[1];
     expect(audioName).toBeTruthy();
     expect(files.has(audioName)).toBe(true);
-    exportedAudioHashes.add(createHash('sha256').update(files.get(audioName)).digest('hex'));
+    const audioHash = createHash('sha256').update(files.get(audioName)).digest('hex');
+    exportedAudioHashes.add(audioHash);
+    const project = expectedProjectsByAudioHash.get(audioHash);
+    expect(project).toBeTruthy();
+    const candidate = project.variants[project.active];
+    const timing = timingRowsFromChart(text);
+    expect(timing).toEqual(candidate.native_timing_points.filter(line => line.trim()));
+    expect(timing).toContain('2000,-100,4,2,0,100,0,1');
+    expect(timing).toContain('4000,-100,4,2,0,100,0,0');
   }
   const generatedRows = generationPayloads.filter(row => row.path === '/api/batch/generate');
   expect(generatedRows).toHaveLength(1);

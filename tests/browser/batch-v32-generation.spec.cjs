@@ -149,6 +149,7 @@ test('20-song V32 batch forwards one preset and exports all completed candidates
   await page.locator('#batchDifficulty').fill('7.2');
   await page.locator('#batchCfgScale').fill('1.6');
   await page.locator('#batchHoldRatio').fill('0.7');
+  await page.locator('#batchLoraAdvanced > summary').click();
   await page.locator('#batchLora').selectOption('assets/lora/ln-adapter');
   await expect(page.locator('#batchForceLoraDescriptors')).toBeVisible();
   await expect(page.locator('#batchForceLoraDescriptors')).not.toBeChecked();

@@ -901,14 +901,24 @@ def test_batch_v32_route_accepts_frontend_timing_and_lora_contract(
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
-        ({}, {"timeshift_bias": 0.4, "vocal_boost_mode": "demucs", "vocal_gap_fill": True}),
+        ({}, {
+            "timeshift_bias": 0.4,
+            "vocal_boost_mode": "demucs",
+            "vocal_gap_fill": True,
+            "ranked_polish_mode": "balanced",
+            "auto_kiai": True,
+        }),
         (
-            {"timeshift_bias": 1.2, "vocal_boost_mode": "dsp", "vocal_gap_fill": False},
-            {"timeshift_bias": 1.2, "vocal_boost_mode": "dsp", "vocal_gap_fill": False},
+            {"timeshift_bias": 1.2, "vocal_boost_mode": "dsp", "vocal_gap_fill": False,
+             "ranked_polish_mode": "release_focus", "auto_kiai": False},
+            {"timeshift_bias": 1.2, "vocal_boost_mode": "dsp", "vocal_gap_fill": False,
+             "ranked_polish_mode": "release_focus", "auto_kiai": False},
         ),
         (
-            {"timeshift_bias": -0.5, "vocal_boost_mode": "off", "vocal_gap_fill": True},
-            {"timeshift_bias": -0.5, "vocal_boost_mode": "off", "vocal_gap_fill": True},
+            {"timeshift_bias": -0.5, "vocal_boost_mode": "off", "vocal_gap_fill": True,
+             "ranked_polish_mode": "off", "auto_kiai": True},
+            {"timeshift_bias": -0.5, "vocal_boost_mode": "off", "vocal_gap_fill": True,
+             "ranked_polish_mode": "off", "auto_kiai": True},
         ),
     ],
 )
@@ -957,6 +967,8 @@ def test_batch_v32_persists_and_forwards_anti_leak_options(tmp_path, options, ex
         ("timeshift_bias", 1.6, "timeshift_bias"),
         ("vocal_boost_mode", "invalid", "vocal_boost_mode"),
         ("vocal_gap_fill", 1, "vocal_gap_fill"),
+        ("ranked_polish_mode", "hyper", "ranked_polish_mode"),
+        ("auto_kiai", 1, "auto_kiai"),
     ],
 )
 def test_batch_v32_rejects_invalid_anti_leak_options(tmp_path, field, value, message):
@@ -1047,6 +1059,8 @@ def test_batch_resume_normalizes_legacy_timing_and_missing_lora_flags(
         legacy_spec["payload"].pop("timeshift_bias", None)
         legacy_spec["payload"].pop("vocal_boost_mode", None)
         legacy_spec["payload"].pop("vocal_gap_fill", None)
+        legacy_spec["payload"].pop("ranked_polish_mode", None)
+        legacy_spec["payload"].pop("auto_kiai", None)
         task_service.jobs[submitted.json["id"]]["_resume_spec"] = legacy_spec
         task_service._resume_specs[submitted.json["id"]] = legacy_spec
         task_service._persist_batch_job(task_service.jobs[submitted.json["id"]])
@@ -1066,6 +1080,8 @@ def test_batch_resume_normalizes_legacy_timing_and_missing_lora_flags(
         assert calls[-1][1]["timeshift_bias"] == 0.4
         assert calls[-1][1]["vocal_boost_mode"] == "demucs"
         assert calls[-1][1]["vocal_gap_fill"] is True
+        assert calls[-1][1]["ranked_polish_mode"] == "balanced"
+        assert calls[-1][1]["auto_kiai"] is True
     finally:
         app.extensions["task_service"].shutdown()
 

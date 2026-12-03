@@ -316,13 +316,50 @@ def estimate_timing(attacks, duration, beats_ms=None):
             "meter_model_used": use_meter}
 
 
-def grid_report(notes, tempo):
-    """Check every exported endpoint, allowing only integer-ms serialization."""
-    tick = 60000 / tempo["bpm"] / tempo.get("division", 4)
+def grid_report(notes, tempo, *, timing_points=None):
+    """Check every exported endpoint, allowing only integer-ms serialization.
+
+    When native timing points are supplied, each endpoint is measured against
+    the active original red line. Inherited points such as Kiai are ignored.
+    """
+    division = tempo.get("division", 4)
+    if type(division) is not int or division not in DIVISIONS:
+        raise ValueError("拍格檢查需要有效的项目拍格细分")
     times = [t for n in notes for t in ([n.start, n.end] if n.hold else [n.start])]
-    errors = [abs((t - tempo["offset"] + tick / 2) % tick - tick / 2) for t in times]
+    if timing_points is None:
+        tick = 60000 / tempo["bpm"] / division
+        errors = [abs((t - tempo["offset"] + tick / 2) % tick - tick / 2)
+                  for t in times]
+        source = "single_clock"
+        redline_count = 1
+    else:
+        redlines = {}
+        for line in timing_points:
+            if not isinstance(line, str):
+                continue
+            fields = line.split(",")
+            if len(fields) < 7 or fields[6].strip() != "1":
+                continue
+            try:
+                offset = float(fields[0])
+                beat_length = float(fields[1])
+            except (ValueError, IndexError):
+                continue
+            if math.isfinite(offset) and math.isfinite(beat_length) and beat_length > 0:
+                redlines[offset] = beat_length
+        if not redlines:
+            raise ValueError("拍格检查需要至少一条有效原始红线")
+        offsets = sorted(redlines)
+        errors = []
+        for time in times:
+            offset = offsets[max(0, bisect_right(offsets, time) - 1)]
+            tick = redlines[offset] / division
+            errors.append(abs((time - offset + tick / 2) % tick - tick / 2))
+        source = "native_redlines"
+        redline_count = len(offsets)
     return dict(endpoints=len(times), off_grid=sum(e > .501 for e in errors),
-                max_error_ms=round(max(errors, default=0), 4), tolerance_ms=.501)
+                max_error_ms=round(max(errors, default=0), 4), tolerance_ms=.501,
+                division=division, timing_source=source, redline_count=redline_count)
 
 
 def align_candidates(notes, tempo, enabled=True, tolerance=30, confirmed=False):

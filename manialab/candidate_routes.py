@@ -301,12 +301,22 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         vocal_gap_fill = payload.get("vocal_gap_fill", True)
         if type(vocal_gap_fill) is not bool:
             raise ValueError("vocal_gap_fill 必须为布尔值")
+        ranked_polish_mode = payload.get("ranked_polish_mode", "balanced")
+        if ranked_polish_mode not in ("off", "balanced", "release_focus"):
+            raise ValueError(
+                "ranked_polish_mode 必须为 off、balanced 或 release_focus"
+            )
+        auto_kiai = payload.get("auto_kiai", True)
+        if type(auto_kiai) is not bool:
+            raise ValueError("auto_kiai 必须为布尔值")
         payload["timing_source"] = timing_source
         payload["negative_filters_enabled"] = negative_filters_enabled
         payload["force_lora_descriptors"] = force_lora_descriptors
         payload["timeshift_bias"] = float(timeshift_bias)
         payload["vocal_boost_mode"] = vocal_boost_mode
         payload["vocal_gap_fill"] = vocal_gap_fill
+        payload["ranked_polish_mode"] = ranked_polish_mode
+        payload["auto_kiai"] = auto_kiai
         if (not isinstance(key_style, str)
                 or (positive_descriptors is not None and not isinstance(positive_descriptors, list))):
             raise ValueError("V32 键型标签配置无效")
@@ -384,6 +394,8 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 "timeshift_bias": float(timeshift_bias),
                 "vocal_boost_mode": vocal_boost_mode,
                 "vocal_gap_fill": vocal_gap_fill,
+                "ranked_polish_mode": ranked_polish_mode,
+                "auto_kiai": auto_kiai,
                 "symmetrical": symmetrical,
                 "lora_path": payload.get("lora_path"),
                 "timing": timing_payload,
@@ -460,6 +472,8 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     "timeshift_bias": float(timeshift_bias),
                     "vocal_boost_mode": vocal_boost_mode,
                     "vocal_gap_fill": vocal_gap_fill,
+                    "ranked_polish_mode": ranked_polish_mode,
+                    "auto_kiai": auto_kiai,
                     "symmetrical": symmetrical,
                     "lora_path": payload.get("lora_path"),
                     "timing_confirmed": timing_confirmed,
