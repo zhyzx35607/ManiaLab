@@ -58,6 +58,7 @@ from .v32_vocal_fusion import (
     splice_inpainted_segment,
 )
 from .v32_structure_arc import analyze_structure_arc, add_kiai_timing_points
+from .v32_mappers import resolve_v32_mapper_style
 from .v32_phrase_composer import (
     compose_ranked_phrases,
     count_unresolved_release_collisions,
@@ -84,6 +85,8 @@ _ALLOWED_PAYLOAD = {
     "hold_note_ratio",
     "mania_column_temperature",
     "key_style",
+    "mapper_style",
+    "mapper_id",
     "positive_descriptors",
     "negative_filters_enabled",
     "force_lora_descriptors",
@@ -250,9 +253,16 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         raise ValueError("LoRA 标签覆盖选项必须为布尔值")
     if positive_descriptors is not None and not isinstance(positive_descriptors, list):
         raise ValueError("V32 正向 descriptor 必须为列表")
+    resolved_mapper = resolve_v32_mapper_style(
+        payload.get("mapper_style"),
+        payload.get("mapper_id"),
+    )
     cfg_scale = payload.get("cfg_scale")
     if cfg_scale is None:
-        cfg_scale = 1.0 if key_style == "auto" else 1.5
+        if resolved_mapper["mapper_id"] is not None:
+            cfg_scale = resolved_mapper["recommended_cfg"] or 1.6
+        else:
+            cfg_scale = 1.0 if key_style == "auto" else 1.5
     if preset_id is not None:
         base = v32_preset_options(
             preset_id,
@@ -410,6 +420,8 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         force_lora_descriptors=force_lora_descriptors,
         timing_source="manual" if timing_source == "local_timing" else timing_source,
         timeshift_bias=timeshift_bias,
+        mapper_style=resolved_mapper["mapper_style"],
+        mapper_id=resolved_mapper["mapper_id"],
     )
     key_layout = (
         DEFAULT_KEY_LAYOUTS[7]
@@ -452,6 +464,8 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     options["ranked_polish_mode"] = ranked_polish_mode
     options["pattern_composer_mode"] = pattern_composer_mode
     options["auto_kiai"] = auto_kiai
+    options["mapper_style"] = resolved_mapper["mapper_style"]
+    options["mapper_id"] = resolved_mapper["mapper_id"]
     return options, timing_confirmed
 
 
@@ -1455,6 +1469,8 @@ def build_v32_operation(
                 negative_descriptors=options["negative_descriptors"],
                 year=options["year"],
                 key_style=options["key_style"],
+                mapper_style=options["mapper_style"],
+                mapper_id=options["mapper_id"],
                 symmetrical=options["symmetrical"],
                 force_lora_descriptors=options["force_lora_descriptors"],
                 timing_source=options["engine_timing_source"],
@@ -1609,6 +1625,8 @@ def build_v32_operation(
                 negative_descriptors=options["negative_descriptors"],
                 year=options["year"],
                 key_style=options["key_style"],
+                mapper_style=options["mapper_style"],
+                mapper_id=options["mapper_id"],
                 preset=options["preset"],
                 torosu_ln_mode=options["torosu_ln_mode"],
                 symmetrical=options["symmetrical"],
@@ -2211,6 +2229,8 @@ def build_v32_operation(
             "structure_bookmarks": section_bookmarks,
             "auto_kiai": kiai_report,
             "key_style": options["key_style"],
+            "mapper_style": options["mapper_style"],
+            "mapper_id": options["mapper_id"],
             "descriptors": (
                 list(options["descriptors"])
                 if options["descriptors"] is not None else None

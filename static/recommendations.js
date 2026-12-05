@@ -1,18 +1,18 @@
 'use strict';
 let recommendationRequest=0, recommendationResult=null;
 const recommendationPanel=document.createElement('details');
-recommendationPanel.id='recommendationPanel';recommendationPanel.className='review-panel';recommendationPanel.open=true;
+recommendationPanel.id='recommendationPanel';recommendationPanel.className='review-panel';recommendationPanel.open=false;
 const recommendationSummary=document.createElement('summary');recommendationSummary.textContent='这首歌怎样写 · 本地编排建议';
 const recommendationInfo=document.createElement('p');recommendationInfo.className='muted compact';
 const recommendationChoices=document.createElement('div');recommendationChoices.id='recommendationChoices';
 const recommendationRefresh=document.createElement('button');recommendationRefresh.id='recommendationRefresh';recommendationRefresh.className='quiet';recommendationRefresh.textContent='根据当前键数和 BPM 更新建议';
 recommendationPanel.append(recommendationSummary,recommendationInfo,recommendationChoices,recommendationRefresh);
-document.querySelector('article .project-head').after(recommendationPanel);
+(document.querySelector('article .tools-divider')||document.querySelector('article .project-head')).after(recommendationPanel);
 
 window.renderRecommendations=async()=>{
   const request=++recommendationRequest;
   recommendationResult=null;recommendationChoices.replaceChildren();
-  recommendationPanel.classList.toggle('hidden',$('mode').value==='remap');
+  recommendationPanel.classList.toggle('hidden',$('mode').value==='remap'||(!state&&$('singleEngine')?.value!=='traditional'));
   const chosen=state?.plan?.source==='local-audio-recommendation'?state.plan.choice:null;
   recommendationSummary.textContent='这首歌怎样写 · '+(chosen?`已采用${({melody:'旋律与放手',hybrid:'均衡 Hybrid',layers:'密集多声部'})[chosen]||'本地方案'}`:'本地编排建议');
   recommendationRefresh.disabled=busy||!state?.analysis;

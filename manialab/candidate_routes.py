@@ -20,6 +20,7 @@ from .timing import grid_report
 from .arrange_config import DEFAULT_KEY_LAYOUTS, TOROSU_PLAYSTYLES
 from .storage import safe_path
 from .task_service import MAX_BATCH_SIZE
+from .v32_mappers import resolve_v32_mapper_style
 
 
 def _normalize_keysets(payload, *, legacy_keys=None):
@@ -230,9 +231,16 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         key_layout = payload.get("key_layout", DEFAULT_KEY_LAYOUTS[keys])
         difficulty = payload.get("difficulty", 5.5)
         key_style = payload.get("key_style", "auto")
+        resolved_mapper = resolve_v32_mapper_style(
+            payload.get("mapper_style"),
+            payload.get("mapper_id"),
+        )
         cfg_scale = payload.get("cfg_scale")
         if cfg_scale is None:
-            cfg_scale = 1.0 if key_style == "auto" else 1.5
+            if resolved_mapper["mapper_id"] is not None:
+                cfg_scale = resolved_mapper["recommended_cfg"] or 1.6
+            else:
+                cfg_scale = 1.0 if key_style == "auto" else 1.5
         scribe = payload.get("scribe", "zhyzx35607")
         suffix = payload.get("version_suffix", "")
         timing_confirmed = payload.get("timing_confirmed", False)
@@ -332,6 +340,9 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         payload["pattern_composer_mode"] = pattern_composer_mode
         payload["ranked_polish_mode"] = ranked_polish_mode
         payload["auto_kiai"] = auto_kiai
+        payload["mapper_style"] = resolved_mapper["mapper_style"]
+        if resolved_mapper["mapper_id"] is not None:
+            payload["mapper_id"] = resolved_mapper["mapper_id"]
         if (not isinstance(key_style, str)
                 or (positive_descriptors is not None and not isinstance(positive_descriptors, list))):
             raise ValueError("V32 键型标签配置无效")
@@ -402,6 +413,8 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 "star_lock_enabled": star_lock_enabled,
                 "paragraph_guard_enabled": paragraph_guard_enabled,
                 "key_style": key_style,
+                "mapper_style": resolved_mapper["mapper_style"],
+                "mapper_id": resolved_mapper["mapper_id"],
                 "timing_source": timing_source,
                 "positive_descriptors": positive_descriptors,
                 "negative_filters_enabled": negative_filters_enabled,
@@ -481,6 +494,8 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                     "star_lock_enabled": star_lock_enabled,
                     "paragraph_guard_enabled": paragraph_guard_enabled,
                     "key_style": key_style,
+                    "mapper_style": resolved_mapper["mapper_style"],
+                    "mapper_id": resolved_mapper["mapper_id"],
                     "timing_source": timing_source,
                     "positive_descriptors": positive_descriptors,
                     "negative_filters_enabled": negative_filters_enabled,

@@ -46,6 +46,10 @@ def _validated_sections(raw_sections):
                     raise ValueError(f"Section {index + 1} has invalid {name}")
         if "year" in section and section["year"] not in (None, 2024):
             raise ValueError(f"Section {index + 1} has unsupported year")
+        if "mapper_id" in section and section["mapper_id"] is not None:
+            mid = section["mapper_id"]
+            if isinstance(mid, bool) or type(mid) is not int or not 1 <= mid <= 2_000_000_000:
+                raise ValueError(f"Section {index + 1} has invalid mapper_id")
         sections.append(section)
     return sections
 
@@ -53,7 +57,7 @@ def _validated_sections(raw_sections):
 def _apply_section_conditions(args, section):
     for name in (
         "difficulty", "hold_note_ratio", "mania_column_temperature",
-        "descriptors", "negative_descriptors", "year", "cfg_scale",
+        "descriptors", "negative_descriptors", "year", "mapper_id", "cfg_scale",
         "timeshift_bias", "lookback",
     ):
         if name in section:
@@ -488,9 +492,14 @@ def run_request(request_path: str | Path) -> dict:
     from config import InferenceConfig
     from hydra import compose, initialize_config_dir
     from omegaconf import OmegaConf
-    from manialab.v32_column_temperature import install_column_temperature
 
-    column_temperature_adapter = install_column_temperature(inference)
+    # Preserve upstream top_p / temperature sampling by default; only install
+    # the experimental column-temperature logits patch when explicitly requested.
+    column_temperature_adapter = None
+    if request.get("enable_column_temperature_patch"):
+        from manialab.v32_column_temperature import install_column_temperature
+
+        column_temperature_adapter = install_column_temperature(inference)
 
     config_dir = mapper_repo / "configs" / "inference"
     overrides = [
@@ -550,7 +559,7 @@ def run_request(request_path: str | Path) -> dict:
         "column_temperature_compatibility": (
             {"installed": True, **column_temperature_adapter.snapshot()}
             if column_temperature_adapter is not None
-            else {"installed": False, "reason": "inference_processor_unavailable"}
+            else {"installed": False, "reason": "disabled_for_upstream_sampling_fidelity"}
         ),
     })
     report_path = Path(request["output_dir"]).resolve() / "section-report.json"

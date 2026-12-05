@@ -144,6 +144,7 @@ test('20-song V32 batch forwards one preset and exports all completed candidates
   await page.locator('[name="batchKeyset"][value="9"]').check();
   await page.locator('#batchEngine').selectOption('v32');
   await page.locator('#batchPreset').selectOption('ln_focus');
+  await page.locator('#batchAdvancedV32 > summary').click();
   await page.locator('#batchTorosuDensity').selectOption('full');
   await page.locator('#batchTorosuLnMode').selectOption('short_ln');
   await page.locator('#batchDifficulty').fill('7.2');

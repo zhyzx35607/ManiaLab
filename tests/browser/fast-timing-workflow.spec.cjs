@@ -73,6 +73,7 @@ test('single V32 uses fast timing and traditional generation waits for full anal
   await expect(page.locator('#projectTitle')).toHaveText('Fast single');
   await expect(page.locator('#analyze')).toHaveText('V32 极速测拍线');
   await page.locator('.v32-panel').evaluate(element => { element.open = true; });
+  await page.locator('#v32AdvancedControls > summary').click();
   await expect(page.locator('#v32TimingSource')).toHaveValue('local_timing');
   await expect(page.locator('#v32TimingSource option')).toHaveCount(2);
   await expect(page.locator('#v32PositiveRepetition')).not.toBeChecked();
@@ -220,6 +221,7 @@ test('batch V32 analysis uses fast timing, then full traditional analysis unlock
   await expect(page.locator('#batchStatus')).toContainText('2/2 首成功');
   expect(analysisRequests[0]).toMatchObject({ engine: 'fast_timing' });
   await expect(page.locator('#batchGenerate')).toBeEnabled();
+  await page.locator('#batchAdvancedV32 > summary').click();
   await expect(page.locator('#batchTimingConfirmed')).not.toBeChecked();
   await expect(page.locator('#batchTimingSource')).toHaveValue('local_timing');
   await expect(page.locator('#batchTimingSource option')).toHaveCount(2);
