@@ -102,8 +102,20 @@ def run_owned_command(
                 )
                 time.sleep(0.4)
             if process.returncode:
+                log.flush()
+                detail = ""
+                try:
+                    lines = [
+                        line.strip()
+                        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                        if line.strip()
+                    ]
+                    if lines:
+                        detail = f"：{lines[-1][:240]}"
+                except OSError:
+                    pass
                 raise UserVisibleTaskError(
-                    f"{message}失败（退出码 {process.returncode}）",
+                    f"{message}失败（退出码 {process.returncode}）{detail}",
                     log_path=log_path,
                     global_failure=global_failure,
                 )

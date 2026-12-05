@@ -1171,6 +1171,9 @@ class V32Engine:
             "overwrite_reference_beatmap=false",
             "export_osz=false",
         ]
+        worker_app_root = self.resources / "worker_src"
+        if not (worker_app_root / "manialab" / "v32_charts.py").is_file():
+            worker_app_root = Path(__file__).resolve().parents[1]
         request_path = output / "section-request.json"
         request_path.write_text(
             json.dumps(
@@ -1200,7 +1203,7 @@ class V32Engine:
                     "sections": sections,
                     "dropout_rescue": dropout_rescue,
                     "section_cleanup": section_cleanup,
-                    "app_root": str(Path(__file__).resolve().parents[1]),
+                    "app_root": str(worker_app_root.resolve()),
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -1224,6 +1227,7 @@ class V32Engine:
             NUMEXPR_NUM_THREADS=str(device_plan.cpu_threads),
             HF_HUB_OFFLINE="1",
             TRANSFORMERS_OFFLINE="1",
+            PYTHONDONTWRITEBYTECODE="1",
         )
         self._seed_whisper_config_cache(env)
         log_path = output / "section-inference.log"
@@ -1416,6 +1420,7 @@ class V32Engine:
             NUMEXPR_NUM_THREADS=str(device_plan.cpu_threads),
             HF_HUB_OFFLINE="1",
             TRANSFORMERS_OFFLINE="1",
+            PYTHONDONTWRITEBYTECODE="1",
         )
         self._seed_whisper_config_cache(env)
         log_path = output / "inference.log"

@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-05。当前版本 `v0.2.0-rc.9` Workbench（阶段 #17：大神谱师风格、RC8 采样/断片修复与 2.0 UI 新手引导大重做）。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-05。当前版本 `v0.2.0-rc.10` Workbench（便携包外部 V32 Worker 源码镜像修复热更）。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；分支 `feat/v020-rc9-ui-redesign-mapper-styles` 基于 `main/edf2260`（`v0.2.0-rc.8`），单一 worktree。合并后删除特性分支并保持干净 `main`。
+- 唯一开发目录 `D:\project\ManiaLab`；分支 `fix/v020-rc10-portable-v32-worker-modules` 基于 `main/b612e49`（`v0.2.0-rc.9`），单一 worktree。合并后删除特性分支并保持干净 `main`。
 - C 盘停止线 5 GiB；缓存、临时文件、pytest、Playwright、构建与真实歌曲实验均置于 D 盘忽略目录。不提交用户素材、模型或实验产物。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -83,3 +83,9 @@
 - 修复 RC8 两个真实问题：默认关闭劫持原版 `top_p`/`top_k` 的 `v32_column_temperature` 补丁；升级 `detect_abnormal_dropouts` 与 `splice_inpainted_segment` 以识别并裁切遮蔽 `>=3.5s` 无起音黑洞的单条长幽灵 LN。
 - 全面重做 2.0 UI 与新手引导：顶部实时 4 步进度条、移走霸屏的老 1.0 段落/建议面板到可选进阶区、右侧从 35 个参数精简为核心 6 项 + 默认折叠高级抽屉、实时谱师特色卡与一键切旗舰版提示、上提 `.osz` 主导出栏、宽敞 20 首批量双栏视图，以及重写 2.0 新手指南弹窗。
 - 全量 pytest `3125 passed, 88 skipped, 1 warning`；全量 Playwright `121 passed`（含新增 `ui-onboarding-mapper-styles.spec.cjs` 及 `1440×900` / `1280×800` 双视口零重叠几何验证）。
+
+## 阶段 #17.1（Workbench RC 10 热修）
+
+- 修复便携包 `ManiaLab.exe` 运行独立 V32 分段 Worker 时必现 `退出码 1`（`ModuleNotFoundError: No module named 'manialab.v32_column_temperature'`）的 RC8 遗留打包缺陷：将 `manialab/*.py` 与 `vendor/mapperatorinator/{__init__.py,event.py,template.osu}` 完整镜像打入 `_internal/worker_src/`，`v32_engine.py` / `v32_section_worker.py` 优先解析 `_internal/worker_src`。
+- 改进 `v32_process.py` 失败提示：退出码非零时自动附带日志末尾根因行，方便用户与开发者一眼定位问题。
+- 在 `scripts/build_windows.py` 与 `scripts/verify_portable.py` 永久加入 `_internal/worker_src` 哈希校验及独立无源码仓子进程导入验收，防止便携包 worker 缺模块回归。

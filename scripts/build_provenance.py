@@ -16,6 +16,12 @@ V32_VOCAL_WORKER_FILES = (
     'separate_audio.py',
     'worker_lifetime.py',
 )
+V32_WORKER_VENDOR_FILES = (
+    'vendor/__init__.py',
+    'vendor/mapperatorinator/__init__.py',
+    'vendor/mapperatorinator/event.py',
+    'vendor/mapperatorinator/template.osu',
+)
 
 
 def _source_tree_files(root, relative_directory):
@@ -134,6 +140,85 @@ def verify_v32_vocal_worker_files(source_root, packaged_root):
             raise ValueError(f'Packaged V32 worker script differs from source: {name}')
         inventory[name] = dict(bytes=target.stat().st_size, sha256=source_hash)
     return dict(sorted(inventory.items()))
+
+
+def v32_worker_source_mirror_files(source_root):
+    """Return relative POSIX paths of pure-Python modules required by external V32 workers."""
+    source_root = Path(source_root).resolve()
+    manialab_files = sorted(
+        path.relative_to(source_root).as_posix()
+        for path in (source_root / 'manialab').glob('*.py')
+        if path.is_file()
+    )
+    if not manialab_files:
+        raise ValueError('No manialab/*.py modules found for V32 worker source mirror')
+    vendor_files = []
+    for relative in V32_WORKER_VENDOR_FILES:
+        candidate = source_root / relative
+        if not candidate.is_file():
+            raise ValueError(f'Missing V32 worker vendor file: {relative}')
+        vendor_files.append(relative)
+    return tuple((*manialab_files, *vendor_files))
+
+
+def stage_v32_worker_source_mirror(source_root, destination):
+    """Copy pure-Python manialab/vendor modules into a dedicated directory for frozen workers."""
+    import shutil
+
+    source_root = Path(source_root).resolve()
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=False)
+    for relative in v32_worker_source_mirror_files(source_root):
+        source = source_root / relative
+        if source.is_symlink() or source.is_junction():
+            raise ValueError(f'V32 worker module must not be a link: {relative}')
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    return verify_v32_worker_source_mirror(source_root, destination)
+
+
+def verify_v32_worker_source_mirror(source_root, packaged_root):
+    """Verify the packaged worker_src mirror matches source manialab/vendor modules exactly."""
+    source_root = Path(source_root).resolve()
+    packaged_root = Path(packaged_root)
+    if packaged_root.is_symlink() or packaged_root.is_junction():
+        raise ValueError('Packaged V32 worker source mirror must not be a link')
+    if not packaged_root.is_dir():
+        raise ValueError('Packaged V32 worker source mirror is missing')
+    expected = set(v32_worker_source_mirror_files(source_root))
+    actual = set()
+    pending = [packaged_root]
+    resolved_root = packaged_root.resolve()
+    while pending:
+        current = pending.pop()
+        for entry in sorted(current.iterdir()):
+            if entry.is_symlink() or entry.is_junction():
+                raise ValueError(f'Packaged V32 worker source mirror must not contain links: {entry}')
+            if not entry.resolve().is_relative_to(resolved_root):
+                raise ValueError(f'Packaged V32 worker source mirror path escapes root: {entry}')
+            if entry.is_dir():
+                if entry.name == '__pycache__':
+                    raise ValueError('Packaged V32 worker source mirror must not contain __pycache__')
+                pending.append(entry)
+            elif entry.is_file():
+                actual.add(entry.relative_to(packaged_root).as_posix())
+            else:
+                raise ValueError(f'Packaged V32 worker source mirror contains a non-file: {entry}')
+    if actual != expected:
+        raise ValueError(
+            f'Packaged V32 worker source mirror differs: '
+            f'extra={sorted(actual - expected)[:10]}, missing={sorted(expected - actual)[:10]}'
+        )
+    inventory = {}
+    for relative in sorted(expected):
+        source = source_root / relative
+        target = packaged_root / relative
+        source_hash = sha256(source)
+        if target.stat().st_size != source.stat().st_size or sha256(target) != source_hash:
+            raise ValueError(f'Packaged V32 worker module differs from source: {relative}')
+        inventory[relative] = dict(bytes=target.stat().st_size, sha256=source_hash)
+    return inventory
 
 
 def torosu_cli_binary(root, *, environment=None):
