@@ -33,6 +33,8 @@ from scripts.build_provenance import (
     verify_instrument_worker,
     verify_piano_model,
     verify_uv_binary,
+    verify_v32_vocal_worker_files,
+    verify_v32_worker_source_mirror,
 )
 from scripts.package_assets import (
     MAPPER_INSTALLER_FILES,
@@ -206,6 +208,69 @@ def verify_workbench_manifest(executable, manifest):
             "separation_four", "separation_six", "piano", "guitar", "instruments")):
         raise AssertionError("Workbench unexpectedly declares heavyweight audio assets")
     return identity
+
+
+def verify_workbench_worker_imports(executable, source_root=ROOT):
+    """Verify the packaged external V32 worker can import manialab/vendor modules without repo checkout."""
+    bundle_root = Path(executable).resolve().parent
+    internal_root = bundle_root / "_internal"
+    scripts_dir = internal_root / "scripts"
+    worker_src = internal_root / "worker_src"
+    verify_v32_vocal_worker_files(source_root, scripts_dir)
+    mirror_inventory = verify_v32_worker_source_mirror(source_root, worker_src)
+
+    probe = (
+        "import json, pathlib, sys\n"
+        f"worker_src = pathlib.Path({str(worker_src)!r}).resolve()\n"
+        f"scripts_dir = pathlib.Path({str(scripts_dir)!r}).resolve()\n"
+        "sys.path = [str(worker_src), str(scripts_dir)] + [\n"
+        "    p for p in sys.path\n"
+        f"    if p and pathlib.Path(p).resolve() != pathlib.Path({str(Path(source_root).resolve())!r}).resolve()\n"
+        "]\n"
+        "import v32_section_worker\n"
+        "import manialab\n"
+        "import manialab.domain as domain\n"
+        "import manialab.v32_charts as charts\n"
+        "import manialab.v32_column_temperature as coltemp\n"
+        "import manialab.v32_vocal_fusion as fusion\n"
+        "import vendor.mapperatorinator.event as event_mod\n"
+        "loaded = {\n"
+        "    'manialab': str(pathlib.Path(manialab.__file__).resolve()),\n"
+        "    'domain': str(pathlib.Path(domain.__file__).resolve()),\n"
+        "    'charts': str(pathlib.Path(charts.__file__).resolve()),\n"
+        "    'coltemp': str(pathlib.Path(coltemp.__file__).resolve()),\n"
+        "    'fusion': str(pathlib.Path(fusion.__file__).resolve()),\n"
+        "    'event': str(pathlib.Path(event_mod.__file__).resolve()),\n"
+        "    'worker': str(pathlib.Path(v32_section_worker.__file__).resolve()),\n"
+        "}\n"
+        "for key, value in loaded.items():\n"
+        "    expected_root = scripts_dir if key == 'worker' else worker_src\n"
+        "    assert pathlib.Path(value).is_relative_to(expected_root), (key, value)\n"
+        "sample = 'osu file format v14\\n[General]\\nMode: 3\\n[Difficulty]\\nCircleSize: 7\\n[TimingPoints]\\n0,500,4,2,1,100,1,0\\n[HitObjects]\\n36,192,1000,1,0,0:0:0:0:\\n'\n"
+        "parsed = domain.parse_osu(sample)\n"
+        "exported = domain.export_osu(parsed['notes'], 7, None, original=sample)\n"
+        "assert '[HitObjects]' in exported\n"
+        "print(json.dumps({'ok': True, 'count': len(loaded)}))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PYTHONPATH"}
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", probe],
+        cwd=str(bundle_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(
+            "Packaged V32 worker import probe failed:\n"
+            + (completed.stderr or completed.stdout)
+        )
+    return {"files": len(mirror_inventory), "probe": json.loads(completed.stdout.strip())}
 
 
 def verify_packaged_ffmpeg(bundle_root):
@@ -608,6 +673,7 @@ def run(executable, work, piano_audio=None, instrument_fixtures=None, instrument
         build_profile=release_manifest['build_profile']
         if build_profile == "workbench":
             uv_identity = verify_workbench_manifest(executable, release_manifest)
+            verify_workbench_worker_imports(executable, ROOT)
         else:
             uv_identity = None
         worker,piano_identity=verify_manifest_components(

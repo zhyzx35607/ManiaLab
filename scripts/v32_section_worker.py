@@ -482,8 +482,15 @@ def run_request(request_path: str | Path) -> dict:
     if not inference_path.is_file():
         raise FileNotFoundError(f"Mapperatorinator inference.py is missing: {inference_path}")
     app_root = request.get("app_root")
-    if app_root and str(Path(app_root).resolve()) not in sys.path:
-        sys.path.insert(0, str(Path(app_root).resolve()))
+    candidate_roots = []
+    if app_root:
+        candidate_roots.append(Path(app_root).resolve())
+    bundled_worker_src = Path(__file__).resolve().parents[1] / "worker_src"
+    if (bundled_worker_src / "manialab" / "v32_charts.py").is_file():
+        candidate_roots.append(bundled_worker_src.resolve())
+    for root_dir in reversed(candidate_roots):
+        if str(root_dir) not in sys.path:
+            sys.path.insert(0, str(root_dir))
     if str(mapper_repo) not in sys.path:
         sys.path.insert(0, str(mapper_repo))
     os.chdir(mapper_repo)

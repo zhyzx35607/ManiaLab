@@ -39,6 +39,8 @@ from build_provenance import (
     verify_piano_model,
     verify_uv_binary,
     verify_v32_vocal_worker_files,
+    stage_v32_worker_source_mirror,
+    verify_v32_worker_source_mirror,
 )
 os.chdir(ROOT)
 if os.name!='nt':raise SystemExit('Build the Windows distribution on Windows.')
@@ -201,12 +203,16 @@ if enabled['mapperatorinator_install']:
             '--add-data',
             f'{ROOT / "scripts" / worker_script};scripts',
         ))
+    worker_src = build_root / 'worker_src'
+    stage_v32_worker_source_mirror(ROOT, worker_src)
+    args.extend(('--add-data', f'{worker_src};worker_src'))
 subprocess.run(args,check=True)
 target=distpath/'ManiaLab'
 if source_snapshot()!=build_sources:
     raise SystemExit('Application sources changed during the build; rebuild before publishing.')
 if enabled['mapperatorinator_install']:
     verify_v32_vocal_worker_files(ROOT, target/'_internal/scripts')
+    verify_v32_worker_source_mirror(ROOT, target/'_internal/worker_src')
 bundled_torosu_cli=target/'_internal/engines/torosu_cli/torosu-cli.exe'
 if (not bundled_torosu_cli.is_file()
         or bundled_torosu_cli.stat().st_size!=torosu_cli_identity['bytes']
