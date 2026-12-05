@@ -908,7 +908,16 @@ def test_batch_v32_route_accepts_frontend_timing_and_lora_contract(
             "pattern_composer_mode": "ranked_composer",
             "ranked_polish_mode": "balanced",
             "auto_kiai": True,
+            "anti_capsule_mode": "off",
         }),
+        (
+            {"anti_capsule_mode": "moderate"},
+            {"anti_capsule_mode": "moderate"},
+        ),
+        (
+            {"anti_capsule_mode": "strong"},
+            {"anti_capsule_mode": "strong"},
+        ),
         (
             {"timeshift_bias": 1.2, "vocal_boost_mode": "dsp", "vocal_gap_fill": False,
              "ranked_polish_mode": "release_focus", "auto_kiai": False},
@@ -966,7 +975,8 @@ def test_batch_v32_persists_and_forwards_anti_leak_options(tmp_path, options, ex
         spec = app.extensions["task_service"].batch_resume_spec(response.json["id"])
         for field, value in expected.items():
             assert spec["settings"][field] == value
-            assert spec["payload"][field] == value
+            if field != "anti_capsule_mode" or field in options:
+                assert spec["payload"][field] == value
     finally:
         app.extensions["task_service"].shutdown()
 

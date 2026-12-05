@@ -915,6 +915,350 @@ class V32Engine:
             if actual_digest != lines[1]:
                 raise ValueError(f"模型文件 SHA-256 校验失败：{name}")
 
+    def generate_sections(
+        self,
+        *,
+        model_variant: str,
+        audio_path: str | Path,
+        reference_chart: str | Path,
+        output_dir: str | Path,
+        keycount: int,
+        sections: list[dict],
+        additional_passes: list[dict] | None = None,
+        dropout_rescue: dict | None = None,
+        section_cleanup: dict | None = None,
+        difficulty: float,
+        hold_note_ratio: float,
+        progress,
+        cancelled,
+        cfg_scale: float | None = None,
+        mania_column_temperature: float = 0.8,
+        lora_path: str | Path | None = None,
+        device: str = "auto",
+        model_directory: str | Path | None = None,
+        seed: int = 20261126,
+        descriptors=None,
+        negative_descriptors=None,
+        year: int | None = None,
+        key_style: str = "auto",
+        preset: str | None = None,
+        torosu_ln_mode: str = "keep",
+        symmetrical: bool = False,
+        positive_descriptors=None,
+        negative_filters_enabled: bool = False,
+        force_lora_descriptors: bool = False,
+        timeshift_bias: float = 0.4,
+        lookback: float | None = None,
+    ) -> dict:
+        """Generate a local-timing multi-section chart in one model-owning worker.
+
+        Each section is a mapping with ``start_ms``, ``end_ms``, ``role`` and
+        optional per-section ``difficulty``, ``hold_note_ratio``,
+        ``mania_column_temperature``, ``descriptors``,
+        ``negative_descriptors``, ``year`` and ``cfg_scale`` values.
+        """
+        if not isinstance(sections, list) or not sections:
+            raise ValueError("单次加载推理至少需要 1 个 section")
+        options = self.validate_options(
+            model_variant=model_variant,
+            generation_strategy="native",
+            torosu_density="none",
+            difficulty=difficulty,
+            cfg_scale=cfg_scale,
+            hold_note_ratio=hold_note_ratio,
+            mania_column_temperature=mania_column_temperature,
+            lora_path=lora_path,
+            device=device,
+            keys=keycount,
+            torosu_ln_mode=torosu_ln_mode,
+            preset=preset,
+            descriptors=descriptors,
+            negative_descriptors=negative_descriptors,
+            year=year,
+            key_style=key_style,
+            symmetrical=symmetrical,
+            positive_descriptors=positive_descriptors,
+            negative_filters_enabled=negative_filters_enabled,
+            force_lora_descriptors=force_lora_descriptors,
+            timing_source="local_timing",
+            timeshift_bias=timeshift_bias,
+            lookback=lookback,
+        )
+        if additional_passes is None:
+            additional_passes = []
+        if not isinstance(additional_passes, list):
+            raise ValueError("additional_passes 必须是列表")
+        pass_specs = [{
+            "name": "main",
+            "audio_path": audio_path,
+            "reference_chart": reference_chart,
+            "sections": sections,
+        }]
+        pass_specs.extend(additional_passes)
+        if dropout_rescue is not None:
+            required = {
+                "samples_path", "sample_rate", "duration_ms", "keycount",
+                "timeshift_bias",
+            }
+            if (not isinstance(dropout_rescue, dict)
+                    or required - dropout_rescue.keys()
+                    or type(dropout_rescue.get("sample_rate")) is not int
+                    or dropout_rescue["sample_rate"] <= 0
+                    or type(dropout_rescue.get("duration_ms")) is not int
+                    or dropout_rescue["duration_ms"] <= 0
+                    or type(dropout_rescue.get("keycount")) is not int
+                    or dropout_rescue["keycount"] not in range(6, 11)):
+                raise ValueError("dropout_rescue 配置无效")
+            samples_path = Path(dropout_rescue["samples_path"]).resolve()
+            allowed_root = Path(output_dir).resolve().parent
+            try:
+                samples_path.relative_to(allowed_root)
+            except ValueError as error:
+                raise ValueError("dropout_rescue 音频样本必须位于当前作业目录") from error
+            if not samples_path.is_file():
+                raise ValueError("dropout_rescue 音频样本文件不存在")
+            bias = dropout_rescue["timeshift_bias"]
+            if (isinstance(bias, bool) or not isinstance(bias, (int, float))
+                    or not math.isfinite(bias) or not 0 <= bias <= 1.5):
+                raise ValueError("dropout_rescue timeshift_bias 无效")
+            dropout_rescue = {**dropout_rescue, "samples_path": str(samples_path)}
+        if section_cleanup is not None:
+            required = {"bpm", "offset_ms", "division", "keycount"}
+            if (not isinstance(section_cleanup, dict)
+                    or required - section_cleanup.keys()
+                    or isinstance(section_cleanup.get("bpm"), bool)
+                    or not isinstance(section_cleanup.get("bpm"), (int, float))
+                    or not math.isfinite(section_cleanup["bpm"])
+                    or section_cleanup["bpm"] <= 0
+                    or isinstance(section_cleanup.get("offset_ms"), bool)
+                    or not isinstance(section_cleanup.get("offset_ms"), (int, float))
+                    or not math.isfinite(section_cleanup["offset_ms"])
+                    or type(section_cleanup.get("division")) is not int
+                    or section_cleanup["division"] not in (3, 4, 6, 8, 12, 16, 48)
+                    or section_cleanup.get("keycount") != keycount):
+                raise ValueError("section_cleanup 配置无效")
+            section_cleanup = {
+                "bpm": float(section_cleanup["bpm"]),
+                "offset_ms": float(section_cleanup["offset_ms"]),
+                "division": section_cleanup["division"],
+                "keycount": section_cleanup["keycount"],
+            }
+        for pass_index, pass_spec in enumerate(pass_specs, start=1):
+            if not isinstance(pass_spec, dict):
+                raise ValueError(f"第 {pass_index} 个 pass 必须是对象")
+            pass_name = pass_spec.get("name", f"pass-{pass_index}")
+            if not isinstance(pass_name, str) or not pass_name:
+                raise ValueError(f"第 {pass_index} 个 pass 名称无效")
+            feed_path = Path(pass_spec.get("audio_path") or audio_path).resolve()
+            if not feed_path.is_file():
+                raise ValueError(f"第 {pass_index} 个 pass 音频不存在")
+            pass_reference = pass_spec.get("reference_chart")
+            if pass_index == 1:
+                if pass_reference not in (None, reference_chart):
+                    raise ValueError("主 pass 必须使用原始 reference_chart")
+            elif pass_reference not in (None, "previous") and not Path(pass_reference).is_file():
+                raise ValueError(f"第 {pass_index} 个 pass 谱面不存在")
+            pass_sections = pass_spec.get("sections")
+            if not isinstance(pass_sections, list) or not pass_sections:
+                raise ValueError(f"第 {pass_index} 个 pass 至少需要 1 段")
+            previous_end = None
+            for section_index, section in enumerate(pass_sections, start=1):
+                if not isinstance(section, dict):
+                    raise ValueError(f"第 {pass_index} 个 pass 第 {section_index} 段必须是对象")
+                start_ms, end_ms = section.get("start_ms"), section.get("end_ms")
+                if (type(start_ms) is not int or type(end_ms) is not int
+                        or start_ms < 0 or end_ms <= start_ms
+                        or (previous_end is not None and start_ms < previous_end)):
+                    raise ValueError(
+                        f"第 {pass_index} 个 pass 第 {section_index} 段时间范围无效或重叠"
+                    )
+                previous_end = end_ms
+                for name, low, high in (
+                    ("difficulty", 0.0, 15.0),
+                    ("hold_note_ratio", 0.0, 0.85),
+                    ("mania_column_temperature", 0.1, 2.0),
+                    ("cfg_scale", 0.5, 3.0),
+                    ("timeshift_bias", -0.5, 1.5),
+                    ("lookback", 0.0, 0.8),
+                ):
+                    value = section.get(name)
+                    if value is not None and (
+                        isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not math.isfinite(value)
+                        or not low <= value <= high
+                    ):
+                        raise ValueError(
+                            f"第 {pass_index} 个 pass 第 {section_index} 段 {name} 无效"
+                        )
+                for name in ("descriptors", "negative_descriptors"):
+                    value = section.get(name)
+                    if value is not None:
+                        hydra_descriptor_list(value)
+
+        try:
+            device_plan = self._device_plan(requested=device)
+        except ValueError as error:
+            raise UserVisibleTaskError(
+                f"V32 推理环境不可用：{error}",
+                global_failure=True,
+            ) from error
+        checkpoint = self.ensure_model(
+            model_variant,
+            progress=progress,
+            cancelled=cancelled,
+            model_directory=model_directory,
+        )
+        output = Path(output_dir).resolve()
+        output.mkdir(parents=True, exist_ok=False)
+        base_command = self.build_command(
+            model_variant=model_variant,
+            audio_path=audio_path,
+            reference_chart=reference_chart,
+            output_dir=output,
+            model_directory=checkpoint,
+            keycount=keycount,
+            difficulty=options["difficulty"],
+            cfg_scale=options["cfg_scale"],
+            hold_note_ratio=options["hold_note_ratio"],
+            mania_column_temperature=options["mania_column_temperature"],
+            lora_path=options["lora_path"],
+            device_plan=device_plan,
+            start_ms=0,
+            seed=seed,
+            descriptors=options["descriptors"],
+            negative_descriptors=options["negative_descriptors"],
+            year=options["year"],
+            key_style=options["key_style"],
+            preset=options["preset"],
+            torosu_ln_mode=options["torosu_ln_mode"],
+            symmetrical=symmetrical,
+            positive_descriptors=positive_descriptors,
+            negative_filters_enabled=negative_filters_enabled,
+            force_lora_descriptors=options["force_lora_descriptors"],
+            timing_source="manual",
+            timeshift_bias=options["timeshift_bias"],
+            lookback=options["lookback"],
+        )
+        config_name = base_command[3]
+        overrides = [
+            *base_command[4:],
+            "add_to_beatmap=true",
+            "overwrite_reference_beatmap=false",
+            "export_osz=false",
+        ]
+        request_path = output / "section-request.json"
+        request_path.write_text(
+            json.dumps(
+                {
+                    "mapper_repo": str(self.mapper_repo),
+                    "model_variant": model_variant,
+                    "config_name": config_name,
+                    "overrides": overrides,
+                    "audio_path": str(Path(audio_path).resolve()),
+                    "reference_chart": str(Path(reference_chart).resolve()),
+                    "output_dir": str(output),
+                    "passes": [
+                        {
+                            "name": pass_spec.get("name", f"pass-{index}"),
+                            "audio_path": str(
+                                Path(pass_spec.get("audio_path") or audio_path).resolve()
+                            ),
+                            "reference_chart": (
+                                pass_spec.get("reference_chart")
+                                if pass_spec.get("reference_chart") == "previous"
+                                else str(Path(pass_spec.get("reference_chart") or reference_chart).resolve())
+                            ),
+                            "sections": pass_spec["sections"],
+                        }
+                        for index, pass_spec in enumerate(pass_specs, start=1)
+                    ],
+                    "sections": sections,
+                    "dropout_rescue": dropout_rescue,
+                    "section_cleanup": section_cleanup,
+                    "app_root": str(Path(__file__).resolve().parents[1]),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        worker_script = self.resources / "scripts" / "v32_section_worker.py"
+        if not worker_script.is_file():
+            worker_script = Path(__file__).resolve().parents[1] / "scripts" / "v32_section_worker.py"
+        if not worker_script.is_file():
+            raise UserVisibleTaskError(
+                "发行包缺少 V32 单次加载分段 Worker",
+                global_failure=True,
+            )
+
+        env = self._runtime_environment(create=True)
+        env.update(
+            OMP_NUM_THREADS=str(device_plan.cpu_threads),
+            MKL_NUM_THREADS=str(device_plan.cpu_threads),
+            OPENBLAS_NUM_THREADS=str(device_plan.cpu_threads),
+            NUMEXPR_NUM_THREADS=str(device_plan.cpu_threads),
+            HF_HUB_OFFLINE="1",
+            TRANSFORMERS_OFFLINE="1",
+        )
+        self._seed_whisper_config_cache(env)
+        log_path = output / "section-inference.log"
+        measurement = self._run(
+            [str(self.python), str(worker_script), "--request", str(request_path)],
+            log_path=log_path,
+            progress=progress,
+            cancelled=cancelled,
+            message=f"{model_variant} · {device_plan.name} 单次加载分段推理",
+            cwd=self.mapper_repo,
+            env=env,
+            global_failure=True,
+        )
+        report_path = output / "section-report.json"
+        try:
+            worker_report = json.loads(report_path.read_text(encoding="utf-8"))
+            map_path = Path(worker_report["map"]).resolve()
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
+            raise UserVisibleTaskError(
+                "V32 分段 Worker 未生成有效结果清单",
+                log_path=log_path,
+                global_failure=True,
+            ) from error
+        expected_sections = sum(len(pass_spec["sections"]) for pass_spec in pass_specs)
+        if not map_path.is_file() or len(worker_report.get("sections", [])) != expected_sections:
+            raise UserVisibleTaskError(
+                "V32 分段 Worker 输出缺失或段数不完整",
+                log_path=log_path,
+                global_failure=True,
+            )
+        log = measurement["log"]
+        lora_loaded = bool(
+            options["lora_path"]
+            and f"Loaded LoRA weights from {options['lora_path'].as_posix()}"
+            in log.replace("\\", "/")
+        )
+        if options["lora_path"] and not lora_loaded:
+            raise UserVisibleTaskError(
+                "请求的 LoRA 未在分段 Worker 日志中确认加载",
+                log_path=log_path,
+                global_failure=True,
+            )
+        self._last_lora_path = str(options["lora_path"]) if options["lora_path"] else None
+        self._last_lora_loaded = lora_loaded
+        progress(92, "V32 分段推理完成，校验谱面")
+        return {
+            **worker_report,
+            "map": map_path,
+            "log": log_path,
+            "model_revision": MODEL_SPECS[model_variant]["revision"],
+            "device_plan": device_plan.data(),
+            "elapsed_seconds": measurement["elapsed_seconds"],
+            "peak_rss_bytes": measurement["peak_rss_bytes"],
+            "peak_rss_mib": measurement["peak_rss_mib"],
+            "lora_loaded": lora_loaded,
+            "lora_path": str(options["lora_path"]) if options["lora_path"] else None,
+            "model_load_count": 1,
+        }
+
     def generate(
         self,
         *,

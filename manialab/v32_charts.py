@@ -290,6 +290,7 @@ def clean_snapped_model_collisions(
     *,
     model_keys: int,
     grid_step_ms: float = 1.0,
+    preserve_ln_endpoints: bool = False,
 ) -> tuple[str, dict]:
     """Repair collisions introduced by snapping raw model output."""
     if type(model_keys) is not int or model_keys not in range(6, 11):
@@ -297,6 +298,8 @@ def clean_snapped_model_collisions(
     if (isinstance(grid_step_ms, bool) or not isinstance(grid_step_ms, (int, float))
             or not math.isfinite(grid_step_ms) or grid_step_ms <= 0):
         raise ValueError("拍格间隔必须为正数")
+    if type(preserve_ln_endpoints) is not bool:
+        raise ValueError("preserve_ln_endpoints 必须为布尔值")
     parsed = parse_osu(osu_text)
     if parsed["keys"] != model_keys:
         raise ValueError(
@@ -355,39 +358,40 @@ def clean_snapped_model_collisions(
     lane_notes = defaultdict(list)
     for index, note in kept:
         lane_notes[note.lane].append((index, note))
-    for lane, rows in lane_notes.items():
-        rows.sort(key=lambda row: (row[1].start, row[0]))
-        for (_, note), (next_index, next_note) in zip(rows, rows[1:]):
-            if not note.hold or note.end < next_note.start:
-                continue
-            safe_end = next_note.start - step_ms
-            fields = note.raw.split(",")
-            if safe_end <= note.start:
-                kind = int(fields[3])
-                fields[3] = str((kind & ~128) | 1)
-                tail = fields[5].split(":", 1)
-                fields[5] = tail[1] if len(tail) > 1 and tail[1] else "0:0:0:0:"
-                downgraded_holds += 1
+    if not preserve_ln_endpoints:
+        for lane, rows in lane_notes.items():
+            rows.sort(key=lambda row: (row[1].start, row[0]))
+            for (_, note), (next_index, next_note) in zip(rows, rows[1:]):
+                if not note.hold or note.end < next_note.start:
+                    continue
+                safe_end = next_note.start - step_ms
+                fields = note.raw.split(",")
+                if safe_end <= note.start:
+                    kind = int(fields[3])
+                    fields[3] = str((kind & ~128) | 1)
+                    tail = fields[5].split(":", 1)[1:]
+                    fields[5] = ":".join(tail) if tail else "0:0:0:0:"
+                    downgraded_holds += 1
+                    repaired_rows[id(note)] = ",".join(fields)
+                    trimmed_ln_tails.append({
+                        "lane": lane,
+                        "start_ms": note.start,
+                        "next_start_ms": next_note.start,
+                        "old_end_ms": note.end,
+                        "new_end_ms": note.start,
+                        "downgraded_to_tap": True,
+                    })
+                    continue
+                fields[5] = str(safe_end) + ":" + fields[5].split(":", 1)[1]
                 repaired_rows[id(note)] = ",".join(fields)
                 trimmed_ln_tails.append({
                     "lane": lane,
                     "start_ms": note.start,
                     "next_start_ms": next_note.start,
                     "old_end_ms": note.end,
-                    "new_end_ms": note.start,
-                    "downgraded_to_tap": True,
+                    "new_end_ms": safe_end,
+                    "downgraded_to_tap": False,
                 })
-                continue
-            fields[5] = str(safe_end) + ":" + fields[5].split(":", 1)[1]
-            repaired_rows[id(note)] = ",".join(fields)
-            trimmed_ln_tails.append({
-                "lane": lane,
-                "start_ms": note.start,
-                "next_start_ms": next_note.start,
-                "old_end_ms": note.end,
-                "new_end_ms": safe_end,
-                "downgraded_to_tap": False,
-            })
 
     removed = len(parsed["notes"]) - len(kept)
     report = {
@@ -401,12 +405,14 @@ def clean_snapped_model_collisions(
         "overfull_chords": overfull_chords,
         "overlapping_ln_tails_trimmed": len(trimmed_ln_tails) - downgraded_holds,
         "holds_downgraded_to_taps": downgraded_holds,
+        "preserve_ln_endpoints": preserve_ln_endpoints,
         "ln_tail_repairs": trimmed_ln_tails[:100],
         "ln_tail_repairs_truncated": len(trimmed_ln_tails) > 100,
         "details": collided_chords,
         "details_truncated": collided_chord_count > len(collided_chords),
     }
     if not removed and not trimmed_ln_tails:
+        report["preserve_ln_endpoints"] = preserve_ln_endpoints
         return osu_text, report
 
     content = sections(osu_text)

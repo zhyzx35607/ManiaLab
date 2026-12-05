@@ -13,6 +13,7 @@ from .timing import DIVISIONS
 _MAX_KEYS = 10
 _MIN_KEYS = 6
 _MIN_RELEASE_GAP_MS = 75
+_FAST_JACK_WINDOW_MS = 250
 _MIN_HOLD_MS = 90
 _RMS_FRAME_MS = 100
 _RMS_HOP_MS = 50
@@ -133,6 +134,20 @@ def _same_lane_safe(
     return True
 
 
+def _fast_jack_count(notes: list[Note]) -> int:
+    by_lane: dict[int, set[int]] = {}
+    for note in notes:
+        by_lane.setdefault(note.lane, set()).add(note.start)
+    count = 0
+    for starts in by_lane.values():
+        ordered = sorted(starts)
+        count += sum(
+            right - left <= _FAST_JACK_WINDOW_MS
+            for left, right in zip(ordered, ordered[1:])
+        )
+    return count
+
+
 def _repair_same_lane_overlaps(
     notes: list[Note],
     *,
@@ -230,6 +245,7 @@ def merge_vocal_gap_fill(
     gate, peak_rms = _vocal_gate(samples, rate)
 
     main, main_conflicts_reassigned = _repair_same_lane_overlaps(main, keys=keys)
+    fast_jacks_before_insertions = _fast_jack_count(main)
 
     grouped: dict[int, list[Note]] = {}
     invalid = 0
@@ -251,6 +267,7 @@ def merge_vocal_gap_fill(
         "main_nearby": 0,
         "below_vocal_rms": 0,
         "no_safe_lane": 0,
+        "fast_jack_guard": 0,
     }
     additions: list[Note] = []
     for group_index, (start, group) in enumerate(sorted(grouped.items())):
@@ -288,8 +305,17 @@ def merge_vocal_gap_fill(
         if not safe_lanes:
             skips["no_safe_lane"] += 1
             continue
+        occupied_fast_jacks = _fast_jack_count(occupied)
+        jack_safe_lanes = [
+            lane for lane in safe_lanes
+            if _fast_jack_count(occupied + [replace(proposed, lane=lane)])
+            <= occupied_fast_jacks
+        ]
+        if not jack_safe_lanes:
+            skips["fast_jack_guard"] += 1
+            continue
         lane = min(
-            safe_lanes,
+            jack_safe_lanes,
             key=lambda item: _lane_cost(
                 item, replace(proposed, lane=item), occupied, beat_ms=beat_ms,
             ),
@@ -298,6 +324,7 @@ def merge_vocal_gap_fill(
 
     merged = sorted(main + additions, key=lambda note: (note.start, note.lane, note.end))
     merged, merged_conflicts_reassigned = _repair_same_lane_overlaps(merged, keys=keys)
+    fast_jacks_after_insertions = _fast_jack_count(merged)
     return merged, {
         "algorithm": "vocal_gap_fill_v1",
         "main_objects": len(main),
@@ -310,6 +337,9 @@ def merge_vocal_gap_fill(
         "vocal_rms_peak": peak_rms,
         "nearby_tolerance_ms": tolerance_ms,
         "minimum_same_lane_gap_ms": minimum_gap_ms,
+        "fast_jack_window_ms": _FAST_JACK_WINDOW_MS,
+        "fast_jacks_before_insertions": fast_jacks_before_insertions,
+        "fast_jacks_after_insertions": fast_jacks_after_insertions,
         "skipped": skips,
     }
 

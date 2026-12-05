@@ -8,6 +8,7 @@ from manialab.v32_vocal_fusion import (
     merge_vocal_gap_fill,
     splice_inpainted_segment,
 )
+from manialab.v32_phrase_composer import measure_release_metrics
 
 
 def _audible_samples(*, sample_rate=1000, seconds=8, amplitude=0.4):
@@ -85,6 +86,73 @@ def test_merge_never_inserts_onto_an_active_ln_and_avoids_adjacent_capsule():
     added = next(note for note in merged if note.source == "vocal_gap_fill")
     assert added.lane not in (0, 1)
     assert report["inserted_objects"] == 1
+
+
+@pytest.mark.parametrize(
+    ("bpm", "division", "main_start", "gap_ms", "expected_skip"),
+    [
+        (150, 4, 2000, 100, True),
+        (300, 4, 2000, 200, True),
+        (240, 4, 2000, 250, True),
+        (1000, 4, 1995, 255, False),
+    ],
+)
+def test_vocal_merge_fast_jack_guard_uses_inclusive_250ms_start_gap(
+    bpm, division, main_start, gap_ms, expected_skip,
+):
+    samples = _audible_samples()
+    candidate_start = main_start + gap_ms
+    main = [Note(main_start, main_start, lane=0, id="existing")] + [
+        Note(candidate_start - 500, candidate_start + 500, lane=lane,
+             id=f"blocking-ln-{lane}")
+        for lane in range(1, 6)
+    ]
+    original = [(note.id, note.start, note.end, note.lane) for note in main]
+    vocals = [Note(candidate_start, candidate_start, lane=0, id="vocal")]
+    before = measure_release_metrics(main, bpm=bpm, keys=6)["fast_jacks_250ms"]
+
+    merged, report = merge_vocal_gap_fill(
+        main, vocals, samples, 1000,
+        keys=6, bpm=bpm, offset_ms=0, division=division,
+    )
+
+    after = measure_release_metrics(merged, bpm=bpm, keys=6)["fast_jacks_250ms"]
+    existing_after = [
+        (note.id, note.start, note.end, note.lane)
+        for note in merged if note.source != "vocal_gap_fill"
+    ]
+    assert sorted(existing_after) == sorted(original)
+    assert [(note.id, note.start, note.end, note.lane) for note in main] == original
+    assert after <= before
+    assert report["fast_jack_window_ms"] == 250
+    assert report["fast_jacks_before_insertions"] == before
+    assert report["fast_jacks_after_insertions"] == after
+    if expected_skip:
+        assert report["inserted_objects"] == 0
+        assert report["skipped"]["fast_jack_guard"] == 1
+        assert report["skipped"]["no_safe_lane"] == 0
+    else:
+        assert report["inserted_objects"] == 1
+        assert report["skipped"]["fast_jack_guard"] == 0
+        assert after == before
+
+
+def test_vocal_merge_uses_an_alternate_lane_before_skipping_fast_jack_candidate():
+    samples = _audible_samples()
+    main = [Note(2000, 2000, lane=0, id="existing")]
+
+    merged, report = merge_vocal_gap_fill(
+        main, [Note(2200, 2200, lane=0, id="vocal")], samples, 1000,
+        keys=6, bpm=300, offset_ms=0, division=4,
+    )
+
+    added = next(note for note in merged if note.source == "vocal_gap_fill")
+    assert added.lane != 0
+    assert report["inserted_objects"] == 1
+    assert report["skipped"]["fast_jack_guard"] == 0
+    assert report["fast_jacks_before_insertions"] == 0
+    assert report["fast_jacks_after_insertions"] == 0
+    assert main == [Note(2000, 2000, lane=0, id="existing")]
 
 
 def test_dropout_detection_returns_only_energetic_interior_gaps_and_context_hint():

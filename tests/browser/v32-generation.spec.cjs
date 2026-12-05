@@ -98,7 +98,7 @@ test('V32 controls submit the selected model and generation settings through the
     torosu_density: 'more-dense',
     torosu_keep_jacks: true,
     torosu_ln_mode: 'keep',
-    anti_capsule_mode: 'moderate',
+    anti_capsule_mode: 'off',
     motif_mode: 'off',
     leak_radar: false,
     key_style: 'auto',

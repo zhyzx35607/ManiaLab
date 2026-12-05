@@ -60,6 +60,7 @@ from .v32_vocal_fusion import (
 from .v32_structure_arc import analyze_structure_arc, add_kiai_timing_points
 from .v32_phrase_composer import (
     compose_ranked_phrases,
+    count_unresolved_release_collisions,
     measure_release_metrics,
     repair_release_handovers,
 )
@@ -336,7 +337,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         raise ValueError("LoRA 路径必须为文本")
     if lora_path is not None:
         lora_path = lora_path.strip() or None
-    anti_capsule_mode = payload.get("anti_capsule_mode", "moderate")
+    anti_capsule_mode = payload.get("anti_capsule_mode", "off")
     if anti_capsule_mode not in ("off", "moderate", "strong"):
         raise ValueError("减胶囊档位必须为 off、moderate 或 strong")
     motif_mode = payload.get("motif_mode", "off")
@@ -436,6 +437,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     options["requested_keys"] = requested_keys
     options["keysets"] = keysets or [requested_keys]
     options["anti_capsule_mode"] = anti_capsule_mode
+    options["negative_filters_enabled"] = negative_filters_enabled
     options["motif_mode"] = motif_mode
     options["leak_radar"] = leak_radar
     options["star_lock_enabled"] = star_lock_enabled
@@ -638,15 +640,19 @@ def _postprocess_generated_notes(
         raise InterruptedError("已取消，原有候选已保留")
     from .v32_motifs import apply_motifs
 
-    motif_notes, motif_report = apply_motifs(
-        notes,
-        audio=audio,
-        sample_rate=sample_rate,
-        bpm=bpm,
-        offset_ms=offset_ms,
-        keycount=keycount,
-        mode=options["motif_mode"],
-    )
+    if options["pattern_composer_mode"] == "v32_raw":
+        motif_notes = list(notes)
+        motif_report = {"mode": "off", "reason": "raw_composer_mode"}
+    else:
+        motif_notes, motif_report = apply_motifs(
+            notes,
+            audio=audio,
+            sample_rate=sample_rate,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            keycount=keycount,
+            mode=options["motif_mode"],
+        )
     if cancelled():
         raise InterruptedError("已取消，原有候选已保留")
     from .anti_capsule import reduce_capsules
@@ -687,6 +693,9 @@ def _apply_structure_motif_links(
         "reused_notes": 0,
         "reason": None,
     }
+    if options.get("pattern_composer_mode") == "v32_raw":
+        report["reason"] = "raw_composer_mode"
+        return list(notes), report
     if not links:
         report["reason"] = "no_high_confidence_repeat_sections"
         return list(notes), report
@@ -723,6 +732,22 @@ def _apply_structure_motif_links(
     return result, report
 
 
+def _surgical_release_handover(notes, *, options, tempo, timing_points, keycount):
+    if options["pattern_composer_mode"] == "v32_raw":
+        return list(notes), {
+            "enabled": False,
+            "reason": "raw_composer_mode",
+            "lane_handover_repairs": 0,
+            "release_alignments": 0,
+        }
+    return repair_release_handovers(
+        notes, keys=keycount, bpm=tempo["bpm"], offset_ms=tempo["offset"],
+        timing_points=timing_points, division=tempo["division"],
+        preserve_fln=options["torosu_ln_mode"] == "fln",
+        anti_capsule_mode=options["anti_capsule_mode"],
+    )
+
+
 def _compose_ranked_phrase_chart(
     notes,
     *,
@@ -747,47 +772,55 @@ def _compose_ranked_phrase_chart(
         structure_report=structure_report,
         preserve_fln=(options["torosu_ln_mode"] == "fln"
                       or options["pattern_composer_mode"] == "v32_raw"),
+        anti_capsule_mode=options["anti_capsule_mode"],
     )
     from .anti_capsule import reduce_capsules
 
-    anti_mode = (
-        "off" if options["pattern_composer_mode"] == "v32_raw"
-        else options["anti_capsule_mode"]
+    composed, capsule_report = reduce_capsules(
+        composed, keycount, mode=options["anti_capsule_mode"],
     )
-    composed, capsule_report = reduce_capsules(composed, keycount, mode=anti_mode)
-    composed, handover_report = repair_release_handovers(
-        composed, keys=keycount, bpm=tempo["bpm"], offset_ms=tempo["offset"],
-        timing_points=timing_points, division=tempo["division"],
-        preserve_fln=(options["torosu_ln_mode"] == "fln"
-                      or options["pattern_composer_mode"] == "v32_raw"),
+    composed, handover_report = _surgical_release_handover(
+        composed, options=options, tempo=tempo,
+        timing_points=timing_points, keycount=keycount,
     )
-    final_capsule_report = capsule_report
-    final_handover_report = {"lane_handover_repairs": 0, "shortened_lns": 0}
-    preserve_releases = (
-        options["torosu_ln_mode"] == "fln"
-        or options["pattern_composer_mode"] == "v32_raw"
-    )
-    for _attempt in range(2):
-        _unchanged, final_capsule_audit = reduce_capsules(
-            composed, keycount, mode="off",
-        )
-        if anti_mode == "off" or not final_capsule_audit["pill_pairs_after"]:
-            break
-        composed, final_capsule_report = reduce_capsules(composed, keycount, mode="strong")
-        composed, final_handover_report = repair_release_handovers(
-            composed, keys=keycount, bpm=tempo["bpm"], offset_ms=tempo["offset"],
-            timing_points=timing_points, division=tempo["division"],
-            preserve_fln=preserve_releases,
-        )
     _unchanged, final_capsule_audit = reduce_capsules(composed, keycount, mode="off")
     validation = validate(composed, keycount)
     if not validation["valid"]:
         raise ValueError("Ranked 乐句编排产生轨道冲突：" + validation["issues"][0])
     report["anti_capsule"] = capsule_report
     report["post_capsule_handover"] = handover_report
-    report["final_anti_capsule"] = final_capsule_report
+    report["final_anti_capsule"] = capsule_report
     report["final_capsule_audit"] = final_capsule_audit
-    report["final_handover"] = final_handover_report
+    initial_handover = report.get("release_handover", {})
+    report["final_handover"] = {
+        "lane_handover_repairs": (
+            initial_handover.get("lane_handover_repairs", 0)
+            + handover_report.get("lane_handover_repairs", 0)
+        ),
+        "timing_handover_repairs": (
+            initial_handover.get("timing_handover_repairs", 0)
+            + handover_report.get("timing_handover_repairs", 0)
+        ),
+        "timing_handover_details": (
+            initial_handover.get("timing_handover_details", [])
+            + handover_report.get("timing_handover_details", [])
+        ),
+        "shortened_lns": (
+            initial_handover.get("shortened_lns", 0)
+            + handover_report.get("shortened_lns", 0)
+        ),
+        "release_alignments": (
+            initial_handover.get("release_alignments", 0)
+            + handover_report.get("release_alignments", 0)
+        ),
+        "unresolved_ln_collisions": handover_report.get(
+            "unresolved_ln_collisions",
+            initial_handover.get("unresolved_ln_collisions", 0),
+        ),
+        "surgical_health": handover_report.get(
+            "surgical_health", initial_handover.get("surgical_health", {}),
+        ),
+    }
     report["final_validation"] = {
         "valid": validation["valid"],
         "same_lane_overlaps": validation["issue_count"],
@@ -795,6 +828,163 @@ def _compose_ranked_phrase_chart(
         "ln": validation["ln"],
     }
     return composed, report
+
+
+def _dynamic_v32_sections(
+    structure_arc: dict,
+    *,
+    duration_ms: int,
+    difficulty: float,
+    hold_note_ratio: float,
+    pattern_composer_mode: str,
+    descriptors,
+    lora_active: bool,
+    force_lora_descriptors: bool,
+    year: int | None = None,
+) -> list[dict]:
+    """Turn detected texture arcs into conservative, neural section conditions."""
+    if pattern_composer_mode not in ("ranked_composer", "release_composer"):
+        return []
+    rows = structure_arc.get("segments", []) if isinstance(structure_arc, dict) else []
+    normalized = []
+    for row in rows:
+        try:
+            start = max(0, min(duration_ms, round(float(row["start_ms"]))))
+            end = max(0, min(duration_ms, round(float(row["end_ms"]))))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+        role = row.get("role")
+        if role not in ("intro", "interlude", "outro", "verse", "pre_chorus", "chorus"):
+            role = "verse"
+        if normalized and normalized[-1]["role"] == role and normalized[-1]["end_ms"] == start:
+            normalized[-1]["end_ms"] = end
+        else:
+            features = row.get("features") if isinstance(row.get("features"), dict) else {}
+            normalized.append({
+                "start_ms": start,
+                "end_ms": end,
+                "role": role,
+                "features": features,
+            })
+    if len(normalized) < 2:
+        return []
+
+    chorus_indexes = [index for index, row in enumerate(normalized)
+                      if row["role"] == "chorus"]
+    final_chorus = chorus_indexes[-1] if len(chorus_indexes) >= 2 else None
+    allow_style_descriptors = not lora_active or force_lora_descriptors
+    style_descriptors = list(descriptors or ())
+    if allow_style_descriptors and pattern_composer_mode == "release_composer":
+        style_descriptors.append("style/LN release")
+    style_descriptors = list(dict.fromkeys(style_descriptors))
+
+    role_difficulty = {
+        "intro": -0.6,
+        "interlude": -0.6,
+        "outro": -0.6,
+        "verse": 0.0,
+        "pre_chorus": 0.25,
+        "chorus": 0.55,
+    }
+    role_ln_arc = {
+        "intro": 0.08,
+        "interlude": 0.08,
+        "outro": 0.08,
+        "verse": 0.0,
+        "pre_chorus": 0.0,
+        "chorus": 0.0,
+    }
+    result = []
+    for index, row in enumerate(normalized):
+        role = "final_chorus" if index == final_chorus else row["role"]
+        delta = 0.80 if role == "final_chorus" else role_difficulty[row["role"]]
+        ln_delta = role_ln_arc[row["role"]]
+        features = row.get("features") if isinstance(row.get("features"), dict) else {}
+        vocal_share = float(features.get("vocals_rms", 0.0)) / max(
+            float(features.get("total_rms", 0.0)), 1e-8,
+        )
+        if (pattern_composer_mode == "release_composer"
+                and (row["role"] == "chorus" or vocal_share >= 0.25)):
+            ln_delta = max(ln_delta, 0.10)
+        section = {
+            **row,
+            "role": role,
+            "difficulty": round(max(
+                1.0 if row["role"] in ("intro", "interlude", "outro") else 0.0,
+                min(15.0, difficulty + delta),
+            ), 3),
+            "hold_note_ratio": round(max(
+                0.0,
+                min(
+                    0.80 if pattern_composer_mode == "release_composer" else 0.85,
+                    hold_note_ratio + ln_delta,
+                ),
+            ), 4),
+            "mania_column_temperature": (
+                0.72 if row["role"] in ("intro", "interlude", "outro")
+                else 0.80 if row["role"] == "verse"
+                else 0.82 if row["role"] == "pre_chorus"
+                else 0.86 if row["role"] == "chorus"
+                else 0.82
+            ),
+        }
+        section.pop("features", None)
+        if style_descriptors and allow_style_descriptors:
+            section_descriptors = list(style_descriptors)
+            if (pattern_composer_mode == "release_composer"
+                    and row["role"] == "chorus"):
+                section_descriptors.append("style/LN coordination")
+            section["descriptors"] = list(dict.fromkeys(section_descriptors))
+            if year is not None:
+                section["year"] = year
+        result.append(section)
+    return result
+
+
+def _has_production_section_worker(engine, engine_type) -> bool:
+    """Avoid entering the subprocess path when tests replace engine methods."""
+    if not isinstance(engine, engine_type):
+        return False
+    for name in ("generate", "generate_sections"):
+        method = getattr(engine, name, None)
+        if (getattr(method, "__self__", None) is not engine
+                or getattr(method, "__func__", None) is not getattr(engine_type, name)):
+            return False
+    return True
+
+
+def _structure_arc_stems(stems: dict) -> dict:
+    """Reduce bass dominance in texture segmentation without changing mix feeds."""
+    weighted = dict(stems or {})
+    bass = weighted.get("bass")
+    if isinstance(bass, np.ndarray):
+        weighted["bass"] = bass * 0.35
+    return weighted
+
+
+def _ln_gap_repairs_preserve_short_long_buckets(report: dict, *, bpm: float) -> bool:
+    """Allow only a sub-eighth-beat safe-gap move that preserves its LN bucket."""
+    repairs = report.get("repairs", []) if isinstance(report, dict) else []
+    beat_ms = 60_000 / float(bpm)
+    invalid_micro = beat_ms / 2
+
+    def bucket(length):
+        return 0 if length < beat_ms else 1 if length <= 2 * beat_ms else 2
+
+    return bool(repairs) and all(
+        (
+            row.get("downgraded_to_tap") is True
+            and int(row.get("old_end_ms", 0)) - int(row.get("start_ms", 0)) < invalid_micro
+        )
+        or (
+            row.get("downgraded_to_tap") is False
+            and bucket(int(row.get("old_end_ms", 0)) - int(row.get("start_ms", 0)))
+            == bucket(int(row.get("new_end_ms", 0)) - int(row.get("start_ms", 0)))
+        )
+        for row in repairs
+    )
 
 
 def _apply_paragraph_guard(
@@ -1303,11 +1493,138 @@ def build_v32_operation(
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
 
-        inference = infer_audio(
-            inference_audio_path,
-            difficulty_value=options["difficulty"],
-            bias_value=options["timeshift_bias"],
+        duration_ms = round(len(decoded_samples) * 1000 / 22050)
+        preliminary_redlines = [
+            line for line in reference_parts.get("TimingPoints", [])
+            if line.strip()
+        ]
+        worker_structure_arc = None
+        dynamic_sections = []
+        if local_timing:
+            worker_structure_arc = analyze_structure_arc(
+                _structure_arc_stems(vocal_boost.stems),
+                mixed_audio=decoded_samples,
+                sample_rate=22050,
+                timing_points=preliminary_redlines,
+                bpm=tempo["bpm"],
+                offset_ms=tempo["offset"],
+                meter=tempo.get("meter", 4),
+                duration_ms=duration_ms,
+            )
+            dynamic_sections = _dynamic_v32_sections(
+                worker_structure_arc,
+                duration_ms=duration_ms,
+                difficulty=options["difficulty"],
+                hold_note_ratio=options["hold_note_ratio"],
+                pattern_composer_mode=options["pattern_composer_mode"],
+                descriptors=options["descriptors"],
+                lora_active=bool(options["lora_path"]),
+                force_lora_descriptors=options["force_lora_descriptors"],
+                year=options["year"],
+            )
+
+        from .v32_engine import V32Engine
+
+        runtime_status = engine.status() if isinstance(engine, V32Engine) else {}
+        runtime_python = runtime_status.get("runtime_python")
+        worker_used = (
+            _has_production_section_worker(engine, V32Engine)
+            and isinstance(runtime_python, str)
+            and Path(runtime_python).is_file()
+            and runtime_status.get("source_available") is True
+            and runtime_status.get("available") is True
+            and local_timing
+            and len(dynamic_sections) >= 2
         )
+        worker_vocal_samples_path = None
+        worker_mixed_samples_path = None
+        if worker_used:
+            inference_path = work / ("v32-section-inference-" + uuid.uuid4().hex[:12])
+            run["inference_paths"].append(inference_path)
+            additional_passes = []
+            vocal_merge = None
+            vocal_samples = vocal_boost.stems.get("vocals")
+            if (options["vocal_gap_fill"] and isinstance(vocal_samples, np.ndarray)
+                    and vocal_samples.size):
+                gap_feed = run_path / "vocal-gap-feed.wav"
+                write_vocal_gap_feed(vocal_boost.stems, output_path=gap_feed)
+                worker_vocal_samples_path = run_path / "vocal-gap-samples.npy"
+                np.save(worker_vocal_samples_path, vocal_samples, allow_pickle=False)
+                additional_passes.append({
+                    "name": "vocal_gap_fill",
+                    "audio_path": str(gap_feed),
+                    "reference_chart": str(reference_path),
+                    "sections": [{
+                        "start_ms": 0,
+                        "end_ms": duration_ms,
+                        "role": "vocal_gap_fill",
+                        "difficulty": min(options["difficulty"], 4.5),
+                        "timeshift_bias": min(
+                            1.5, max(options["timeshift_bias"] + .3, .6),
+                        ),
+                        "lookback": 0.5,
+                    }],
+                })
+                vocal_merge = {
+                    "pass_name": "vocal_gap_fill",
+                    "samples_path": str(worker_vocal_samples_path),
+                    "sample_rate": vocal_boost.sample_rate,
+                    "keycount": model_keys,
+                    "bpm": tempo["bpm"],
+                    "offset_ms": tempo["offset"],
+                    "division": tempo["division"],
+                }
+            worker_mixed_samples_path = run_path / "dropout-mix.npy"
+            np.save(worker_mixed_samples_path, decoded_samples, allow_pickle=False)
+            dropout_rescue = {
+                "enabled": True,
+                "samples_path": str(worker_mixed_samples_path),
+                "sample_rate": 22050,
+                "duration_ms": duration_ms,
+                "keycount": model_keys,
+                "timeshift_bias": min(1.5, max(options["timeshift_bias"] + .4, .8)),
+                "vocal_merge": vocal_merge,
+            }
+            inference = engine.generate_sections(
+                model_variant=options["model_variant"],
+                audio_path=inference_audio_path,
+                reference_chart=reference_path,
+                output_dir=inference_path,
+                keycount=model_keys,
+                sections=dynamic_sections,
+                additional_passes=additional_passes,
+                dropout_rescue=dropout_rescue,
+                section_cleanup={
+                    "bpm": tempo["bpm"],
+                    "offset_ms": tempo["offset"],
+                    "division": tempo["division"],
+                    "keycount": model_keys,
+                },
+                difficulty=options["difficulty"],
+                hold_note_ratio=options["hold_note_ratio"],
+                cfg_scale=options["cfg_scale"],
+                mania_column_temperature=options["mania_column_temperature"],
+                lora_path=options["lora_path"],
+                descriptors=options["descriptors"],
+                negative_descriptors=options["negative_descriptors"],
+                year=options["year"],
+                key_style=options["key_style"],
+                preset=options["preset"],
+                torosu_ln_mode=options["torosu_ln_mode"],
+                symmetrical=options["symmetrical"],
+                positive_descriptors=payload.get("positive_descriptors"),
+                negative_filters_enabled=options["negative_filters_enabled"],
+                force_lora_descriptors=options["force_lora_descriptors"],
+                timeshift_bias=options["timeshift_bias"],
+                progress=progress,
+                cancelled=cancelled,
+            )
+        else:
+            inference = infer_audio(
+                inference_audio_path,
+                difficulty_value=options["difficulty"],
+                bias_value=options["timeshift_bias"],
+            )
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
         raw_chart = Path(inference["map"]).read_text(encoding="utf-8-sig")
@@ -1341,11 +1658,30 @@ def build_v32_operation(
             "enabled": options["vocal_gap_fill"],
             "requested_timeshift_bias": options["timeshift_bias"],
             "vocal_boost": dict(vocal_boost.report),
-            "vocal_gap_fill": {"enabled": options["vocal_gap_fill"], "inserted_objects": 0},
-            "dropout_inpaint": {"detected_segments": 0, "repaired_segments": 0,
-                                "inserted_objects": 0, "segments": []},
+            "vocal_gap_fill": (
+                inference.get("vocal_merge")
+                if worker_used and inference.get("vocal_merge") is not None
+                else {"enabled": options["vocal_gap_fill"], "inserted_objects": 0}
+            ),
+            "dropout_inpaint": (
+                inference.get("dropout_inpaint")
+                if worker_used and inference.get("dropout_inpaint") is not None
+                else {"detected_segments": 0, "repaired_segments": 0,
+                      "inserted_objects": 0, "segments": []}
+            ),
         }
-        if options["vocal_gap_fill"] and isinstance(vocal_boost.stems.get("vocals"), np.ndarray):
+        if worker_used:
+            vocal_anti_leak["section_worker"] = {
+                "enabled": True,
+                "model_load_count": inference.get("model_load_count"),
+                "sections": inference.get("sections", []),
+                "passes": inference.get("passes", []),
+                "elapsed_seconds": inference.get("elapsed_seconds"),
+                "generation_elapsed_seconds": inference.get("generation_elapsed_seconds"),
+                "peak_rss_bytes": inference.get("peak_rss_bytes"),
+            }
+        if (not worker_used and options["vocal_gap_fill"]
+                and isinstance(vocal_boost.stems.get("vocals"), np.ndarray)):
             gap_feed = run_path / "vocal-gap-feed.wav"
             write_vocal_gap_feed(
                 vocal_boost.stems,
@@ -1479,15 +1815,15 @@ def build_v32_operation(
             tempo,
             source="manual" if local_timing else timing_source,
         )
-        structure_arc = analyze_structure_arc(
-            vocal_boost.stems,
+        structure_arc = worker_structure_arc if worker_structure_arc is not None else analyze_structure_arc(
+            _structure_arc_stems(vocal_boost.stems),
             mixed_audio=decoded_samples,
             sample_rate=22050,
             timing_points=red_timing_points,
             bpm=tempo["bpm"],
             offset_ms=tempo["offset"],
             meter=tempo.get("meter", 4),
-            duration_ms=round(len(decoded_samples) * 1000 / 22050),
+            duration_ms=duration_ms,
         )
         native_timing_points, kiai_report = add_kiai_timing_points(
             red_timing_points,
@@ -1521,6 +1857,39 @@ def build_v32_operation(
             snapped,
             model_keys=model_keys,
             grid_step_ms=collision_grid_step,
+            preserve_ln_endpoints=True,
+        )
+        snapped_notes, pretrim_handover = _surgical_release_handover(
+            parse_osu(snapped)["notes"],
+            keycount=model_keys,
+            options=options,
+            tempo=tempo,
+            timing_points=red_timing_points,
+        )
+        snapped = export_osu(
+            snapped_notes, model_keys, None, original=snapped,
+            version=f"V32 {options['model_variant']} pre-trim handover",
+        )
+        if native_gap_report is None:
+            snapped_parts = sections(snapped)
+            snapped_parts["TimingPoints"] = list(red_timing_points)
+            snapped = _format_sections(snapped_parts)
+            snapped, pretrim_handover["minimum_ln_gap"] = enforce_minimum_ln_gap(
+                snapped, division=tempo["division"],
+                allow_fl_n=options["torosu_ln_mode"] == "fln",
+            )
+        else:
+            pretrim_handover["minimum_ln_gap"] = native_gap_report
+        snapped_notes = parse_osu(snapped)["notes"]
+        pretrim_validation = validate(snapped_notes, model_keys)
+        if not pretrim_validation["valid"]:
+            raise ValueError(
+                "V32 拍格碰撞无法在保留 LN 起止的条件下安全接力："
+                + pretrim_validation["issues"][0]
+            )
+        snapped = export_osu(
+            snapped_notes, model_keys, None, original=snapped,
+            version=f"V32 {options['model_variant']} pre-trim handover",
         )
         progress(93, "按六声部 RMS 检查空气 LN 尾部")
         trimmed, trim_report = trim_air_ln_tails(
@@ -1538,6 +1907,74 @@ def build_v32_operation(
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
 
+        # The 7K mother chart owns all shape decisions before key conversion.
+        model_mother_chart = trimmed
+        model_mother_notes = parse_osu(model_mother_chart)["notes"]
+        model_mother_notes, pre_conversion_paragraph_guard = _apply_paragraph_guard(
+            model_mother_notes,
+            chart_text=model_mother_chart,
+            audio=decoded_samples,
+            timing_attacks=analysis.get("timing_attacks", []),
+            sample_rate=22050,
+            bpm=tempo["bpm"],
+            offset_ms=tempo["offset"],
+            division=tempo["division"],
+            keycount=model_keys,
+            enabled=options["paragraph_guard_enabled"],
+            cancelled=cancelled,
+        )
+        if pre_conversion_paragraph_guard.get("added_objects"):
+            model_mother_chart = export_osu(
+                model_mother_notes, model_keys, None, original=model_mother_chart,
+                version=f"V32 {options['model_variant']} · {strategy} mother chart",
+            )
+        pre_conversion_notes, pre_conversion_report = _postprocess_generated_notes(
+            model_mother_notes,
+            options=options,
+            audio=decoded_samples,
+            sample_rate=22050,
+            bpm=tempo["bpm"],
+            offset_ms=tempo["offset"],
+            keycount=model_keys,
+            cancelled=cancelled,
+        )
+        pre_conversion_notes, pre_conversion_report["ranked_structure_motifs"] = (
+            _apply_structure_motif_links(
+                pre_conversion_notes,
+                structure_arc=structure_arc,
+                audio=decoded_samples,
+                sample_rate=22050,
+                bpm=tempo["bpm"],
+                offset_ms=tempo["offset"],
+                keycount=model_keys,
+                options=options,
+            )
+        )
+        model_mother_chart = export_osu(
+            pre_conversion_notes,
+            model_keys,
+            None,
+            original=model_mother_chart,
+            version=f"V32 {options['model_variant']} · {strategy} mother chart",
+        )
+        pre_conversion_notes, pre_conversion_ranked_report = _compose_ranked_phrase_chart(
+            pre_conversion_notes,
+            options=options,
+            stems=vocal_boost.stems,
+            sample_rate=vocal_boost.sample_rate,
+            tempo=tempo,
+            timing_points=red_timing_points,
+            keycount=model_keys,
+            structure_report=structure_arc,
+        )
+        model_mother_chart = export_osu(
+            pre_conversion_notes,
+            model_keys,
+            None,
+            original=model_mother_chart,
+            version=f"V32 {options['model_variant']} · {strategy} mother chart",
+        )
+
         # Preserve the old native 10K route's no-density default unless a named
         # preset or the generalized 7K->target route was explicitly requested.
         torosu_density = options["torosu_density"]
@@ -1550,18 +1987,18 @@ def build_v32_operation(
             and target_keys == model_keys == 7
         )
         if retain_model_7k:
-            converted = trimmed
+            converted = model_mother_chart
             repair_report = {
                 "reassigned": False,
-                "objects_before": len(parse_osu(trimmed)["notes"]),
-                "objects_after": len(parse_osu(trimmed)["notes"]),
+                "objects_before": len(parse_osu(model_mother_chart)["notes"]),
+                "objects_after": len(parse_osu(model_mother_chart)["notes"]),
                 "preserved_model_7k": True,
             }
             layout_repair_report = None
             torosu_density = "none"
         else:
             repaired_chart, repair_report = _repair_native_collisions(
-                trimmed, target_keys, cancelled=cancelled,
+                model_mother_chart, model_keys, cancelled=cancelled,
             )
             converted = convert_osu_text(
                 repaired_chart,
@@ -1573,44 +2010,39 @@ def build_v32_operation(
                 cancelled=cancelled,
             )
             layout_repair_report = None
-        if not retain_model_7k and key_layout != torosu_key_layout:
-            converted, layout_repair_report = _repair_native_collisions(
-                converted,
-                target_keys,
-                key_layout=key_layout,
-                force_reassign=True,
-                cancelled=cancelled,
-            )
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
 
         converted_notes = parse_osu(converted)["notes"]
+        converted_notes, post_torosu_handover = _surgical_release_handover(
+            converted_notes,
+            keycount=target_keys,
+            options=options,
+            tempo=tempo,
+            timing_points=red_timing_points,
+        )
+        post_torosu_validation = validate(converted_notes, target_keys)
+        if not post_torosu_validation["valid"]:
+            raise ValueError(
+                "Torosu 键型转换后的放手碰撞无法安全接力："
+                + post_torosu_validation["issues"][0]
+            )
+        converted = export_osu(
+            converted_notes, target_keys, None, original=converted,
+            version=f"V32 {options['model_variant']} · {strategy} surgical handover",
+        )
         initial_torosu = analyze_osu_text(
             converted,
             keys=target_keys,
             playstyle=TOROSU_PLAYSTYLES[torosu_key_layout],
         )
-        converted_notes, postprocess_report = _postprocess_generated_notes(
-            converted_notes,
-            options=options,
-            audio=decoded_samples,
-            sample_rate=22050,
-            bpm=tempo["bpm"],
-            offset_ms=tempo["offset"],
-            keycount=target_keys,
-            cancelled=cancelled,
+        postprocess_report = pre_conversion_report
+        postprocess_report["mother_chart_composer"] = pre_conversion_ranked_report
+        postprocess_report["torosu_target_rewrite"] = False
+        postprocess_report["post_torosu_surgical_handover"] = post_torosu_handover
+        postprocess_report["ranked_structure_motifs"] = pre_conversion_report.get(
+            "ranked_structure_motifs", {},
         )
-        converted_notes, structure_motif_report = _apply_structure_motif_links(
-            converted_notes,
-            structure_arc=structure_arc,
-            audio=decoded_samples,
-            sample_rate=22050,
-            bpm=tempo["bpm"],
-            offset_ms=tempo["offset"],
-            keycount=target_keys,
-            options=options,
-        )
-        postprocess_report["ranked_structure_motifs"] = structure_motif_report
         if options["leak_radar"]:
             leak_radar_report = detect_leak_radar_bookmarks(
                 decoded_samples,
@@ -1656,43 +2088,9 @@ def build_v32_operation(
                 + (f" · {options['preset']}" if options["preset"] else "")
             ),
         )
-        notes = parse_osu(output_text)["notes"]
-        notes, paragraph_guard = _apply_paragraph_guard(
-            notes,
-            chart_text=output_text,
-            audio=decoded_samples,
-            timing_attacks=analysis.get("timing_attacks", []),
-            sample_rate=22050,
-            bpm=tempo["bpm"],
-            offset_ms=tempo["offset"],
-            division=tempo["division"],
-            keycount=target_keys,
-            enabled=options["paragraph_guard_enabled"],
-            cancelled=cancelled,
-        )
-        if paragraph_guard.get("added_objects"):
-            output_text = export_osu(
-                notes,
-                target_keys,
-                None,
-                original=reference,
-                version=(
-                    f"V32 {options['model_variant']} · {strategy}"
-                    + (f" · {options['preset']}" if options["preset"] else "")
-                ),
-            )
-        notes, ranked_polish_report = _compose_ranked_phrase_chart(
-            notes,
-            options=options,
-            stems=vocal_boost.stems,
-            sample_rate=vocal_boost.sample_rate,
-            tempo=tempo,
-            timing_points=red_timing_points,
-            keycount=target_keys,
-            structure_report=structure_arc,
-        )
-        if ranked_polish_report["anti_capsule"].get("enabled", True):
-            postprocess_report["anti_capsule"] = ranked_polish_report["anti_capsule"]
+        notes = converted_notes
+        paragraph_guard = pre_conversion_paragraph_guard
+        ranked_polish_report = copy.deepcopy(pre_conversion_ranked_report)
         output_text = export_osu(
             notes,
             target_keys,
@@ -1709,9 +2107,28 @@ def build_v32_operation(
             division=tempo["division"],
             allow_fl_n=options["torosu_ln_mode"] == "fln",
         )
+        if ((minimum_ln_gap_report.get("gaps_repaired")
+             or minimum_ln_gap_report.get("holds_downgraded_to_taps"))
+                and not _ln_gap_repairs_preserve_short_long_buckets(
+                    minimum_ln_gap_report, bpm=tempo["bpm"],
+                )):
+            raise ValueError(
+                "V32/Torosu 结果需要修改真实 LN 时值才能满足放手门禁；"
+                "为保留原始 LN 起止，本候选未保存"
+            )
         if native_gap_report is not None:
             minimum_ln_gap_report["pre_layout"] = native_gap_report
         notes = parse_osu(output_text)["notes"]
+        final_handover = ranked_polish_report.setdefault("final_handover", {})
+        final_handover["unresolved_ln_collisions"] = count_unresolved_release_collisions(
+            notes,
+            bpm=tempo["bpm"],
+            offset_ms=tempo["offset"],
+            timing_points=red_timing_points,
+        )
+        final_handover["final_minimum_gap_violations"] = minimum_ln_gap_report.get(
+            "violations_after",
+        )
         from .v32_difficulty import measure_osu_chart
 
         star_measurement = measure_osu_chart(output_text)
@@ -1726,7 +2143,7 @@ def build_v32_operation(
         )
         ranked_polish_report["release_metrics"] = measure_release_metrics(
             notes, bpm=tempo["bpm"], timing_points=red_timing_points,
-            offset_ms=tempo["offset"],
+            offset_ms=tempo["offset"], keys=target_keys,
         )
         ranked_polish_report["off_grid"] = report["grid"]["off_grid"]
         if not local_timing:
@@ -1828,6 +2245,7 @@ def build_v32_operation(
             "grid_snap": grid_snap,
             "minimum_ln_gap": minimum_ln_gap_report,
             "collision_cleanup": collision_cleanup,
+            "pretrim_surgical_handover": pretrim_handover,
             "postprocess": postprocess_report,
             "energy_trim": trim_report,
             "energy_source": energy_source,
@@ -1909,7 +2327,7 @@ def build_v32_operation(
                 target_layout = DEFAULT_KEY_LAYOUTS[target_keys]
                 target_playstyle = TOROSU_PLAYSTYLES[target_layout]
                 repaired_chart, repair = _repair_native_collisions(
-                    trimmed, target_keys, cancelled=cancelled,
+                    model_mother_chart, model_keys, cancelled=cancelled,
                 )
                 converted = convert_osu_text(
                     repaired_chart,
@@ -1921,32 +2339,35 @@ def build_v32_operation(
                     cancelled=cancelled,
                 )
                 target_notes = parse_osu(converted)["notes"]
+                target_notes, target_post_torosu_handover = _surgical_release_handover(
+                    target_notes,
+                    keycount=target_keys,
+                    options=options,
+                    tempo=tempo,
+                    timing_points=red_timing_points,
+                )
+                target_post_torosu_validation = validate(target_notes, target_keys)
+                if not target_post_torosu_validation["valid"]:
+                    raise ValueError(
+                        f"Torosu {target_keys}K 放手碰撞无法安全接力："
+                        + target_post_torosu_validation["issues"][0]
+                    )
+                converted = export_osu(
+                    target_notes, target_keys, None, original=converted,
+                    version=f"V32 {options['model_variant']} · {target_keys}K surgical handover",
+                )
                 target_initial_torosu = analyze_osu_text(
                     converted,
                     keys=target_keys,
                     playstyle=target_playstyle,
                 )
-                target_notes, target_postprocess_report = _postprocess_generated_notes(
-                    target_notes,
-                    options=options,
-                    audio=decoded_samples,
-                    sample_rate=22050,
-                    bpm=tempo["bpm"],
-                    offset_ms=tempo["offset"],
-                    keycount=target_keys,
-                    cancelled=cancelled,
+                target_postprocess_report = copy.deepcopy(pre_conversion_report)
+                target_postprocess_report["post_torosu_surgical_handover"] = (
+                    target_post_torosu_handover
                 )
-                target_notes, target_structure_motifs = _apply_structure_motif_links(
-                    target_notes,
-                    structure_arc=structure_arc,
-                    audio=decoded_samples,
-                    sample_rate=22050,
-                    bpm=tempo["bpm"],
-                    offset_ms=tempo["offset"],
-                    keycount=target_keys,
-                    options=options,
+                target_structure_motifs = copy.deepcopy(
+                    pre_conversion_report.get("ranked_structure_motifs", {}),
                 )
-                target_postprocess_report["ranked_structure_motifs"] = target_structure_motifs
                 target_text = export_osu(
                     target_notes,
                     target_keys,
@@ -1958,44 +2379,8 @@ def build_v32_operation(
                     ),
                 )
                 target_notes = parse_osu(target_text)["notes"]
-                target_notes, target_paragraph_guard = _apply_paragraph_guard(
-                    target_notes,
-                    chart_text=target_text,
-                    audio=decoded_samples,
-                    timing_attacks=analysis.get("timing_attacks", []),
-                    sample_rate=22050,
-                    bpm=tempo["bpm"],
-                    offset_ms=tempo["offset"],
-                    division=tempo["division"],
-                    keycount=target_keys,
-                    enabled=options["paragraph_guard_enabled"],
-                    cancelled=cancelled,
-                )
-                if target_paragraph_guard.get("added_objects"):
-                    target_text = export_osu(
-                        target_notes,
-                        target_keys,
-                        None,
-                        original=reference,
-                        version=(
-                            f"V32 {options['model_variant']} · {strategy}"
-                            + (f" · {options['preset']}" if options["preset"] else "")
-                        ),
-                    )
-                target_ranked_polish, target_ranked_polish_report = _compose_ranked_phrase_chart(
-                    target_notes,
-                    options=options,
-                    stems=vocal_boost.stems,
-                    sample_rate=vocal_boost.sample_rate,
-                    tempo=tempo,
-                    timing_points=red_timing_points,
-                    keycount=target_keys,
-                    structure_report=structure_arc,
-                )
-                if target_ranked_polish_report["anti_capsule"].get("enabled", True):
-                    target_postprocess_report["anti_capsule"] = target_ranked_polish_report["anti_capsule"]
                 target_text = export_osu(
-                    target_ranked_polish,
+                    target_notes,
                     target_keys,
                     None,
                     original=reference,
@@ -2010,6 +2395,15 @@ def build_v32_operation(
                     division=tempo["division"],
                     allow_fl_n=options["torosu_ln_mode"] == "fln",
                 )
+                if ((target_minimum_ln_gap.get("gaps_repaired")
+                     or target_minimum_ln_gap.get("holds_downgraded_to_taps"))
+                        and not _ln_gap_repairs_preserve_short_long_buckets(
+                            target_minimum_ln_gap, bpm=tempo["bpm"],
+                        )):
+                    raise ValueError(
+                        f"V32/Torosu {target_keys}K 结果需要修改真实 LN 时值才能满足放手门禁；"
+                        "为保留原始 LN 起止，本候选未保存"
+                    )
                 target_notes = parse_osu(target_text)["notes"]
                 target_star_measurement = measure_osu_chart(target_text)
                 target_report = validate(target_notes, target_keys)
@@ -2023,9 +2417,24 @@ def build_v32_operation(
                     tempo,
                     timing_points=red_timing_points,
                 )
+                target_ranked_polish_report = copy.deepcopy(pre_conversion_ranked_report)
+                target_final_handover = target_ranked_polish_report.setdefault(
+                    "final_handover", {},
+                )
+                target_final_handover["unresolved_ln_collisions"] = (
+                    count_unresolved_release_collisions(
+                        target_notes,
+                        bpm=tempo["bpm"],
+                        offset_ms=tempo["offset"],
+                        timing_points=red_timing_points,
+                    )
+                )
+                target_final_handover["final_minimum_gap_violations"] = (
+                    target_minimum_ln_gap.get("violations_after")
+                )
                 target_ranked_polish_report["release_metrics"] = measure_release_metrics(
                     target_notes, bpm=tempo["bpm"], timing_points=red_timing_points,
-                    offset_ms=tempo["offset"],
+                    offset_ms=tempo["offset"], keys=target_keys,
                 )
                 target_ranked_polish_report["off_grid"] = target_report["grid"]["off_grid"]
                 if not local_timing:
@@ -2071,7 +2480,7 @@ def build_v32_operation(
                 target_report["v32"] = copy.deepcopy(report["v32"])
                 target_report["v32"]["target_keys"] = target_keys
                 target_report["v32"]["star_measurement"] = target_star_measurement
-                target_report["v32"]["paragraph_guard"] = target_paragraph_guard
+                target_report["v32"]["paragraph_guard"] = pre_conversion_paragraph_guard
                 target_report["v32"]["minimum_ln_gap"] = target_minimum_ln_gap
                 target_report["v32"]["ranked_polish"] = target_ranked_polish_report
                 target_report["v32"]["ranked_structure_motifs"] = target_structure_motifs

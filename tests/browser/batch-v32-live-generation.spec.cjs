@@ -71,6 +71,37 @@ function verifiedZip(buffer) {
   return members;
 }
 
+function expectDefaultV32BatchOptions(payload) {
+  expect(payload).toMatchObject({
+    engine: 'v32-mini',
+    model_variant: 'v32-mini',
+    preset: 'hybrid_adaptive',
+    timing_source: 'local_timing',
+    timeshift_bias: 0.4,
+    vocal_boost_mode: 'demucs',
+    vocal_gap_fill: true,
+    pattern_composer_mode: 'ranked_composer',
+    ranked_polish_mode: 'balanced',
+    auto_kiai: true,
+    key_style: 'auto',
+    cfg_scale: 1,
+    positive_descriptors: [],
+    force_lora_descriptors: false,
+    symmetrical: false,
+    negative_filters_enabled: false,
+    star_lock_enabled: false,
+    paragraph_guard_enabled: false,
+    generation_strategy: '7k_to_torosu',
+    difficulty: 5.5,
+    hold_note_ratio: 0.3,
+    torosu_density: 'dense',
+    torosu_ln_mode: 'keep',
+    anti_capsule_mode: 'off',
+    motif_mode: 'off',
+    leak_radar: false,
+  });
+}
+
 test.afterEach(async ({ page }) => {
   const token = await page.locator('meta[name="manialab-token"]')
     .getAttribute('content').catch(() => null);
@@ -85,6 +116,7 @@ test('default V32 batch generation uses the real Flask route and exports a playa
   test.setTimeout(90000);
   await page.goto('/');
   const token = await page.locator('meta[name="manialab-token"]').getAttribute('content');
+  // This fixture replaces model inference only; the UI request still traverses Flask's API.
   const fixture = await page.request.post('/__fixture/enable-v32-inference', {
     headers: { 'X-ManiaLab-Token': token },
   });
@@ -118,13 +150,7 @@ test('default V32 batch generation uses the real Flask route and exports a playa
   const response = await generateResponse;
   expect(response.status()).toBe(200);
   const payload = response.request().postDataJSON();
-  expect(payload).toMatchObject({
-    engine: 'v32-mini',
-    timing_source: 'local_timing',
-    force_lora_descriptors: false,
-    positive_descriptors: [],
-    negative_filters_enabled: false,
-  });
+  expectDefaultV32BatchOptions(payload);
   expect(generationErrors).toEqual([]);
   await expect(page.locator('#batchStatus')).toContainText('统一生成结束：2/2 首成功', {
     timeout: 60000,

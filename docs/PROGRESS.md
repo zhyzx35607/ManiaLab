@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-04。阶段 #15 当前目标版本为 `v0.2.0-rc.7` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-05。当前工单为阶段 #16，目标版本 `v0.2.0-rc.8` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；阶段 #15 基于 `main/7dfce10` 的唯一分支 `feat/v020-rc7-phrase-composer`，单一 worktree。合并后删除分支并保持干净 `main`。
+- 唯一开发目录 `D:\project\ManiaLab`；阶段 #16 基于 `main/90a126a` 的唯一分支 `feat/v020-rc8-single-load-surgical`，单一 worktree。合并后删除分支并保持干净 `main`。
 - C 盘停止线 5 GiB；缓存、临时文件、pytest、Playwright、构建与真实歌曲实验均置于 D 盘忽略目录。不提交用户素材、模型或实验产物。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -65,3 +65,14 @@
 - 离线真实《探故知》30 秒 A/B，150 BPM / offset 381ms / division 12，缓存分轨复用、未重跑推理：指标顺序为 tap-on-release / sync-release / ≥1 拍 LN / 0.25 拍 LN。7K RC6 `39.1/33.2/20.8/16.8%`；RC7 ranked `86.6/57.0/85.2/0.0%`，release `86.6/56.4/85.2/0.0%`。10K RC6 `39.6/34.7/21.3/16.8%`；RC7 ranked `91.0/69.1/89.0/0.0%`，release `90.6/68.9/90.6/0.0%`。7K/10K 两模式均 `off_grid=0`、最大同时按键 5–7、30 秒 1 条蓝线 / 1 段完整 Kiai。单/双/三+押时刻数 RC6 `132/32/29`、RC7 两模式 `117/47/29`；编排器实际逐起音重排 239–273 轨，补入鼓组重拍 15 音，招牌策略实际生效 6–10 乐句；mrep4 在节奏相同的 21 个半拍槽中镜像命中 `2/21 = 9.5%`，仍是低覆盖指标，不宣称镜像率已充分达成。
 - A/B `.osz` 位于忽略目录 `workspace_exp/rc7-real-music-20261203/`，ZIP CRC 通过，原音频 SHA-256 `6032b59c8331054c226e7d3afc61d15863a78e9ad1dbbb4ed229600c739ebff0` 保持不变；当前文件 `1,316,944` bytes，SHA-256 `3c3e5118ed044c5f3cb5d0a34b05ae786aae0c977eaf6a6052a062b45b34fa0b`。试听手感仍需用户在 osu! 实打评估。
 - 最终 Workbench 本机离线 EXE 校验与关停通过，ZIP `131583183` bytes，SHA-256 `0d05cc9055513a4079f3e8f11f2e8a29d675c3be693a6092aa08bd70c91f66ce`；CRC 与 `SHA256SUMS.txt` 一致，不包含 Demucs 权重。PR / Windows CI、RC7 tag CI 与 Pre-Release 待完成。
+
+## 阶段 #16（Workbench RC 8）
+
+- 真实《探故知》60 秒离线 A/B 使用缓存 Demucs stems；150 BPM / offset 381ms / 12 等分。`v32_raw`、`ranked_composer`、`release_composer` 均在同一 V32 进程各加载模型 1 次；加载约 `0.59–0.62s`，主路+补洞推理分别约 `119.01s` / `125.40s` / `139.22s`，峰值 RSS `878.03 / 879.61 / 876.54 MiB`。声部结构大段为 chorus `381–19581ms`、verse `19581–60000ms`；release 两段条件分别为 diff/LN/temp `6.35/.50/.86` 与 `5.8/.50/.80`，描述符 release + chorus coordination；列温度兼容层实际 logits 调用 `3587 / 4377`（ranked / release）。
+- 7K/10K raw 物件 `411/411`、LN `269/269`、fast-jack `13/12`、3+ `2/2`；ranked 物件 `390/390`、LN `296/296`、fast `3/1`、3+ `0/0`；release 物件 `357/357`、LN `280/280`、fast `4/2`、3+ `0/0`。各图左右手偏斜最大 `5.9%`；LN `<1 / 1–2 / >2拍` 占比 raw `56.5/35.7/7.8%`、ranked `71.3/25.0/3.7%`、release `58.2/32.9/8.9%`。Tap-on-Release / Sync-Release ranked `13.2/35.8%`、release `8.6/34.3%`；ranked/release HitObjects 哈希均不同。
+- 六图 `off_grid=0`、零同轨重叠、最终未解决 LN 放手碰撞 `0`、短长 LN 桶门禁通过；每图 2 个完整 Kiai 区间与 2 条蓝线。双路人声分别补入 raw/ranked/release `24/9/4` 音，插入前后 fast-jack 数不变；高能断片检测均 `0`。A/B `.osz` 位于 `workspace_exp/rc8-real-music-20261204/final-reassembly-20261205-160214/Tan Gu Zhi RC8 final 60s A-B.osz`，`3,233,411` bytes，ZIP CRC 通过，原 MP3 SHA-256 `4def832f0f2737ee360b592e9db83521cce1693f40580ca68bf9e3faf5c0a00b` 保持一致。
+- 代码包括外科手术仅处理碰撞攻击、无空轨则不挪起音、raw 完全跳过镜像/移轨、尊重 anti-capsule 用户选择；列温度只改 mania lane logits 的列内分布并锁定原 nucleus support，同时覆盖 CPU/fast 解码；release 只在有音频能量证据且不破坏 LN 桶时进行 `<=1/8` 拍对齐。自动年份注入已移除，仅显式用户 year 透传。Worktree 仍是唯一 `feat/v020-rc8-single-load-surgical`，当前尚未提交/创建 PR/tag/release。
+- 最终源码全量 pytest `3120 passed, 88 skipped, 1 warning`；Playwright `120 passed`（含 1440×900 / 1280×800 Kiai/侧栏边界盒零溢出断言与真实 Flask 单曲/批量 E2E）。
+- 本机 Workbench 便携构建通过：`workspace_exp/rc8-real-music-20261204/portable-builds-final/rc8-final-20261205/release/ManiaLab-0.2.0-rc.8-windows-x64-workbench.zip`，`131,595,166` bytes，SHA-256 `566f3d07ea4b2e076c5236435f9b229282d83212dc476ec4144dbac684079582`；ZIP 含单次加载 Worker、Torosu CLI、FFmpeg、V32 按需安装器，不含 Demucs 权重。离线 EXE 校验与独立关停校验均通过。
+- 最终 A/B `.osz`：`workspace_exp/rc8-real-music-20261204/final-reassembly-20261205-160214/Tan Gu Zhi RC8 final 60s A-B.osz`，`3,233,411` bytes，6 图；ZIP CRC 通过，音频 SHA-256 与原 MP3 均为 `4def832f0f2737ee360b592e9db83521cce1693f40580ca68bf9e3faf5c0a00b`。硬门禁全过；真实音乐质量仍待用户 osu! 实打。
+- 当前仍为唯一 worktree / 分支 `feat/v020-rc8-single-load-surgical`，尚未提交或创建 PR；下一步等待 PR Windows CI 全绿后合入 `main`，再打 `v0.2.0-rc.8` tag、等待 tag CI 后发布仅含 Workbench ZIP 与 SHA256SUMS.txt 的 Pre-Release。

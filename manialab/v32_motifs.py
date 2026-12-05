@@ -14,12 +14,12 @@ from scipy.signal import resample_poly
 
 
 _FEATURE_SAMPLE_RATE = 12_000
-_PHRASE_LENGTHS_BEATS = (16, 8)  # Four bars first, then two-bar phrases.
+_PHRASE_LENGTHS_BEATS = (32, 16, 8)  # Eight-, four-, then two-bar phrases.
 _BAR_BEATS = 4
 _MIN_AUDIO_SIMILARITY = 0.86
 _MIN_NOTE_ONSET_TOLERANCE_MS = 35.0
 _MIN_ONSET_MATCH_RATIO = 0.65
-_MINIJACK_WINDOW_MS = 80
+_FAST_JACK_WINDOW_MS = 250
 
 
 def _wave_channels(audio: Any) -> np.ndarray:
@@ -182,11 +182,19 @@ def detect_repeated_motifs(
             if best_source is None:
                 continue
             source_beat = first_beat + local_starts[best_source]
+            is_adjacent_half = target_beat == source_beat + phrase_beats
             candidates.append({
                 "source_start_beat": source_beat,
                 "target_start_beat": target_beat,
                 "phrase_beats": phrase_beats,
                 "similarity": round(best_score, 5),
+                "relationship": (
+                    "eight_plus_eight" if is_adjacent_half and phrase_beats == 32
+                    else
+                    "four_plus_four" if is_adjacent_half and phrase_beats == 16
+                    else "two_plus_two" if is_adjacent_half and phrase_beats == 8
+                    else "repeated_phrase"
+                ),
                 "source_start_ms": round(float(offset_ms) + source_beat * beat_ms, 3),
                 "target_start_ms": round(float(offset_ms) + target_beat * beat_ms, 3),
             })
@@ -283,26 +291,68 @@ def _match_onsets(
     return matches
 
 
-def _new_minijack_pairs(notes: list[Any]) -> set[tuple[int, int]]:
-    by_lane: dict[int, list[tuple[int, int, Any]]] = defaultdict(list)
-    for index, note in enumerate(notes):
-        by_lane[int(_value(note, "lane"))].append(
-            (int(_value(note, "start")), index, note)
-        )
-    pairs: set[tuple[int, int]] = set()
-    for entries in by_lane.values():
-        entries.sort(key=lambda item: (item[0], item[1]))
-        for (left_start, left_index, _), (right_start, right_index, _) in zip(entries, entries[1:]):
-            if 0 < right_start - left_start < _MINIJACK_WINDOW_MS:
-                pairs.add((left_index, right_index))
-    return pairs
+def _fast_jack_count(notes: list[Any]) -> int:
+    """Count adjacent same-lane attacks using the A/B 250ms metric."""
+    starts_by_lane: dict[int, set[int]] = defaultdict(set)
+    for note in notes:
+        starts_by_lane[int(_value(note, "lane"))].add(int(_value(note, "start")))
+    return sum(
+        right - left <= _FAST_JACK_WINDOW_MS
+        for starts in starts_by_lane.values()
+        for left, right in zip(sorted(starts), sorted(starts)[1:])
+    )
+
+
+def _section_quality(
+    notes: list[tuple[int, Any]],
+    *,
+    keycount: int,
+    phrase_beats: int,
+) -> dict[str, Any]:
+    """Score a chart phrase by balance, rapid-jack avoidance, and onset cover."""
+    attacks = [note for _, note in notes]
+    lanes = [int(_value(note, "lane")) for note in attacks]
+    center = (keycount - 1) / 2
+    left = sum(lane < center for lane in lanes)
+    right = sum(lane > center for lane in lanes)
+    hand_total = left + right
+    imbalance = abs(left - right) / hand_total if hand_total else 0.0
+
+    by_lane: dict[int, list[int]] = defaultdict(list)
+    for note in attacks:
+        by_lane[int(_value(note, "lane"))].append(int(_value(note, "start")))
+    triple_runs = 0
+    for starts in by_lane.values():
+        starts.sort()
+        run_length = 1
+        for previous, current in zip(starts, starts[1:]):
+            run_length = run_length + 1 if 0 < current - previous <= 250 else 1
+            if run_length == 3:
+                triple_runs += 1
+
+    onset_count = len({int(_value(note, "start")) for note in attacks})
+    # Treat about one distinct attack per half-beat as full phrase coverage;
+    # the cap prevents raw density from overwhelming balance and jack quality.
+    onset_coverage = min(1.0, onset_count / max(1.0, phrase_beats * 0.5))
+    balance_score = 1.0 - imbalance
+    jack_score = max(0.0, 1.0 - triple_runs / max(1, onset_count))
+    score = 0.4 * balance_score + 0.3 * jack_score + 0.3 * onset_coverage
+    return {
+        "score": round(score, 5),
+        "left_notes": left,
+        "right_notes": right,
+        "hand_imbalance": round(imbalance, 5),
+        "triple_plus_jacks": triple_runs,
+        "onset_count": onset_count,
+        "onset_coverage": round(onset_coverage, 5),
+    }
 
 
 def _mapping_is_safe(
     notes: list[Any],
     replacements: dict[int, Any],
     *,
-    baseline_minijacks: set[tuple[int, int]],
+    baseline_fast_jacks: int,
 ) -> bool:
     proposed = [replacements.get(index, note) for index, note in enumerate(notes)]
     by_lane: dict[int, list[tuple[int, int, int, int]]] = defaultdict(list)
@@ -322,7 +372,7 @@ def _mapping_is_safe(
                 return False
             furthest_end = max(furthest_end, end)
             previous_start = start
-    if _new_minijack_pairs(proposed) - baseline_minijacks:
+    if _fast_jack_count(proposed) > baseline_fast_jacks:
         return False
     return True
 
@@ -360,6 +410,7 @@ def apply_motifs(
         "mode": mode,
         "detected_repeats": 0,
         "reused_sections": 0,
+        "complete_sections": 0,
         "reused_notes": 0,
         "reused_onsets": 0,
         "mirrored_sections": 0,
@@ -367,6 +418,7 @@ def apply_motifs(
         "skipped_onset_mismatch": 0,
         "skipped_boundary_holds": 0,
         "skipped_conflicts": 0,
+        "skipped_reasons": {},
         "partial_sections": 0,
         "minimum_match_ratio": float(minimum_match_ratio),
         "onset_tolerance_ms": float(onset_tolerance_ms),
@@ -391,7 +443,7 @@ def apply_motifs(
 
     beat_ms = 60_000.0 / float(bpm)
     replacements: dict[int, Any] = {}
-    baseline_minijacks = _new_minijack_pairs(original)
+    baseline_fast_jacks = _fast_jack_count(original)
     for motif in motifs:
         source_start = float(motif["source_start_ms"])
         target_start = float(motif["target_start_ms"])
@@ -409,6 +461,46 @@ def apply_motifs(
         report["skipped_boundary_holds"] += len(
             source_boundary_holds | target_boundary_holds
         )
+        motif["skip_reasons"] = []
+        motif["applied_mode"] = "skipped"
+        motif["coverage"] = 0.0
+        motif["mapped_notes"] = 0
+        motif["mapped_onsets"] = 0
+
+        source_quality = _section_quality(
+            [item for item in source_notes if item[0] not in source_boundary_holds],
+            keycount=keycount,
+            phrase_beats=int(motif["phrase_beats"]),
+        )
+        target_quality = _section_quality(
+            [item for item in target_notes if item[0] not in target_boundary_holds],
+            keycount=keycount,
+            phrase_beats=int(motif["phrase_beats"]),
+        )
+        motif["detected_source_start_ms"] = source_start
+        motif["detected_target_start_ms"] = target_start
+        motif["source_quality"] = source_quality
+        motif["target_quality"] = target_quality
+        if target_quality["score"] > source_quality["score"]:
+            source_start, target_start = target_start, source_start
+            source_notes, target_notes = target_notes, source_notes
+            source_boundary_holds, target_boundary_holds = (
+                target_boundary_holds,
+                source_boundary_holds,
+            )
+            source_quality, target_quality = target_quality, source_quality
+            motif["selected_source"] = "detected_target"
+        else:
+            motif["selected_source"] = "detected_source"
+        motif["source_start_ms"] = source_start
+        motif["target_start_ms"] = target_start
+        motif["selected_source_quality"] = source_quality["score"]
+        motif["selected_target_quality"] = target_quality["score"]
+        motif["source_notes"] = len(source_notes)
+        motif["target_notes"] = len(target_notes)
+        motif["protected_boundary_holds"] = len(
+            source_boundary_holds | target_boundary_holds
+        )
         source_groups = _onset_groups(
             source_notes,
             section_start_ms=source_start,
@@ -421,6 +513,11 @@ def apply_motifs(
         )
         if not source_groups or not target_groups:
             report["skipped_onset_mismatch"] += 1
+            motif["skip_reason"] = "missing_chart_onsets"
+            motif["skip_reasons"].append("missing_chart_onsets")
+            report["skipped_reasons"]["missing_chart_onsets"] = (
+                report["skipped_reasons"].get("missing_chart_onsets", 0) + 1
+            )
             continue
         onset_matches = _match_onsets(
             source_groups,
@@ -433,14 +530,19 @@ def apply_motifs(
         motif["onset_match_ratio"] = round(match_ratio, 5)
         if match_ratio < minimum_match_ratio:
             report["skipped_onset_mismatch"] += 1
+            motif["skip_reason"] = "onset_match_below_threshold"
+            motif["skip_reasons"].append("onset_match_below_threshold")
+            report["skipped_reasons"]["onset_match_below_threshold"] = (
+                report["skipped_reasons"].get("onset_match_below_threshold", 0) + 1
+            )
             continue
 
-        motif_replacements: dict[int, Any] = {}
-        reused_onsets = 0
-        conflict_onsets = 0
+        onset_candidates: list[dict[int, Any]] = []
+        chord_sizes_match = True
         for source_time, target_time in onset_matches:
             source_group = source_groups[source_time]
             target_group = target_groups[target_time]
+            chord_sizes_match &= len(source_group) == len(target_group)
             source_lanes = [int(_value(note, "lane")) for _, note in source_group]
             if mode == "mirror":
                 source_lanes = [keycount - 1 - lane for lane in source_lanes]
@@ -453,29 +555,83 @@ def apply_motifs(
                 onset_replacements[target_index] = _copy_lane(target_note, lane)
             if not onset_replacements:
                 continue
-            if not _mapping_is_safe(
-                original,
-                {**replacements, **motif_replacements, **onset_replacements},
-                baseline_minijacks=baseline_minijacks,
-            ):
-                conflict_onsets += 1
-                continue
-            motif_replacements.update(onset_replacements)
-            reused_onsets += 1
+            onset_candidates.append(onset_replacements)
+
+        # A safe phrase can have unsafe intermediate states while two notes
+        # exchange lanes; validate the complete transaction before falling back.
+        complete_replacements = {
+            index: note
+            for candidate in onset_candidates
+            for index, note in candidate.items()
+        }
+        motif_replacements: dict[int, Any] = {}
+        reused_onsets = 0
+        conflict_onsets = 0
+        if complete_replacements and _mapping_is_safe(
+            original,
+            {**replacements, **complete_replacements},
+            baseline_fast_jacks=baseline_fast_jacks,
+        ):
+            motif_replacements = complete_replacements
+            reused_onsets = len(onset_candidates)
+        else:
+            for onset_replacements in onset_candidates:
+                if not _mapping_is_safe(
+                    original,
+                    {**replacements, **motif_replacements, **onset_replacements},
+                    baseline_fast_jacks=baseline_fast_jacks,
+                ):
+                    conflict_onsets += 1
+                    continue
+                motif_replacements.update(onset_replacements)
+                reused_onsets += 1
         if not motif_replacements:
             report["skipped_conflicts"] += 1
+            motif["skip_reason"] = "all_mappings_conflicted"
+            motif["skip_reasons"].extend(("mapping_conflict", "all_mappings_conflicted"))
+            report["skipped_reasons"]["all_mappings_conflicted"] = (
+                report["skipped_reasons"].get("all_mappings_conflicted", 0) + 1
+            )
+            report["skipped_reasons"]["mapping_conflict"] = (
+                report["skipped_reasons"].get("mapping_conflict", 0) + conflict_onsets
+            )
             continue
-        if reused_onsets < len(target_groups):
+        is_complete = (
+            not source_boundary_holds
+            and not target_boundary_holds
+            and chord_sizes_match
+            and len(onset_matches) == len(source_groups) == len(target_groups)
+            and len(motif_replacements) == len(source_notes) == len(target_notes)
+        )
+        motif["applied_mode"] = f"{'complete' if is_complete else 'partial'}_{mode}"
+        motif["mapped_notes"] = len(motif_replacements)
+        motif["mapped_onsets"] = reused_onsets
+        motif["coverage"] = round(
+            len(motif_replacements) / max(1, len(target_notes)), 5
+        )
+        if is_complete:
+            report["complete_sections"] += 1
+            report["mirrored_sections" if mode == "mirror" else "repeat_sections"] += 1
+        else:
             report["partial_sections"] += 1
         replacements.update(motif_replacements)
         report["reused_sections"] += 1
         report["reused_notes"] += len(motif_replacements)
         report["reused_onsets"] += reused_onsets
         report["skipped_conflicts"] += conflict_onsets
-        if mode == "mirror":
-            report["mirrored_sections"] += 1
+        if conflict_onsets:
+            motif["skip_reasons"].append("mapping_conflict")
+            report["skipped_reasons"]["mapping_conflict"] = (
+                report["skipped_reasons"].get("mapping_conflict", 0) + conflict_onsets
+            )
+        if is_complete:
+            motif["skip_reason"] = None
         else:
-            report["repeat_sections"] += 1
+            motif["skip_reason"] = (
+                "partial_mapping_conflicts" if conflict_onsets else "partial_phrase_coverage"
+            )
+            if not conflict_onsets:
+                motif["skip_reasons"].append("partial_phrase_coverage")
 
     result = [replacements.get(index, note) for index, note in enumerate(original)]
     return result, report
