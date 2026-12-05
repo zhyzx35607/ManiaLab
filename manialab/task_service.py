@@ -191,8 +191,8 @@ class ProjectTasks:
                 self.jobs[job["id"]] = job
                 if isinstance(job.get("_resume_spec"), dict):
                     self._resume_specs[job["id"]] = job["_resume_spec"]
-            except (OSError, TypeError, ValueError, json.JSONDecodeError):
-                self.logger.exception("Could not load persistent batch job: %s", path)
+            except (OSError, TypeError, ValueError, json.JSONDecodeError) as error:
+                self.logger.warning("Ignoring unreadable persistent batch job %s: %s", path, error)
 
     def recent_batches(self, *, limit=20):
         if type(limit) is not int or not 1 <= limit <= 100:
