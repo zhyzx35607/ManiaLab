@@ -264,7 +264,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         )
         if selected_ln_mode not in ("keep", "fln", "short_ln"):
             raise ValueError("Torosu LN 模式无效")
-        anti_capsule_mode = payload.get("anti_capsule_mode", "moderate")
+        anti_capsule_mode = payload.get("anti_capsule_mode", "off")
         if anti_capsule_mode not in ("off", "moderate", "strong"):
             raise ValueError("减胶囊档位必须为 off、moderate 或 strong")
         motif_mode = payload.get("motif_mode", "off")

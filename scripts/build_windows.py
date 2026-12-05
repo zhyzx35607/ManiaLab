@@ -195,7 +195,8 @@ args=[sys.executable,'-m','PyInstaller','--noconfirm','--name','ManiaLab','--con
       '--workpath',str(workpath),'--distpath',str(distpath),'--specpath',str(specpath),
       str(ROOT / 'launcher.py')]
 if enabled['mapperatorinator_install']:
-    for worker_script in ('v32_separate_vocals.py', 'separate_audio.py', 'worker_lifetime.py'):
+    for worker_script in ('v32_separate_vocals.py', 'v32_section_worker.py',
+                          'separate_audio.py', 'worker_lifetime.py'):
         args.extend((
             '--add-data',
             f'{ROOT / "scripts" / worker_script};scripts',

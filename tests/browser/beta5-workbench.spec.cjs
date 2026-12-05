@@ -173,7 +173,7 @@ test('batch V32 preflights LoRA compatibility and forwards pattern controls', as
   await page.locator('#batchAnalyze').click();
   await expect(page.locator('#batchStatus')).toContainText('2/2 首成功');
   await expect(page.locator('#batchGenerate')).toBeEnabled();
-  await expect(page.locator('#batchAntiCapsuleMode')).toHaveValue('moderate');
+  await expect(page.locator('#batchAntiCapsuleMode')).toHaveValue('off');
   await expect(page.locator('#batchMotifMode')).toHaveValue('off');
   await expect(page.locator('#batchDivision')).toHaveValue('12');
 

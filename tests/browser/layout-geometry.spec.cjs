@@ -64,6 +64,25 @@ async function assertGeometry(page, mode, viewport) {
     const enrichCheckbox = document.querySelector('#batchMetadataEnrich');
     const enrichText = enrichLabel?.querySelector('span');
     const rect = element => element?.getBoundingClientRect().toJSON() || null;
+    const kiaiControls = ['batchAutoKiai', 'v32AutoKiai'].map(id => {
+      const checkbox = document.querySelector(`#${id}`);
+      const label = checkbox?.closest('label');
+      const grid = checkbox?.closest('.batch-options');
+      const labelRect = label?.getBoundingClientRect();
+      const gridRect = grid?.getBoundingClientRect();
+      const checkboxRect = checkbox?.getBoundingClientRect();
+      return {
+        id,
+        visible: !!label && getComputedStyle(label).display !== 'none',
+        labelInsideGrid: !!(labelRect && gridRect
+          && labelRect.left >= gridRect.left && labelRect.right <= gridRect.right
+          && labelRect.top >= gridRect.top && labelRect.bottom <= gridRect.bottom),
+        checkboxInsideLabel: !!(checkboxRect && labelRect
+          && checkboxRect.left >= labelRect.left && checkboxRect.right <= labelRect.right
+          && checkboxRect.top >= labelRect.top && checkboxRect.bottom <= labelRect.bottom),
+        noTextOverflow: !!label && label.scrollWidth <= label.clientWidth + 1,
+      };
+    });
     return {
       viewportWidth: window.innerWidth,
       documentWidth: document.documentElement.scrollWidth,
@@ -82,6 +101,7 @@ async function assertGeometry(page, mode, viewport) {
         checkbox: rect(enrichCheckbox),
         text: rect(enrichText),
       },
+      kiaiControls,
       batchDownloads: [...document.querySelectorAll('.batch-item [data-batch-download]')].map(link => {
         const rect = link.getBoundingClientRect();
         const item = link.closest('.batch-item').getBoundingClientRect();
@@ -105,6 +125,16 @@ async function assertGeometry(page, mode, viewport) {
     .toEqual([]);
   expect(result.overlaps, `${mode} ${viewport.width}: same-parent controls/panels must not overlap`)
     .toEqual([]);
+  for (const control of result.kiaiControls) {
+    expect(control.visible, `${control.id} ${viewport.width}: Kiai checkbox is visible`)
+      .toBe(true);
+    expect(control.labelInsideGrid, `${control.id} ${viewport.width}: label stays inside its grid`)
+      .toBe(true);
+    expect(control.checkboxInsideLabel, `${control.id} ${viewport.width}: checkbox stays inside label`)
+      .toBe(true);
+    expect(control.noTextOverflow, `${control.id} ${viewport.width}: label text wraps without overflow`)
+      .toBe(true);
+  }
   if (mode === 'batch') {
     expect(result.batchHeading.titleInside, `${viewport.width}: batch title stays inside summary`)
       .toBe(true);
@@ -194,11 +224,17 @@ test('single and batch workspaces have zero sibling overlap at release viewports
     await page.locator('#recent').selectOption({ label: 'UI synthetic' });
     await expect(page.locator('#projectTitle')).toHaveText('UI synthetic');
     await openAllVisiblePanels(page);
+    await page.locator('#v32AutoKiai').evaluate(element => {
+      element.closest('.batch-options').classList.remove('hidden');
+    });
     await assertGeometry(page, 'single', viewport);
 
     await page.locator('[data-work-mode="batch"]').click();
     await expect(page.locator('[data-work-mode="batch"]')).toHaveAttribute('aria-selected', 'true');
     await openAllVisiblePanels(page);
+    await page.locator('#batchAutoKiai').evaluate(element => {
+      element.closest('.batch-options').classList.remove('hidden');
+    });
     await addBatchErrorAndDownloadState(page);
     await expect(page.locator('#batchDownloadPack')).toBeVisible();
     await expect(page.locator('#batchDownloadAll')).toBeVisible();

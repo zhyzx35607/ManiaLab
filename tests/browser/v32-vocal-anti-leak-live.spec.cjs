@@ -132,6 +132,29 @@ function timingRowsFromChart(text) {
   return timing;
 }
 
+function expectDefaultV32Options(payload) {
+  expect(payload).toMatchObject({
+    timing_source: 'local_timing',
+    timeshift_bias: 0.4,
+    vocal_boost_mode: 'demucs',
+    vocal_gap_fill: true,
+    pattern_composer_mode: 'ranked_composer',
+    ranked_polish_mode: 'balanced',
+    auto_kiai: true,
+    key_style: 'auto',
+    cfg_scale: 1,
+    positive_descriptors: [],
+    force_lora_descriptors: false,
+    symmetrical: false,
+    negative_filters_enabled: false,
+    star_lock_enabled: false,
+    paragraph_guard_enabled: false,
+    anti_capsule_mode: 'off',
+    motif_mode: 'off',
+    leak_radar: false,
+  });
+}
+
 test.afterEach(async ({ page }) => {
   const token = await page.locator('meta[name="manialab-token"]')
     .getAttribute('content').catch(() => null);
@@ -147,6 +170,7 @@ test('single and batch live V32 routes accept default anti-leak options and expo
   await page.goto('/');
   const token = await page.locator('meta[name="manialab-token"]').getAttribute('content');
   const headers = { 'X-ManiaLab-Token': token };
+  // Keep the Flask/API/UI path live; only V32 model inference is replaced by the fixture.
   const enabled = await page.request.post('/__fixture/enable-v32-inference', { headers });
   expect(enabled.status()).toBe(200);
   await page.reload();
@@ -171,13 +195,17 @@ test('single and batch live V32 routes accept default anti-leak options and expo
   await page.locator('#v32Generate').click();
   await expect(page.locator('#message')).toContainText('V32 候选已保存', { timeout: 60000 });
   const singlePayload = generationPayloads.find(row => row.path.endsWith('/v32-generate'))?.payload;
+  expectDefaultV32Options(singlePayload);
   expect(singlePayload).toMatchObject({
-    timeshift_bias: 0.4,
-    vocal_boost_mode: 'demucs',
-    vocal_gap_fill: true,
-    pattern_composer_mode: 'ranked_composer',
-    ranked_polish_mode: 'balanced',
-    auto_kiai: true,
+    model_variant: 'v32-mini',
+    preset: 'hybrid_adaptive',
+    generation_strategy: '7k_to_torosu',
+    difficulty: 5.5,
+    mania_column_temperature: 1,
+    torosu_density: 'dense',
+    torosu_ln_mode: 'keep',
+    metadata: { creator: 'zhyzx35607', version_suffix: '' },
+    timing_confirmed: false,
   });
   const forcedArc = await page.request.post('/__fixture/force-ranked-chorus', { headers });
   expect(forcedArc.status()).toBe(200);
@@ -225,13 +253,20 @@ test('single and batch live V32 routes accept default anti-leak options and expo
   const response = await batchResponse;
   expect(response.status()).toBe(200);
   const batchPayload = response.request().postDataJSON();
+  expectDefaultV32Options(batchPayload);
   expect(batchPayload).toMatchObject({
-    timeshift_bias: 0.4,
-    vocal_boost_mode: 'demucs',
-    vocal_gap_fill: true,
-    pattern_composer_mode: 'ranked_composer',
-    ranked_polish_mode: 'balanced',
-    auto_kiai: true,
+    engine: 'v32-mini',
+    model_variant: 'v32-mini',
+    preset: 'hybrid_adaptive',
+    generation_strategy: '7k_to_torosu',
+    difficulty: 5.5,
+    cfg_scale: 1,
+    hold_note_ratio: 0.3,
+    torosu_density: 'dense',
+    torosu_ln_mode: 'keep',
+    scribe: 'zhyzx35607',
+    version_suffix: '',
+    timing_confirmed: false,
   });
   const batchJobId = (await response.json()).id;
   await expect(page.locator('#batchStatus')).toContainText('统一生成结束：2/2 首成功', {

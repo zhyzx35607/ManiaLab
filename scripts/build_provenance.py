@@ -12,6 +12,7 @@ from scripts.worker_inventory import verify_worker_inventory
 
 V32_VOCAL_WORKER_FILES = (
     'v32_separate_vocals.py',
+    'v32_section_worker.py',
     'separate_audio.py',
     'worker_lifetime.py',
 )

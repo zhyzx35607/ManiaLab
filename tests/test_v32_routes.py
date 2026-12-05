@@ -22,7 +22,11 @@ from manialab.separation import PROFILES
 from manialab.storage import Projects as ProjectStore
 from manialab.task_service import ProjectTasks
 from manialab.v32_engine import MODEL_SPECS, V32Engine
+from manialab.v32_charts import clean_snapped_model_collisions
 from manialab.v32_routes import (
+    _dynamic_v32_sections,
+    _postprocess_generated_notes,
+    _surgical_release_handover,
     build_v32_operation,
     detect_leak_radar_bookmarks,
     register_v32_routes,
@@ -34,6 +38,208 @@ from manialab.task_errors import UserVisibleTaskError
 ROOT = Path(__file__).parents[1]
 _FAKE_TOROSU_CALLS = []
 _FAKE_LN_SHAPE_CALLS = []
+
+
+def test_dynamic_v32_sections_create_distinct_neural_mode_conditions():
+    structure = {"segments": [
+        {"start_ms": 0, "end_ms": 10000, "role": "intro"},
+        {"start_ms": 10000, "end_ms": 20000, "role": "verse"},
+        {"start_ms": 20000, "end_ms": 30000, "role": "chorus"},
+        {"start_ms": 30000, "end_ms": 35000, "role": "pre_chorus"},
+        {"start_ms": 35000, "end_ms": 40000, "role": "chorus"},
+    ]}
+    shared = {
+        "duration_ms": 40000,
+        "difficulty": 6.0,
+        "hold_note_ratio": 0.4,
+        "descriptors": ["style/clean"],
+        "lora_active": False,
+        "force_lora_descriptors": False,
+    }
+
+    ranked = _dynamic_v32_sections(
+        structure, pattern_composer_mode="ranked_composer", **shared,
+    )
+    release = _dynamic_v32_sections(
+        structure, pattern_composer_mode="release_composer", **shared,
+    )
+    raw = _dynamic_v32_sections(
+        structure, pattern_composer_mode="v32_raw", **shared,
+    )
+
+    assert [row["role"] for row in ranked] == [
+        "intro", "verse", "chorus", "pre_chorus", "final_chorus",
+    ]
+    assert ranked[0]["difficulty"] < ranked[1]["difficulty"] < ranked[2]["difficulty"]
+    assert [ranked[index]["difficulty"] for index in (1, 3, 2, 4)] == [
+        6.0, 6.25, 6.55, 6.8,
+    ]
+    assert [release[index]["difficulty"] for index in (1, 3, 2, 4)] == [
+        6.0, 6.25, 6.55, 6.8,
+    ]
+    assert ranked[0]["hold_note_ratio"] > ranked[1]["hold_note_ratio"]
+    assert [row["hold_note_ratio"] for row in ranked] == [.48, .4, .4, .4, .4]
+    assert [row["mania_column_temperature"] for row in ranked] == [.72, .8, .86, .82, .86]
+    assert [row["mania_column_temperature"] for row in release] == [.72, .8, .86, .82, .86]
+    assert ranked[-1]["difficulty"] > ranked[2]["difficulty"]
+    assert release[-1]["hold_note_ratio"] > ranked[-1]["hold_note_ratio"]
+    assert "style/LN release" in release[1]["descriptors"]
+    assert ranked[1]["descriptors"] == ["style/clean"]
+    assert raw == []
+
+    without_user_descriptors = {**shared, "descriptors": None}
+    auto_ranked = _dynamic_v32_sections(
+        structure, pattern_composer_mode="ranked_composer", **without_user_descriptors,
+    )
+    auto_release = _dynamic_v32_sections(
+        structure, pattern_composer_mode="release_composer", **without_user_descriptors,
+    )
+    assert all("descriptors" not in row for row in auto_ranked)
+    assert "style/LN release" in auto_release[1]["descriptors"]
+    assert "style/LN coordination" in auto_release[2]["descriptors"]
+    assert all("year" not in row for row in auto_release)
+    explicit_year = _dynamic_v32_sections(
+        structure,
+        pattern_composer_mode="release_composer",
+        **{**without_user_descriptors, "year": 2024},
+    )
+    assert all(row["year"] == 2024 for row in explicit_year)
+
+    vocal_structure = {"segments": [
+        {"start_ms": 0, "end_ms": 10000, "role": "verse",
+         "features": {"vocals_rms": 0.30, "total_rms": 0.40}},
+        {"start_ms": 10000, "end_ms": 20000, "role": "chorus",
+         "features": {"vocals_rms": 0.35, "total_rms": 0.45}},
+    ]}
+    vocal_release = _dynamic_v32_sections(
+        vocal_structure,
+        pattern_composer_mode="release_composer",
+        **{**shared, "duration_ms": 20000},
+    )
+    assert vocal_release[0]["hold_note_ratio"] == 0.5
+    assert "style/LN release" in vocal_release[0]["descriptors"]
+    assert "style/LN coordination" not in vocal_release[0]["descriptors"]
+    assert vocal_release[1]["hold_note_ratio"] == 0.5
+    assert "style/LN coordination" in vocal_release[1]["descriptors"]
+    assert "features" not in vocal_release[0]
+
+
+def test_dynamic_v32_sections_respect_lora_clean_prefix_and_require_multiple_sections():
+    shared = {
+        "duration_ms": 20000,
+        "difficulty": 5.0,
+        "hold_note_ratio": 0.3,
+        "pattern_composer_mode": "release_composer",
+        "descriptors": ["style/clean"],
+        "lora_active": True,
+        "force_lora_descriptors": False,
+    }
+    two_sections = {"segments": [
+        {"start_ms": 0, "end_ms": 10000, "role": "verse"},
+        {"start_ms": 10000, "end_ms": 20000, "role": "chorus"},
+    ]}
+    one_section = {"segments": [
+        {"start_ms": 0, "end_ms": 20000, "role": "verse"},
+    ]}
+
+    sections = _dynamic_v32_sections(two_sections, **shared)
+
+    assert all("descriptors" not in row and "year" not in row for row in sections)
+    assert _dynamic_v32_sections(one_section, **shared) == []
+
+
+def test_production_section_worker_falls_back_when_engine_methods_are_stubbed(monkeypatch):
+    import manialab.v32_routes as routes
+
+    engine = object.__new__(V32Engine)
+    assert routes._has_production_section_worker(engine, V32Engine) is True
+
+    monkeypatch.setattr(engine, "generate", lambda **_kwargs: {})
+    assert routes._has_production_section_worker(engine, V32Engine) is False
+
+
+def test_v32_raw_skips_surgical_handover(monkeypatch):
+    import manialab.v32_routes as routes
+
+    notes = [Note(0, 0, 0), Note(500, 900, 1)]
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("raw mode must not move notes")
+
+    monkeypatch.setattr(routes, "repair_release_handovers", forbidden)
+    unchanged, report = _surgical_release_handover(
+        notes,
+        options={"pattern_composer_mode": "v32_raw", "torosu_ln_mode": "keep",
+                 "anti_capsule_mode": "moderate"},
+        tempo={"bpm": 120.0, "offset": 0.0, "division": 12},
+        timing_points=[],
+        keycount=7,
+    )
+
+    assert unchanged == notes
+    assert report["enabled"] is False
+    assert report["reason"] == "raw_composer_mode"
+
+
+def test_v32_raw_bypasses_motifs_but_honors_explicit_capsule_mode(monkeypatch):
+    import manialab.anti_capsule as anti_capsule
+    import manialab.v32_motifs as motifs
+
+    notes = [Note(0, 0, 0), Note(500, 700, 1)]
+    calls = []
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("raw mode must not mirror or rewrite phrase lanes")
+
+    def reduce_with_selected_mode(items, _keys, *, mode):
+        calls.append(mode)
+        return list(items), {"mode": mode}
+
+    monkeypatch.setattr(motifs, "apply_motifs", forbidden)
+    monkeypatch.setattr(anti_capsule, "reduce_capsules", reduce_with_selected_mode)
+    result, report = _postprocess_generated_notes(
+        notes,
+        options={
+            "pattern_composer_mode": "v32_raw",
+            "motif_mode": "mirror",
+            "anti_capsule_mode": "moderate",
+        },
+        audio=np.zeros(100, dtype=np.float32),
+        sample_rate=22050,
+        bpm=120,
+        offset_ms=0,
+        keycount=7,
+        cancelled=lambda: False,
+    )
+
+    assert result == notes
+    assert report["motif"]["reason"] == "raw_composer_mode"
+    assert calls == ["moderate"]
+    assert report["anti_capsule"]["mode"] == "moderate"
+
+
+def test_snapped_collision_cleanup_can_preserve_true_ln_endpoints_for_surgical_pass():
+    from manialab.v32_charts import _format_sections
+
+    chart = _osu(6, notes=[
+        Note(500, 1500, 0, id="original-ln"),
+        Note(1000, 1000, 1, id="colliding-attack"),
+    ])
+    parts = sections(chart)
+    fields = parts["HitObjects"][1].split(",")
+    fields[0] = "42"
+    parts["HitObjects"][1] = ",".join(fields)
+    chart = _format_sections(parts)
+
+    cleaned, report = clean_snapped_model_collisions(
+        chart, model_keys=6, grid_step_ms=1, preserve_ln_endpoints=True,
+    )
+
+    notes = parse_osu(cleaned)["notes"]
+    assert len(notes) == 2
+    assert next(note for note in notes if note.hold).end == 1500
+    assert report["preserve_ln_endpoints"] is True
+    assert report["overlapping_ln_tails_trimmed"] == 0
 
 
 def _upstream_timing_event_times(reference_path: Path) -> list[int]:
@@ -492,7 +698,7 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
         "16 kHz mono (Mapperatorinator model input)"
     )
     assert candidate["report"]["v32"]["postprocess"]["motif"]["mode"] == "off"
-    assert candidate["report"]["v32"]["postprocess"]["anti_capsule"]["mode"] == "moderate"
+    assert candidate["report"]["v32"]["postprocess"]["anti_capsule"]["mode"] == "off"
 
     osu_response = client.get(f"/api/projects/{project_id}/export/osu")
     assert osu_response.status_code == 200, osu_response.json
@@ -1120,7 +1326,13 @@ def test_v32_golden_defaults_are_conservative_and_explicit_style_enables_cfg(rou
     assert automatic["star_lock_enabled"] is False
     assert automatic["paragraph_guard_enabled"] is False
     assert automatic["motif_mode"] == "off"
-    assert automatic["anti_capsule_mode"] == "moderate"
+    assert automatic["anti_capsule_mode"] == "off"
+
+    for mode in ("off", "moderate", "strong"):
+        selected, _ = routes._request_options(
+            {"anti_capsule_mode": mode}, route_app["engine"],
+        )
+        assert selected["anti_capsule_mode"] == mode
 
     explicit, _ = routes._request_options(
         {"key_style": "ln_release"}, route_app["engine"],
@@ -1129,6 +1341,53 @@ def test_v32_golden_defaults_are_conservative_and_explicit_style_enables_cfg(rou
     assert explicit["descriptors"] == ("style/LN release",)
     assert explicit["negative_descriptors"] is None
     assert explicit["year"] == 2024
+
+
+def test_ranked_composer_never_retries_with_hidden_strong_capsule_mode(
+    route_app, monkeypatch,
+):
+    import manialab.anti_capsule as anti_capsule
+    import manialab.v32_routes as routes
+
+    notes = [Note(1000, 1000, lane=0), Note(1200, 1200, lane=1)]
+    reducer_modes = []
+
+    def compose(source, **kwargs):
+        return list(source), {"mode": kwargs["mode"]}
+
+    def reduce(source, _keys, *, mode):
+        reducer_modes.append(mode)
+        return list(source), {"mode": mode, "pill_pairs_after": 1}
+
+    def handover(source, **_kwargs):
+        return list(source), {"lane_handover_repairs": 0, "shortened_lns": 0}
+
+    monkeypatch.setattr(routes, "compose_ranked_phrases", compose)
+    monkeypatch.setattr(routes, "repair_release_handovers", handover)
+    monkeypatch.setattr(anti_capsule, "reduce_capsules", reduce)
+
+    result, report = routes._compose_ranked_phrase_chart(
+        notes,
+        options={
+            "pattern_composer_mode": "ranked_composer",
+            "anti_capsule_mode": "moderate",
+            "torosu_ln_mode": "keep",
+        },
+        tempo={"bpm": 150, "offset": 0, "division": 12},
+        timing_points=[],
+        keycount=7,
+        stems={},
+        sample_rate=22050,
+        structure_report={},
+    )
+
+    assert result == notes
+    assert reducer_modes == ["moderate", "off"]
+    assert "strong" not in reducer_modes
+    assert report["anti_capsule"]["mode"] == "moderate"
+    assert report["final_capsule_audit"]["pill_pairs_after"] == 1
+    assert report["final_handover"]["unresolved_ln_collisions"] == 0
+    assert report["final_handover"]["lane_handover_repairs"] == 0
 
 
 def test_v32_lora_ignores_selected_tags_unless_override_is_explicit(route_app, tmp_path):
@@ -1819,7 +2078,7 @@ def test_v32_uses_mixed_rms_fallback_when_six_stem_profile_is_unavailable(
     assert status.json["separation_available"] is False
 
 
-def test_v32_4_plus_4_uses_requested_lane_layout(route_app):
+def test_v32_target_conversion_does_not_run_post_conversion_layout_rewrite(route_app):
     response = route_app["client"].post(
         f"/api/projects/{route_app['project_id']}/v32-generate",
         json={
@@ -1835,7 +2094,8 @@ def test_v32_4_plus_4_uses_requested_lane_layout(route_app):
     candidate = route_app["projects"].load(route_app["project_id"])["variants"][-1]
     assert candidate["settings"]["key_layout"] == "8k_4_4"
     assert candidate["settings"]["layout_engine"] == "beam"
-    assert candidate["report"]["v32"]["torosu"]["target_layout"]["reassigned"] is True
+    assert candidate["report"]["v32"]["postprocess"]["torosu_target_rewrite"] is False
+    assert "target_layout" not in candidate["report"]["v32"]["torosu"]
     assert _FAKE_TOROSU_CALLS[-1]["playstyle"] == "3+2+3"
 
 
