@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-05。当前版本 `v0.2.0-rc.10` Workbench（便携包外部 V32 Worker 源码镜像修复热更）。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-05。当前版本 `v0.2.0-rc.11` Workbench（修复 `generate_sections()` 漏返 `fast_decoder_loop_active` 导致单次加载后存盘 `KeyError` + 补齐日志时间戳）。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；分支 `fix/v020-rc10-portable-v32-worker-modules` 基于 `main/b612e49`（`v0.2.0-rc.9`），单一 worktree。合并后删除特性分支并保持干净 `main`。
+- 唯一开发目录 `D:\project\ManiaLab`；分支 `fix/v020-rc11-generate-sections-report-parity` 基于 `main/7f465f0`（`v0.2.0-rc.10`），单一 worktree。合并后删除特性分支并保持干净 `main`。
 - C 盘停止线 5 GiB；缓存、临时文件、pytest、Playwright、构建与真实歌曲实验均置于 D 盘忽略目录。不提交用户素材、模型或实验产物。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -89,3 +89,8 @@
 - 修复便携包 `ManiaLab.exe` 运行独立 V32 分段 Worker 时必现 `退出码 1`（`ModuleNotFoundError: No module named 'manialab.v32_column_temperature'`）的 RC8 遗留打包缺陷：将 `manialab/*.py` 与 `vendor/mapperatorinator/{__init__.py,event.py,template.osu}` 完整镜像打入 `_internal/worker_src/`，`v32_engine.py` / `v32_section_worker.py` 优先解析 `_internal/worker_src`。
 - 改进 `v32_process.py` 失败提示：退出码非零时自动附带日志末尾根因行，方便用户与开发者一眼定位问题。
 - 在 `scripts/build_windows.py` 与 `scripts/verify_portable.py` 永久加入 `_internal/worker_src` 哈希校验及独立无源码仓子进程导入验收，防止便携包 worker 缺模块回归。
+
+## 阶段 #17.2（Workbench RC 11 热修）
+
+- 修复 RC8 遗留的真实运行期 `KeyError: 'fast_decoder_loop_active'`：`V32Engine.generate_sections()` 返回结构与 `V32Engine.generate()` 完全对齐（补齐 `fast_decoder_loop_active`、结构化 `device`、`model_variant` 与全部条件元数据），并在 `v32_routes.py` 存盘处做防御性 `.get()` 读取，新增真实 `V32Engine.generate_sections()` 贯通 Flask 路由与 `.osz` 导出的端到端回归测试。
+- 为 `ManiaLab.log` 补齐精确到秒的时间戳格式，并将损坏/0 字节旧批次 JSON 降级为单行 warning，避免反复刷屏。

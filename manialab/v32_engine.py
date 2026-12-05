@@ -1277,13 +1277,43 @@ class V32Engine:
             **worker_report,
             "map": map_path,
             "log": log_path,
+            "model_variant": model_variant,
             "model_revision": MODEL_SPECS[model_variant]["revision"],
+            "worker_device": worker_report.get("device"),
+            "device": device_plan.data(),
             "device_plan": device_plan.data(),
             "elapsed_seconds": measurement["elapsed_seconds"],
             "peak_rss_bytes": measurement["peak_rss_bytes"],
             "peak_rss_mib": measurement["peak_rss_mib"],
+            "fast_decoder_loop_active": (
+                device_plan.fast_decoder_loop
+                and "disabling on 'cpu'" not in log
+                and "cuda graph capture is not supported" not in log.casefold()
+            ),
             "lora_loaded": lora_loaded,
             "lora_path": str(options["lora_path"]) if options["lora_path"] else None,
+            "descriptors": (
+                list(options["descriptors"]) if options["descriptors"] is not None else None
+            ),
+            "negative_descriptors": (
+                list(options["negative_descriptors"])
+                if options["negative_descriptors"] is not None else None
+            ),
+            "year": options["year"],
+            "key_style": options["key_style"],
+            "mapper_style": options["mapper_style"],
+            "mapper_id": options["mapper_id"],
+            "cfg_scale": options["cfg_scale"],
+            "generation_strategy": options["generation_strategy"],
+            "model_keycount": options["model_keycount"],
+            "keys": options["keys"],
+            "torosu_density": options["torosu_density"],
+            "torosu_keep_jacks": options["torosu_keep_jacks"],
+            "torosu_ln_mode": options["torosu_ln_mode"],
+            "preset": options["preset"],
+            "timing_source": options["timing_source"],
+            "timeshift_bias": options["timeshift_bias"],
+            "lookback": options["lookback"],
             "model_load_count": 1,
         }
 

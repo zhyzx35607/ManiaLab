@@ -100,7 +100,13 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8', errors='backslashreplace')
-    logging.basicConfig(filename=root / "ManiaLab.log", level=logging.INFO, encoding="utf-8")
+    logging.basicConfig(
+        filename=root / "ManiaLab.log",
+        level=logging.INFO,
+        encoding="utf-8",
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
     from manialab.server import create_app
     from waitress import create_server
     app = create_app(resources, root)
