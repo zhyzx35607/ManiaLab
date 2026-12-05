@@ -25,6 +25,14 @@ let batchResultsOnly=false;
 let singleMultiCandidateIds=[];
 const PRESET_V32_HOLD={rice_stream:.12,rice_jack:.12,hybrid_adaptive:.3,ln_focus:.55};
 const PRESET_TOROSU_DEFAULTS={rice_stream:'dense',rice_jack:'more-dense',hybrid_adaptive:'dense',ln_focus:'dense',torosu_remap:'none'};
+const DEFAULT_MAPPER_STYLES={
+  auto:{id:'auto',mapper_id:null,label:'默认平衡 · 随歌自由发挥',badge:'通用',typical_ln:'跟随上方 LN 比例',recommended_cfg:1.0,summary:'不锁定特定谱师，由 V32 旗舰底座按歌曲本身配器与你选的预设/LN 比例自由发挥。',best_for:'各类曲风通用对照',caution:''},
+  mochineko:{id:'mochineko',mapper_id:3793196,label:'Mochineko · 经典公式 Ranked（推荐）',badge:'推荐 · 公式感',typical_ln:'偏清爽 ~30%',recommended_cfg:1.6,summary:'V32 收录 409 张的顶级 Ranked 谱师。采音极准、单双押利落干净、1↔7 轨交替大锚点长条，最贴近正统公式写法。',best_for:'7K 公式打底 / 抒情流行 / 古风',caution:''},
+  syrion:{id:'syrion',mapper_id:15380643,label:'Syrion- · 进阶放手协调',badge:'进阶 · 放手面',typical_ln:'高比例 ~75–80%',recommended_cfg:1.6,summary:'V32 收录 144 张的纯正放手协调大神（零反键）。难度与密度明显抬升，对称骨架与同拍齐放丰富，耐玩度高。',best_for:'7K / 10K 进阶放手协调谱',caution:''},
+  irone_osu:{id:'irone_osu',mapper_id:10678230,label:'Irone OSU · 7K/10K 双修平衡',badge:'7K / 10K 双修',typical_ln:'中高 ~50–64%',recommended_cfg:1.6,summary:'V32 收录 286 张的 7K/10K 双修 Ranked 谱师。中高比例长条，原生 10K 下的左右对称放手编排尤为自然。',best_for:'7K/10K 平衡混合 · 尝试原生 10K',caution:'采音诠释相对自由，建议导入后重点复核人声细节。'},
+  carpihat:{id:'carpihat',mapper_id:10085090,label:'Carpihat · 极致均衡齐放 LN',badge:'高 LN · 极低纵连',typical_ln:'超高 ~85%',recommended_cfg:1.6,summary:'V32 收录 183 张的放手协调谱师。超高 LN 占比、极低纵连、近 50/50 极致左右手均衡，偏整拍双三押交替接力。',best_for:'高比例齐放面条 / 均衡协调练习',caution:'采音诠释相对自由，适合偏好密集整拍齐放的谱面。'},
+};
+let mapperStyles={...DEFAULT_MAPPER_STYLES};
 const KEY_LAYOUT_CHOICES={
   6:[['6k_3_3','6K · 3+3']],
   7:[['7k_3_1_3','7K · 3+1+3']],
@@ -73,7 +81,120 @@ function updateKeyLayoutOptions(requested){const choices=KEY_LAYOUT_CHOICES[keys
 function updateKeys(keyLayout){document.querySelectorAll('[data-key]').forEach(b=>b.classList.toggle('active',Number(b.dataset.key)===keys));$('keytag').replaceChildren(document.createTextNode(keys));const s=document.createElement('span');s.textContent='KEYS';$('keytag').append(s);updateKeyLayoutOptions(keyLayout);draw();}
 function checkedKeysets(name){return [...document.querySelectorAll(`[name="${name}"]:checked`)].map(input=>Number(input.value)).sort((a,b)=>a-b);}
 function selectOnlyKey(name,key){document.querySelectorAll(`[name="${name}"]`).forEach(input=>input.checked=Number(input.value)===key);}
-function candidateLora(v){const info=v?.report?.v32;return info?.lora_loaded?'LoRA: '+(info.lora_path?.split(/[\\/]/).filter(Boolean).at(-1)||'已挂载'):'未使用 LoRA';}
+function candidateLora(v){const info=v?.report?.v32;const mapper=info?.mapper_style_label||info?.mapper_style;const mapperPart=mapper&&mapper!=='auto'?`谱师风格：${mapper} · `:'';return mapperPart+(info?.lora_loaded?'LoRA: '+(info.lora_path?.split(/[\\/]/).filter(Boolean).at(-1)||'已挂载'):'未使用 LoRA');}
+function mapperStyleInfo(id){return mapperStyles[id]||DEFAULT_MAPPER_STYLES[id]||DEFAULT_MAPPER_STYLES.auto;}
+function syncMapperStyleOptions(items){
+  if(Array.isArray(items)&&items.length){
+    const next={...DEFAULT_MAPPER_STYLES};
+    for(const item of items)if(item?.id)next[item.id]={...(next[item.id]||{}),...item};
+    mapperStyles=next;
+    const ordered=items.filter(item=>item?.id).map(item=>[item.id,item.label||next[item.id]?.label||item.id]);
+    for(const id of ['v32MapperStyle','batchMapperStyle']){
+      const el=$(id);if(!el)continue;
+      const current=el.value||'auto';
+      options(el,ordered);
+      el.value=ordered.some(([value])=>value===current)?current:'auto';
+    }
+  }
+  renderMapperStyleCard('v32');
+  renderMapperStyleCard('batch');
+}
+function renderMapperStyleCard(prefix){
+  const select=$(`${prefix}MapperStyle`),card=$(`${prefix}MapperCard`);
+  if(!select||!card)return;
+  const info=mapperStyleInfo(select.value||'auto');
+  const engine=$(prefix==='v32'?'singleEngine':'batchEngine')?.value||'v32-mini';
+  const top=document.createElement('div');top.className='mapper-card-top';
+  const badge=document.createElement('span');badge.className='mapper-badge';badge.textContent=info.badge||'谱师风格';
+  const ln=document.createElement('span');ln.className='mapper-ln';ln.textContent=info.typical_ln||'按预设自动';
+  top.append(badge,ln);
+  const summary=document.createElement('p');summary.className='mapper-summary';summary.textContent=info.summary||'';
+  const nodes=[top,summary];
+  if(info.best_for){
+    const best=document.createElement('p');best.className='mapper-best';best.textContent=`适合：${info.best_for}`;
+    nodes.push(best);
+  }
+  if(info.caution){
+    const caution=document.createElement('p');caution.className='mapper-caution';caution.textContent=info.caution;
+    nodes.push(caution);
+  }
+  if(info.id!=='auto'&&engine==='v32-mini'){
+    const tip=document.createElement('div');tip.className='mapper-tip-row';
+    const text=document.createElement('span');text.textContent='搭配 V32 旗舰版 风格还原更佳';
+    const btn=document.createElement('button');btn.type='button';btn.className='secondary';btn.textContent='切到旗舰版';
+    btn.disabled=busy;
+    btn.onclick=()=>{
+      if(prefix==='v32'){$('singleEngine').value='v32';singleEngineTouched=true;updateSingleEngineControls();}
+      else{$('batchEngine').value='v32';batchEngineTouched=true;updateAnalysisControls();}
+    };
+    tip.append(text,btn);
+    nodes.push(tip);
+  }
+  card.replaceChildren(...nodes);
+}
+function updateWorkflowGuide(){
+  const batch=batchWorkflowSelected();
+  document.body.classList.toggle('workflow-batch',batch);
+  const v32Active=!batch&&$('singleEngine')?.value!=='traditional'&&$('mode')?.value!=='remap';
+  document.body.classList.toggle('engine-v32',v32Active);
+  const s1=$('guideStep1'),s2=$('guideStep2'),s3=$('guideStep3'),s4=$('guideStep4'),hint=$('guideHint');
+  if(!s1||!s2||!s3||!s4||!hint)return;
+  const setLabels=(labels)=>[s1,s2,s3,s4].forEach((el,idx)=>{const span=el.querySelector('span');if(span)span.textContent=labels[idx];});
+  const setActive=(activeIdx)=>{
+    [s1,s2,s3,s4].forEach((el,idx)=>{
+      el.classList.toggle('done',idx<activeIdx);
+      el.classList.toggle('active',idx===activeIdx);
+    });
+  };
+  if(batch){
+    setLabels(['选 2–20 首歌','批量测拍线','统一风格出谱','下载合集 .osz']);
+    const picked=$('batchFiles')?.files?.length||0;
+    const ready=batchReadyItems().length;
+    const generated=(batchPhase==='generation'?batchSnapshot?.items||[]:[]).filter(item=>item.status==='done'&&batchProjectId(item)&&batchCandidateIds(item).length).length;
+    if(generated>0){setActive(3);hint.textContent=`已完成 ${generated} 首！可直接点「下载合集包（单个 .osz）」或逐首下载。`;}
+    else if(ready>0){setActive(2);hint.textContent=`已测好 ${ready} 首拍线！在左侧挑好键数与谱师风格，点「统一预设并生成全部」。`;}
+    else if(picked>=2){setActive(1);hint.textContent=`已选 ${picked} 首歌！点左侧「导入并开始批量极速测拍线」自动识别每首 BPM。`;}
+    else{setActive(0);hint.textContent='批量模式：一次选择 2–20 首音频，统一选好谱师风格自动串行出谱。';}
+    return;
+  }
+  setLabels(['导入歌曲','一键测拍线','选风格出谱','下载 .osz']);
+  const hasProject=!!state;
+  const isRemap=$('mode')?.value==='remap';
+  const hasAnalysis=!!state?.analysis;
+  const hasVariant=!!variant();
+  if(!hasProject){
+    setActive(0);
+    hint.textContent='第一步：在左侧拖入一首歌曲（MP3 / WAV / FLAC），或直接点中央「选择歌曲文件开始」。';
+  }else if(!isRemap&&!hasAnalysis){
+    setActive(1);
+    hint.textContent='第二步：点击左侧「V32 极速测拍线」（1–2 秒完成），或直接填好 BPM / Offset。';
+  }else if(!hasVariant){
+    setActive(2);
+    hint.textContent=isRemap
+      ?'第三步：在右侧选好目标键数与布局，点「严格重新定轨」即可保持原谱时间转键。'
+      :'第三步：在右侧选好键数与谱师风格（新手推荐 Mochineko），点「生成 V32 谱面」。';
+  }else{
+    setActive(3);
+    hint.textContent='谱面已生成！可在上方试听预览，满意后点绿色「下载 .osz」直接拖进 osu! 开打。';
+  }
+  const emptyTitle=$('emptyTitle'),emptyDesc=$('emptyDesc'),emptyBtn=$('emptyPickBtn');
+  if(emptyTitle&&emptyDesc&&emptyBtn){
+    if(!hasProject){
+      emptyTitle.textContent='三步做出可玩的 6–10K 谱面';
+      emptyDesc.textContent='导入 MP3 / WAV / FLAC 音频，1 秒测出拍线，选一位大神谱师风格即可一键出谱。';
+      emptyBtn.textContent='选择歌曲文件开始';
+      emptyBtn.classList.remove('hidden');
+    }else if(!isRemap&&!hasAnalysis){
+      emptyTitle.textContent=`已导入「${state.title||'当前歌曲'}」`;
+      emptyDesc.textContent='下一步：点击左侧「V32 极速测拍线」自动识别 BPM 与 Offset，即可前往右侧出谱。';
+      emptyBtn.classList.add('hidden');
+    }else{
+      emptyTitle.textContent='拍线已就绪，去右侧一键出谱！';
+      emptyDesc.textContent='在右侧挑好目标键数与大神谱师风格（推荐 Mochineko / Syrion-），点击生成即可预览与导出 .osz。';
+      emptyBtn.classList.add('hidden');
+    }
+  }
+}
 function loraCompatibility(path,engine){
   if(!path||engine==='traditional')return null;
   const item=localLoras.find(candidate=>candidate.path===path);
@@ -130,6 +251,7 @@ function positiveDescriptors(prefix){
 function v32UiOptions(prefix){
   const single=prefix==='v32';
   const keyStyle=$(`${prefix}KeyStyle`)?.value||'auto';
+  const mapperStyle=$(`${prefix}MapperStyle`)?.value||'auto';
   const patternComposerMode=$(`${prefix}PatternComposerMode`)?.value||'ranked_composer';
   const hasSelectedLora=single
     ?$('singleEngine').value!=='traditional'&&!!selectedSingleLora()&&!singleLoraIssue()
@@ -142,8 +264,9 @@ function v32UiOptions(prefix){
     pattern_composer_mode:patternComposerMode,
     ranked_polish_mode:{ranked_composer:'balanced',release_composer:'release_focus',v32_raw:'off'}[patternComposerMode]||'balanced',
     auto_kiai:$(`${prefix}AutoKiai`)?.checked??true,
+    mapper_style:mapperStyle,
     key_style:keyStyle,
-    cfg_scale:effectiveV32Cfg(prefix,keyStyle),
+    cfg_scale:effectiveV32Cfg(prefix,keyStyle,mapperStyle),
     positive_descriptors:positiveDescriptors(prefix),
     force_lora_descriptors:hasSelectedLora&&!!$(`${prefix}ForceLoraDescriptors`)?.checked,
     symmetrical:!!$(`${prefix}Symmetrical`)?.checked,
@@ -160,16 +283,19 @@ function renderSingleTimingSource(){
   confirmed.closest('label')?.classList.toggle('hidden',isV32);
   $('timingConfirmText').textContent='我已试听并确认当前拍线';
 }
-function effectiveV32Cfg(prefix,keyStyle){
+function effectiveV32Cfg(prefix,keyStyle,mapperStyle=$(`${prefix}MapperStyle`)?.value||'auto'){
   const id=prefix==='v32'?'v32CfgScale':'batchCfgScale';
   const touched=prefix==='v32'?singleCfgTouched:batchCfgTouched;
-  return touched?Number($(id).value):keyStyle==='auto'?1.0:1.5;
+  if(touched)return Number($(id).value);
+  if(mapperStyle&&mapperStyle!=='auto')return mapperStyleInfo(mapperStyle).recommended_cfg??1.6;
+  return keyStyle==='auto'?1.0:1.5;
 }
 function syncV32CfgDefault(prefix){
   const touched=prefix==='v32'?singleCfgTouched:batchCfgTouched;
   if(touched)return;
   const keyStyle=$(`${prefix}KeyStyle`)?.value||'auto';
-  $(`${prefix}CfgScale`).value=keyStyle==='auto'?'1.0':'1.5';
+  const mapperStyle=$(`${prefix}MapperStyle`)?.value||'auto';
+  $(`${prefix}CfgScale`).value=effectiveV32Cfg(prefix,keyStyle,mapperStyle).toFixed(1);
 }
 function candidateExportUrl(kind,v){
   return `/api/projects/${state.id}/export/${kind}?candidate_id=${encodeURIComponent(v?.candidate_id||'')}`;
@@ -335,7 +461,7 @@ function loadState(s,{newAudioProject=false}={}){
   setSettings(newAudioProject&&s.mode==='audio'&&(!Array.isArray(s.variants)||s.variants.length===0)
     ?{...s.settings,...GENERATION_PRESETS.hybrid_adaptive}
     :s.settings);
-  $('projectTitle').textContent=s.title;$('projectSub').textContent=s.mode==='remap'?`已导入 ${s.input_keys}K 原谱 · ${s.input_notes.length} 个物件`:'本地音频项目 · 先检查采音，再调整编排';updateMetadataControls();
+  $('projectTitle').textContent=s.title;$('projectSub').textContent=s.mode==='remap'?`已导入 ${s.input_keys}K 原谱 · ${s.input_notes.length} 个物件`:'本地音频项目 · 核对拍线后，在右侧选谱师风格一键出谱';updateMetadataControls();
   $('mode').value=s.mode;
   if(s.mode==='remap')$('singleEngine').value='traditional';
   updateSingleEngineControls();
@@ -359,13 +485,13 @@ function loadState(s,{newAudioProject=false}={}){
   renderTimingLocations();
   $('planText').textContent=s.plan?.explanation||'';
   const ref=s.reference_style;$('referenceStyleInfo').textContent=ref?`${ref.title} · ${ref.keys}K · LN ${(ref.ln_ratio*100).toFixed(1)}% · 中位长度 ${ref.ln_duration_ms['50']||0} ms · 峰值 ${ref.peak_nps} 物件/秒。${ref.warnings.join(' ')} ${ref.notice}`:'不复制原谱音符或时间，也不保证相同手感。';
-  options($('variants'),s.variants.length?s.variants.map((v,i)=>{const origin=generationOrigin(v),lora=v.report?.v32?(v.report.v32.lora_loaded?' · LoRA '+(v.report.v32.lora_path?.split(/[\\/]/).filter(Boolean).at(-1)||'已挂载'):' · base（未使用 LoRA）'):'';return [i,`候选 ${i+1} · ${v.settings.keys}K · seed ${v.settings.seed} · ${v.notes.length} 物件${lora}${v.region?' · 局部':origin==='regional'?' · 编辑自局部候选':origin==='unknown'?' · 来源未知':''}${v.edits?.length?' · 已修正 '+v.edits.length+' 次':''}`];}):[['','尚未生成']]);$('variants').value=s.active;
+  options($('variants'),s.variants.length?s.variants.map((v,i)=>{const origin=generationOrigin(v),mapper=v.report?.v32?.mapper_style,mapperTag=mapper&&mapper!=='auto'?` · ${mapperStyleInfo(mapper).label?.split('·')[0]?.trim()||mapper}`:'',lora=v.report?.v32?(v.report.v32.lora_loaded?' · LoRA '+(v.report.v32.lora_path?.split(/[\\/]/).filter(Boolean).at(-1)||'已挂载'):' · base（未使用 LoRA）'):'';return [i,`候选 ${i+1} · ${v.settings.keys}K${mapperTag} · seed ${v.settings.seed} · ${v.notes.length} 物件${lora}${v.region?' · 局部':origin==='regional'?' · 编辑自局部候选':origin==='unknown'?' · 来源未知':''}${v.edits?.length?' · 已修正 '+v.edits.length+' 次':''}`];}):[['','尚未生成']]);$('variants').value=s.active;
   setPlaybackSource(changed);updateAudioStatus();
   $('exportOsz').title=s.audio?'':'请导入配套音频后导出谱包';
   $('metadataEditor').classList.toggle('hidden',!s);
   if(s)loadMetadata(s.id);
   const report=v?.report;const vals=report?[report.notes,`${(report.ln_ratio*100).toFixed(1)}%`,report.max_held,`${(report.longest_ln_ms/1000).toFixed(2)}s`]:['—','—','—','—'];document.querySelectorAll('.metrics strong').forEach((e,i)=>e.textContent=vals[i]);
-  selected=null;$('inspector').textContent='点击音符查看起止时间与来源。';window.resetWaveDetail?.();setMode();updateGridStatus();renderReview();window.renderLNDesign?.();window.renderNoteEditor?.();window.renderRecommendations?.();window.renderStructure?.();window.renderProvidedStems?.();window.renderPianoDetector?.();window.renderInstrumentDetector?.();window.renderGuitarDetector?.();draw();updateChartPreview();refreshRecent();
+  selected=null;$('inspector').textContent='点击音符查看起止时间与来源。';window.resetWaveDetail?.();setMode();updateGridStatus();renderReview();window.renderLNDesign?.();window.renderNoteEditor?.();window.renderRecommendations?.();window.renderStructure?.();window.renderProvidedStems?.();window.renderPianoDetector?.();window.renderInstrumentDetector?.();window.renderGuitarDetector?.();draw();updateChartPreview();updateWorkflowGuide();refreshRecent();
 }
 function updateGridStatus(){
   const v=variant(),audioMode=v?.mode==='audio';
@@ -464,6 +590,7 @@ async function refreshRecent(){
   $('engineStatus').textContent=status.engine?.installed?`运行环境已就绪 · ${status.engine.model_downloaded?'模型权重已下载':'模型权重将在首次生成时下载'}`:mapperInstallAvailable?'原模型未安装 · 不影响基础采音与定轨':'当前便携配置不含原模型安装器 · 不影响基础采音与定轨';
   v32EngineStatus=status.engine?.v32_engine??status.v32_engine??null;
   v32GenerateAvailable=!!v32EngineStatus?.available;
+  syncMapperStyleOptions(v32EngineStatus?.mapper_styles);
   if(!singleEngineTouched){
     $('singleEngine').value=v32GenerateAvailable?'v32-mini':'traditional';
     updateSingleEngineControls();
@@ -509,6 +636,8 @@ function updateGenerationButtons(){
   $('generate').disabled=$('another').disabled=blocked||!!issue||needsFullAnalysis||(!remap&&engine!=='traditional'&&!v32GenerateAvailable);
   $('regenerate').disabled=blocked||!!issue||needsFullAnalysis;
   $('v32Generate').disabled=blocked||remap||!!issue||!v32GenerateAvailable;
+  renderMapperStyleCard('v32');
+  updateWorkflowGuide();
 }
 function setLocalLoraOptions(items){
   localLoras=items;
@@ -538,7 +667,7 @@ function updateMetadataControls(){
 function setBusy(value){
   if(value)projectLoadRequest++;
   busy=value;
-  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchCompleteAnalysis','batchDivision','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchTimingSource','batchTimeshiftBias','batchVocalBoostMode','batchVocalGapFill','batchPatternComposerMode','batchAutoKiai','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32TimingSource','v32TimeshiftBias','v32VocalBoostMode','v32VocalGapFill','v32PatternComposerMode','v32AutoKiai','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32ForceLoraDescriptors','batchForceLoraDescriptors','v32Generate','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine','starLockEnabled','batchStarLockEnabled','paragraphGuardEnabled','batchParagraphGuardEnabled','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
+  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchCompleteAnalysis','batchDivision','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchTimingSource','batchTimeshiftBias','batchVocalBoostMode','batchVocalGapFill','batchPatternComposerMode','batchAutoKiai','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32TimingSource','v32TimeshiftBias','v32VocalBoostMode','v32VocalGapFill','v32PatternComposerMode','v32AutoKiai','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32ForceLoraDescriptors','batchForceLoraDescriptors','v32Generate','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine','starLockEnabled','batchStarLockEnabled','paragraphGuardEnabled','batchParagraphGuardEnabled','v32MapperStyle','batchMapperStyle','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
   $('engineInstall').disabled=value||!mapperInstallAvailable;$('engineGenerate').disabled=value||!mapperGenerateAvailable;
   $('v32Install').disabled=value||!v32EngineStatus?.install_available||(
     !!v32EngineStatus?.runtime_available&&!v32EngineStatus?.runtime_needs_cuda
@@ -598,9 +727,9 @@ function updateAnalysisControls(){
   const fast=batch?$('batchEngine').value!=='traditional':$('singleEngine').value!=='traditional';
   const fastAnalysis=fastTimingOnly();
   document.querySelectorAll('.v32-native-controls').forEach(element=>element.classList.toggle('hidden',!fast));
-  for(const id of ['v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','starLockEnabled','paragraphGuardEnabled'])
+  for(const id of ['v32MapperStyle','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','starLockEnabled','paragraphGuardEnabled'])
     setV32OnlyOptionVisibility(id,fast);
-  for(const id of ['batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters','batchStarLockEnabled','batchParagraphGuardEnabled'])
+  for(const id of ['batchMapperStyle','batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters','batchStarLockEnabled','batchParagraphGuardEnabled'])
     setV32OnlyOptionVisibility(id,fast);
   $('analysisEngine').closest('.field').classList.toggle('hidden',fast);
   $('separationStatus').classList.toggle('hidden',fast);
@@ -642,6 +771,7 @@ function updateBatchAvailability(){
   else if(count>20)summary.textContent='已选择 '+count+' 首；最多处理 20 首，请减少选择。';
   else if(totalBytes>maxBytes)summary.textContent='总文件大小超过 10 GiB，请减少选择。';
   else summary.textContent='已选择 '+count+' 首 · '+(totalBytes/1024/1024).toFixed(1)+' MB · 最多同时分析 2 首。';
+  updateWorkflowGuide();
 }
 function batchReadyItems(){
   return (batchAnalysisSnapshot?.items||[]).filter(item=>item.status==='done'&&(item.project||item.project_id));
@@ -735,6 +865,8 @@ function updateBatchControls(){
   const batchMode=batchWorkflowSelected();
   $('batchTraditionalSettings').classList.toggle('hidden',$('batchEngine').value!=='traditional'||!batchMode);
   $('batchDensityOut').textContent=$('batchDensity').value;
+  renderMapperStyleCard('batch');
+  updateWorkflowGuide();
 }
 async function batchUnstableTimingTitles(items){
   const projects=await Promise.all(items.map(item=>api('/api/projects/'+encodeURIComponent(item.project||item.project_id))));
@@ -887,7 +1019,7 @@ function setWorkflowMode(mode){
   panel.hidden=!batch;
   if(batch)panel.open=true;
   if(!batch)panel.open=false;
-  $('batchFiles').disabled=busy;updateAnalysisControls();updateGenerationButtons();updateBatchControls();
+  $('batchFiles').disabled=busy;updateAnalysisControls();updateGenerationButtons();updateBatchControls();updateWorkflowGuide();
 }
 function moveLegacyToolPanels(){
   const target=$('legacyDynamicTools'),anchor=$('analysisEngine')?.closest('label');
@@ -943,6 +1075,9 @@ function updateSingleEngineControls(){
   updateAnalysisControls();
   updateLoraEffectiveStatus();
   updateGenerationButtons();
+  const isTraditional=$('singleEngine').value==='traditional',remap=$('mode').value==='remap';
+  $('structurePanel')?.classList.toggle('hidden',remap||(!state&&!isTraditional));
+  $('recommendationPanel')?.classList.toggle('hidden',remap||(!state&&!isTraditional));
 }
 function renderBatchStatus(snapshot){
   batchSnapshot=snapshot;
@@ -1201,7 +1336,7 @@ async function runBatchGeneration(){
     generation_strategy:$('batchStrategy').value,
     density:Number($('batchDensity').value),torosu_density:$('batchTorosuDensity').value,
     torosu_ln_mode:$('batchTorosuLnMode').value,
-    difficulty:Number($('batchDifficulty').value),cfg_scale:effectiveV32Cfg('batch',$('batchKeyStyle').value),hold_note_ratio:Number($('batchHoldRatio').value),
+    difficulty:Number($('batchDifficulty').value),cfg_scale:effectiveV32Cfg('batch',$('batchKeyStyle').value,$('batchMapperStyle')?.value||'auto'),hold_note_ratio:Number($('batchHoldRatio').value),
     anti_capsule_mode:$('batchAntiCapsuleMode').value,motif_mode:$('batchMotifMode').value,
     leak_radar:$('batchLeakRadar').checked,
     lora_path:$('batchLoraPath').value.trim()||$('batchLora').value||null,
@@ -1257,7 +1392,7 @@ async function generate(region){
     const result=await runJob('v32-generate',{
       preset:v32Preset,keys:primaryKeys,keysets,key_layout:primaryLayout,bpm:Number($('bpm').value),
       offset:Number($('offset').value),division:Number($('division').value),
-      audio_shift_ms:clockShift(),difficulty:Number($('v32Difficulty').value),cfg_scale:effectiveV32Cfg('v32',$('v32KeyStyle').value),
+      audio_shift_ms:clockShift(),difficulty:Number($('v32Difficulty').value),cfg_scale:effectiveV32Cfg('v32',$('v32KeyStyle').value,$('v32MapperStyle')?.value||'auto'),
       model_variant:engine,generation_strategy:$('v32Strategy').value,
       hold_note_ratio:Number($('v32HoldRatio').value),
       mania_column_temperature:Number($('v32Temperature').value),
@@ -1425,6 +1560,9 @@ for(const id of ['batchKeyStyle','batchPositiveRepetition','batchPositiveClean',
   $(id)?.addEventListener('change',updateBatchControls);
 $('v32KeyStyle')?.addEventListener('change',()=>syncV32CfgDefault('v32'));
 $('batchKeyStyle')?.addEventListener('change',()=>syncV32CfgDefault('batch'));
+$('v32MapperStyle')?.addEventListener('change',()=>{syncV32CfgDefault('v32');renderMapperStyleCard('v32');updateGenerationButtons();});
+$('batchMapperStyle')?.addEventListener('change',()=>{syncV32CfgDefault('batch');renderMapperStyleCard('batch');updateBatchControls();});
+$('emptyPickBtn')?.addEventListener('click',()=>$('files').click());
 $('v32Model').onchange=()=>{$('singleEngine').value=$('v32Model').value;singleEngineTouched=true;updateSingleEngineControls();};
 $('v32LoraSelect').onchange=()=>{if($('v32LoraSelect').value)$('v32LoraPath').value='';updateLoraEffectiveStatus();};
 $('v32LoraPath').oninput=updateLoraEffectiveStatus;
@@ -1596,4 +1734,4 @@ async function audition(mode,compare=false){
 $('auditionA').onclick=guarded(()=>audition('beats'));$('auditionB').onclick=guarded(()=>audition('beats',true));
 $('auditionChart').onclick=guarded(()=>audition('chart'));$('auditionEvidence').onclick=guarded(()=>audition('evidence'));
 audio.addEventListener('play',()=>{$('auditionAudio').pause();});
-updateOutputs();updateV32Outputs();window.addEventListener('DOMContentLoaded',guarded(refreshRecent),{once:true});draw();requestAnimationFrame(tick);
+updateOutputs();updateV32Outputs();syncMapperStyleOptions();updateWorkflowGuide();window.addEventListener('DOMContentLoaded',guarded(refreshRecent),{once:true});draw();requestAnimationFrame(tick);

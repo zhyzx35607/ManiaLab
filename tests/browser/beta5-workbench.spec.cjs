@@ -30,7 +30,7 @@ test('legacy CPU tools are collected under one collapsed footer and diagnostics 
 
   await expect(page.locator('.left .section-title .step')).toHaveText(['01', '02']);
   await expect(page.locator('.right .section-title .step')).toHaveText(['03']);
-  await expect(page.locator('.right h2')).toContainText('V32 / LoRA');
+  await expect(page.locator('.right h2')).toContainText('V32');
   expect(await page.locator('#legacyTools').evaluate(node => node.open)).toBe(false);
   expect(await page.locator('#singleTraditionalSettings').evaluate(node => !!node.closest('#legacyTools'))).toBe(true);
   await expect(page.locator('#referenceStyleFile').locator('xpath=ancestor::details[1]'))
@@ -76,6 +76,7 @@ test('a V32 LoRA mismatch blocks generation until the matching engine is selecte
   await page.locator('#recent').selectOption({ label: 'UI synthetic' });
   await expect(page.locator('#projectTitle')).toHaveText('UI synthetic');
   await page.locator('.v32-panel').evaluate(node => { node.open = true; });
+  await page.locator('#v32AdvancedControls > summary').click();
   await page.locator('#singleLoraAdvanced > summary').click();
   await expect(page.locator('#v32LoraSelect option[value="assets/lora/full-adapter"]')).toHaveCount(1);
 
@@ -98,6 +99,7 @@ test('custom LoRA paths require a manifest check and follow the selected base', 
   await page.goto('/');
   await page.locator('#recent').selectOption({ label: 'UI synthetic' });
   await page.locator('.v32-panel').evaluate(node => { node.open = true; });
+  await page.locator('#v32AdvancedControls > summary').click();
   await page.locator('#singleLoraAdvanced > summary').click();
   await page.locator('#v32Model').selectOption('v32');
   await page.locator('#v32LoraPath').fill('custom/unlisted-adapter');
@@ -178,6 +180,7 @@ test('batch V32 preflights LoRA compatibility and forwards pattern controls', as
   await expect(page.locator('#batchDivision')).toHaveValue('12');
 
   await page.locator('#batchEngine').selectOption('v32');
+  await page.locator('#batchAdvancedV32 > summary').click();
   await page.locator('#batchLoraAdvanced > summary').click();
   await page.locator('#batchLora').selectOption('assets/lora/mini-adapter');
   await expect(page.locator('#batchLoraStatus')).toContainText('LoRA 底座为 v32-mini');

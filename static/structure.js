@@ -1,6 +1,6 @@
 'use strict';
 const structurePanel=document.createElement('details');
-structurePanel.id='structurePanel';structurePanel.className='review-panel';structurePanel.open=true;
+structurePanel.id='structurePanel';structurePanel.className='review-panel';structurePanel.open=false;
 const structureTitle=document.createElement('summary');structureTitle.textContent='先规划音乐 · 段落与声部表达';
 const structureInfo=document.createElement('p');structureInfo.className='muted compact';
 const structureActions=document.createElement('div');structureActions.className='structure-actions';
@@ -16,7 +16,7 @@ const structureRows=document.createElement('div');structureRows.id='structureRow
 const expressionAudit=document.createElement('div');expressionAudit.id='expressionAudit';
 structureActions.append(sectionDetect,bookmarkImport,kiaiImport,sectionSave,expressionAuto,expressionSave);
 structurePanel.append(structureTitle,structureInfo,boundaryLabel,structureActions,structureRows,expressionAudit);
-document.querySelector('article .project-head').after(structurePanel);
+(document.querySelector('article .tools-divider')||document.querySelector('article .project-head')).after(structurePanel);
 let expressionDraft=null;
 const sourceNames={mix:'混音（未分轨）',vocals:'人声',drums:'鼓 / 打击',bass:'贝斯',other:'其余伴奏',piano:'钢琴',guitar:'吉他'};
 const omissionNames={weak_detection:'检测较弱',voice_not_selected:'本段未采或声部静音',represented_by_phrase:'已由连续乐句表示',represented_by_chord:'该声部在同拍位置已用较少层数表示',phrase_not_selected:'所属连续乐句未被保留',group_capacity_or_density:'完整音组超出密度或占轨预算',duplicate_pitch:'同声部同音高量化合排'};
@@ -103,7 +103,11 @@ window.lockStructure=()=>{
   $('phrase_ln').title=planned?'请在本段启用连续人声乐句后设置选取比例':'';
 };
 window.renderStructure=()=>{
-  structurePanel.classList.toggle('hidden',$('mode').value==='remap');
+  const isTraditional=$('singleEngine')?.value==='traditional';
+  const showStructure=$('mode').value!=='remap'&&(!!state?.analysis?.structure||(!!state?.analysis&&!fastTimingOnly()&&isTraditional));
+  structurePanel.classList.toggle('hidden',$('mode').value==='remap'||(!state&&!isTraditional));
+  if(showStructure)structurePanel.open=true;
+  else if(!state)structurePanel.open=false;
   structureRows.replaceChildren();expressionAudit.replaceChildren();expressionDraft=null;
   const structure=state?.analysis?.structure;
   structureInfo.textContent=structure?`${structure.segments.length} 段。${structure.notice||''} 保存声部方案后按段执行；自动方案会随全局偏好更新。${state?.expression?.notice||'LN 数值不强制凑比例。'}`:

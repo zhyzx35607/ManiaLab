@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-05。当前工单为阶段 #16，目标版本 `v0.2.0-rc.8` Workbench。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-05。当前版本 `v0.2.0-rc.9` Workbench（阶段 #17：大神谱师风格、RC8 采样/断片修复与 2.0 UI 新手引导大重做）。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；阶段 #16 基于 `main/90a126a` 的唯一分支 `feat/v020-rc8-single-load-surgical`，单一 worktree。合并后删除分支并保持干净 `main`。
+- 唯一开发目录 `D:\project\ManiaLab`；分支 `feat/v020-rc9-ui-redesign-mapper-styles` 基于 `main/edf2260`（`v0.2.0-rc.8`），单一 worktree。合并后删除特性分支并保持干净 `main`。
 - C 盘停止线 5 GiB；缓存、临时文件、pytest、Playwright、构建与真实歌曲实验均置于 D 盘忽略目录。不提交用户素材、模型或实验产物。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -76,3 +76,10 @@
 - 本机 Workbench 便携构建通过：`workspace_exp/rc8-real-music-20261204/portable-builds-final/rc8-final-20261205/release/ManiaLab-0.2.0-rc.8-windows-x64-workbench.zip`，`131,595,166` bytes，SHA-256 `566f3d07ea4b2e076c5236435f9b229282d83212dc476ec4144dbac684079582`；ZIP 含单次加载 Worker、Torosu CLI、FFmpeg、V32 按需安装器，不含 Demucs 权重。离线 EXE 校验与独立关停校验均通过。
 - 最终 A/B `.osz`：`workspace_exp/rc8-real-music-20261204/final-reassembly-20261205-160214/Tan Gu Zhi RC8 final 60s A-B.osz`，`3,233,411` bytes，6 图；ZIP CRC 通过，音频 SHA-256 与原 MP3 均为 `4def832f0f2737ee360b592e9db83521cce1693f40580ca68bf9e3faf5c0a00b`。硬门禁全过；真实音乐质量仍待用户 osu! 实打。
 - 当前仍为唯一 worktree / 分支 `feat/v020-rc8-single-load-surgical`，尚未提交或创建 PR；下一步等待 PR Windows CI 全绿后合入 `main`，再打 `v0.2.0-rc.8` tag、等待 tag CI 后发布仅含 Workbench ZIP 与 SHA256SUMS.txt 的 Pre-Release。
+
+## 阶段 #17（Workbench RC 9）
+
+- 接入用户实测通过的 4 位 V32 旗舰谱师风格（`Mochineko` / `Syrion-` / `Irone OSU` / `Carpihat`，含 `auto` 默认），纯正 `mapper_id` + 自动默认 `CFG 1.6`（不注入冲突标签），单曲/批量/续跑与导出 `Version` 字段全贯通；并在 UI 卡片与指南中如实标注每位谱师特色与 `Irone OSU`/`Carpihat` 采音诠释偏自由的提醒。
+- 修复 RC8 两个真实问题：默认关闭劫持原版 `top_p`/`top_k` 的 `v32_column_temperature` 补丁；升级 `detect_abnormal_dropouts` 与 `splice_inpainted_segment` 以识别并裁切遮蔽 `>=3.5s` 无起音黑洞的单条长幽灵 LN。
+- 全面重做 2.0 UI 与新手引导：顶部实时 4 步进度条、移走霸屏的老 1.0 段落/建议面板到可选进阶区、右侧从 35 个参数精简为核心 6 项 + 默认折叠高级抽屉、实时谱师特色卡与一键切旗舰版提示、上提 `.osz` 主导出栏、宽敞 20 首批量双栏视图，以及重写 2.0 新手指南弹窗。
+- 全量 pytest `3125 passed, 88 skipped, 1 warning`；全量 Playwright `121 passed`（含新增 `ui-onboarding-mapper-styles.spec.cjs` 及 `1440×900` / `1280×800` 双视口零重叠几何验证）。

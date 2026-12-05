@@ -50,6 +50,7 @@ async function openV32Project(page, { canInstall = false, separationAvailable = 
 
 test('V32 controls submit the selected model and generation settings through the task queue', async ({ page }) => {
   const projectId = await openV32Project(page);
+  await page.locator('#v32AdvancedControls > summary').click();
   await page.locator('#v32TimingSource').selectOption('local_timing');
   await expect(page.locator('#timingConfirmed')).not.toBeChecked();
   await expect(page.locator('#v32SafetyFilters')).not.toBeChecked();
@@ -101,6 +102,7 @@ test('V32 controls submit the selected model and generation settings through the
     anti_capsule_mode: 'off',
     motif_mode: 'off',
     leak_radar: false,
+    mapper_style: 'auto',
     key_style: 'auto',
     timing_source: 'local_timing',
     timeshift_bias: 0.4,

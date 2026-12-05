@@ -204,6 +204,19 @@ def _v32_version(variant, notes, preset, suffix):
             ), None)
     if style_name:
         pieces.insert(3, style_name)
+    mapper_style = details.get('mapper_style')
+    mapper_id = details.get('mapper_id')
+    if (isinstance(mapper_style, str) and mapper_style not in ('', 'auto')) or mapper_id is not None:
+        from .v32_mappers import resolve_v32_mapper_style
+        try:
+            mapper_tag = resolve_v32_mapper_style(
+                mapper_style if mapper_style != 'custom' else None,
+                mapper_id if isinstance(mapper_id, int) else None,
+            ).get('short_tag')
+        except ValueError:
+            mapper_tag = None
+        if mapper_tag:
+            pieces.insert(3, _text(mapper_tag, 20))
     torosu = details.get('torosu') if isinstance(details.get('torosu'), dict) else {}
     density = torosu.get('density') or (variant.get('settings') or {}).get('torosu_density')
     if density and density != 'none':

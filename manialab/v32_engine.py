@@ -16,6 +16,7 @@ from .v32_process import run_owned_command
 from .v32_runtime import V32Runtime
 from .task_errors import UserVisibleTaskError
 from .v32_descriptors import build_v32_descriptors, hydra_descriptor_list
+from .v32_mappers import list_v32_mapper_styles, resolve_v32_mapper_style
 
 
 MODEL_SPECS = {
@@ -363,6 +364,7 @@ class V32Engine:
             "device_override_error": device_error,
             "device": device,
             "models": models,
+            "mapper_styles": list_v32_mapper_styles(),
             "lora": {
                 "loaded": self._last_lora_loaded,
                 "path": self._last_lora_path,
@@ -396,10 +398,16 @@ class V32Engine:
         timing_source: str = "manual",
         timeshift_bias: float = 0.4,
         lookback: float | None = None,
+        mapper_style: str = "auto",
+        mapper_id: int | None = None,
     ) -> dict:
         V32Engine._model_spec(model_variant)
+        resolved_mapper = resolve_v32_mapper_style(mapper_style, mapper_id)
         if cfg_scale is None:
-            cfg_scale = 1.0 if key_style == "auto" else 1.5
+            if resolved_mapper["mapper_id"] is not None:
+                cfg_scale = resolved_mapper["recommended_cfg"] or 1.6
+            else:
+                cfg_scale = 1.0 if key_style == "auto" else 1.5
         if type(keys) is not int or keys not in range(6, 11):
             raise ValueError("目标键数必须为 6–10")
         if generation_strategy not in (
@@ -533,6 +541,8 @@ class V32Engine:
             "timing_source": timing_source,
             "timeshift_bias": float(timeshift_bias),
             "lookback": float(lookback) if lookback is not None else None,
+            "mapper_style": resolved_mapper["mapper_style"],
+            "mapper_id": resolved_mapper["mapper_id"],
         }
 
     def build_command(
@@ -567,10 +577,16 @@ class V32Engine:
         auto_timing_fallback: bool = False,
         timeshift_bias: float = 0.4,
         lookback: float | None = None,
+        mapper_style: str = "auto",
+        mapper_id: int | None = None,
     ) -> list[str]:
         spec = self._model_spec(model_variant)
+        resolved_mapper = resolve_v32_mapper_style(mapper_style, mapper_id)
         if cfg_scale is None:
-            cfg_scale = 1.0 if key_style == "auto" else 1.5
+            if resolved_mapper["mapper_id"] is not None:
+                cfg_scale = resolved_mapper["recommended_cfg"] or 1.6
+            else:
+                cfg_scale = 1.0 if key_style == "auto" else 1.5
         if type(keycount) is not int or keycount not in range(6, 11):
             raise ValueError("Mapperatorinator V32 键数必须为 6–10")
         if type(start_ms) is not int or start_ms < 0:
@@ -680,6 +696,8 @@ class V32Engine:
         ]
         if year is not None:
             command.append(f"year={year}")
+        if resolved_mapper["mapper_id"] is not None:
+            command.append(f"mapper_id={resolved_mapper['mapper_id']}")
         if descriptor_arg is not None:
             command.append(f"descriptors={descriptor_arg}")
         if negative_descriptor_arg is not None:
@@ -949,13 +967,15 @@ class V32Engine:
         force_lora_descriptors: bool = False,
         timeshift_bias: float = 0.4,
         lookback: float | None = None,
+        mapper_style: str = "auto",
+        mapper_id: int | None = None,
     ) -> dict:
         """Generate a local-timing multi-section chart in one model-owning worker.
 
         Each section is a mapping with ``start_ms``, ``end_ms``, ``role`` and
         optional per-section ``difficulty``, ``hold_note_ratio``,
         ``mania_column_temperature``, ``descriptors``,
-        ``negative_descriptors``, ``year`` and ``cfg_scale`` values.
+        ``negative_descriptors``, ``year``, ``mapper_id`` and ``cfg_scale`` values.
         """
         if not isinstance(sections, list) or not sections:
             raise ValueError("单次加载推理至少需要 1 个 section")
@@ -983,6 +1003,8 @@ class V32Engine:
             timing_source="local_timing",
             timeshift_bias=timeshift_bias,
             lookback=lookback,
+            mapper_style=mapper_style,
+            mapper_id=mapper_id,
         )
         if additional_passes is None:
             additional_passes = []
@@ -1139,6 +1161,8 @@ class V32Engine:
             timing_source="manual",
             timeshift_bias=options["timeshift_bias"],
             lookback=options["lookback"],
+            mapper_style=options["mapper_style"],
+            mapper_id=options["mapper_id"],
         )
         config_name = base_command[3]
         overrides = [
@@ -1297,6 +1321,8 @@ class V32Engine:
         auto_timing_fallback: bool = False,
         timeshift_bias: float = 0.4,
         lookback: float | None = None,
+        mapper_style: str = "auto",
+        mapper_id: int | None = None,
     ) -> dict:
         if generation_strategy is None:
             generation_strategy = "native"
@@ -1326,6 +1352,8 @@ class V32Engine:
             timing_source=timing_source,
             timeshift_bias=timeshift_bias,
             lookback=lookback,
+            mapper_style=mapper_style,
+            mapper_id=mapper_id,
         )
         if not (self.mapper_repo / "inference.py").is_file():
             raise UserVisibleTaskError(
@@ -1377,6 +1405,8 @@ class V32Engine:
             auto_timing_fallback=auto_timing_fallback,
             timeshift_bias=options["timeshift_bias"],
             lookback=options["lookback"],
+            mapper_style=options["mapper_style"],
+            mapper_id=options["mapper_id"],
         )
         env = self._runtime_environment(create=True)
         env.update(
@@ -1442,6 +1472,8 @@ class V32Engine:
             ),
             "year": options["year"],
             "key_style": options["key_style"],
+            "mapper_style": options["mapper_style"],
+            "mapper_id": options["mapper_id"],
             "cfg_scale": options["cfg_scale"],
             "generation_strategy": options["generation_strategy"],
             "model_keycount": options["model_keycount"],

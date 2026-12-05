@@ -418,6 +418,60 @@ def detect_abnormal_dropouts(
             # Overlapping/contained objects do not create separate gaps.
             previous = max((previous, following), key=lambda note: note.end)
             cursor_end = max(cursor_end, following.end)
+
+    # Also detect long onset-free spans (>= max(min_gap_ms, 3500ms)) where a
+    # single phantom long note stretches across high-energy audio with zero new
+    # attacks, fooling note-end gap detection.
+    onset_gap_floor = max(min_gap_ms, 3500)
+    unique_starts = sorted({note.start for note in ordered})
+    for left_start, right_start in zip(unique_starts, unique_starts[1:]):
+        if right_start - left_start < onset_gap_floor:
+            continue
+        core_start = min(duration_ms, left_start + 400)
+        core_end = min(duration_ms, right_start)
+        gap_ms = core_end - core_start
+        if gap_ms < min_gap_ms:
+            continue
+        if any(
+            not (existing["core_end_ms"] <= core_start or existing["core_start_ms"] >= core_end)
+            for existing in gaps
+        ):
+            continue
+        covering_holds = [
+            note for note in ordered
+            if note.hold and note.start <= left_start and note.end > core_start
+        ]
+        # Only flag if at most 1 lonely hold spans across the onset-free region
+        # (multi-lane sustained chord holds are intentional, not model collapse).
+        if len(covering_holds) != 1:
+            continue
+        left = max(0, round(core_start * rate / 1000))
+        right = min(len(audio), round(core_end * rate / 1000))
+        segment = audio[left:right]
+        audio_rms = (
+            float(np.sqrt(np.mean(np.square(segment, dtype=np.float64))))
+            if segment.size else 0.0
+        )
+        mask = (centers >= left) & (centers < right)
+        gap_levels = levels[mask]
+        energetic_fraction = (
+            float(np.mean(gap_levels >= threshold)) if gap_levels.size else 0.0
+        )
+        if gap_levels.size and audio_rms >= threshold and energetic_fraction >= 0.6:
+            gaps.append({
+                "start_ms": core_start,
+                "end_ms": core_end,
+                "core_start_ms": core_start,
+                "core_end_ms": core_end,
+                "audio_rms": audio_rms,
+                "energetic_frame_fraction": energetic_fraction,
+                "energy_threshold_rms": threshold,
+                "gap_ms": gap_ms,
+                "phantom_hold_span": True,
+                "suggested_context_buffer_ms": _DROPOUT_CONTEXT_MS,
+            })
+
+    gaps.sort(key=lambda item: item["core_start_ms"])
     return gaps[:max_segments]
 
 
@@ -446,7 +500,25 @@ def splice_inpainted_segment(
         "boundary_conflict": 0,
         "boundary_ln_clipped": 0,
         "same_lane_conflict": 0,
+        "phantom_holds_clipped": 0,
     }
+    valid_core_patches = [
+        patch for patch in patches
+        if core_start_ms <= patch.start < core_end_ms and 0 <= patch.lane < keys
+    ]
+    if valid_core_patches:
+        clipped_main: list[Note] = []
+        for note in main:
+            if (note.hold and note.start < core_start_ms
+                    and note.end >= core_end_ms
+                    and note.end - note.start >= 3000):
+                clipped_end = max(note.start + _MIN_HOLD_MS, core_start_ms - _MIN_RELEASE_GAP_MS)
+                if clipped_end < note.end and clipped_end > note.start:
+                    clipped_main.append(replace(note, end=clipped_end, raw=""))
+                    report["phantom_holds_clipped"] += 1
+                    continue
+            clipped_main.append(note)
+        main = clipped_main
     additions: list[Note] = []
     for index, patch in enumerate(sorted(patches, key=lambda note: (note.start, note.lane, note.end))):
         if not core_start_ms <= patch.start < core_end_ms:
