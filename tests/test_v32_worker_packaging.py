@@ -97,7 +97,6 @@ def test_real_generate_sections_return_contract_passes_v32_route_end_to_end(tmp_
     monkeypatch.setenv("MANIALAB_MAPPER_REPO", str(mapper_repo))
     monkeypatch.setenv("MANIALAB_MAPPER_PYTHON", str(Path(__file__)))
     monkeypatch.setenv("MANIALAB_V32_MODEL_CACHE", str(tmp_path / "models"))
-    monkeypatch.setenv("MANIALAB_TOROSU_CLI", str(repo_root / "engines" / "torosu_cli" / "torosu-cli.exe"))
     engine = V32Engine(data_root, repo_root, mapper_repo=mapper_repo, python=Path(__file__), model_cache=tmp_path / "models")
     ckpt = engine.model_directory("v32")
     ckpt.mkdir(parents=True)
