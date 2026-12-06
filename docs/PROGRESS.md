@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-05。当前版本 `v0.2.0-rc.11` Workbench（修复 `generate_sections()` 漏返 `fast_decoder_loop_active` 导致单次加载后存盘 `KeyError` + 补齐日志时间戳）。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-06。当前版本 `v0.2.0-rc.12` Workbench（解除 RC8 遗留的 LN 放手门禁跨桶一票否决与满轨重叠弃档陷阱，已安全贴拍修好的零冲突零偏拍候选正常保存）。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；分支 `fix/v020-rc11-generate-sections-report-parity` 基于 `main/7f465f0`（`v0.2.0-rc.10`），单一 worktree。合并后删除特性分支并保持干净 `main`。
+- 唯一开发目录 `D:\project\ManiaLab`；分支 `fix/v020-rc12-ln-gap-save-resilience` 基于 `main/3cda4a5`（`v0.2.0-rc.11`），单一 worktree。合并后删除特性分支并保持干净 `main`。
 - C 盘停止线 5 GiB；缓存、临时文件、pytest、Playwright、构建与真实歌曲实验均置于 D 盘忽略目录。不提交用户素材、模型或实验产物。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -94,3 +94,8 @@
 
 - 修复 RC8 遗留的真实运行期 `KeyError: 'fast_decoder_loop_active'`：`V32Engine.generate_sections()` 返回结构与 `V32Engine.generate()` 完全对齐（补齐 `fast_decoder_loop_active`、结构化 `device`、`model_variant` 与全部条件元数据），并在 `v32_routes.py` 存盘处做防御性 `.get()` 读取，新增真实 `V32Engine.generate_sections()` 贯通 Flask 路由与 `.osz` 导出的端到端回归测试。
 - 为 `ManiaLab.log` 补齐精确到秒的时间戳格式，并将损坏/0 字节旧批次 JSON 降级为单行 warning，避免反复刷屏。
+
+## 阶段 #17.3（Workbench RC 12 热修）
+
+- 解除 RC8 在 `v32_routes.py`（单键数与多键数两条保存路径）新增的 `enforce_minimum_ln_gap` 跨桶一票否决门禁：当放手门禁已将少量紧密 LN 尾端贴拍缩短或降级并验证零违规、零偏拍时，直接保存有效候选并在报告中记录 `short_long_buckets_preserved`，不再丢弃整首 GPU 推理结果。
+- 新增 `_resolve_lane_overlaps_on_grid` 拍格保底修复，覆盖 pre-trim 与 post-Torosu 极端满轨无法移轨的物理重叠场景，确保结构校验与 `off_grid == 0` 拍格校验双通过。

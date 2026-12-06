@@ -1,9 +1,11 @@
 """HTTP route for cancellable Mapperatorinator V32 candidates."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 import copy
+from dataclasses import replace
 from functools import partial
+import math
 from pathlib import Path
 import re
 import shutil
@@ -1001,6 +1003,126 @@ def _ln_gap_repairs_preserve_short_long_buckets(report: dict, *, bpm: float) -> 
     )
 
 
+def _resolve_lane_overlaps_on_grid(
+    notes: list[Note],
+    *,
+    keycount: int,
+    tempo: dict,
+    timing_points: list[str] | None = None,
+) -> tuple[list[Note], dict]:
+    """Fallback repair for physical same-lane overlaps onto the active beat grid."""
+    if validate(notes, keycount)["valid"]:
+        return list(notes), {
+            "applied": False,
+            "trimmed_holds": 0,
+            "downgraded_to_taps": 0,
+            "duplicates_dropped": 0,
+        }
+
+    redlines: dict[float, float] = {}
+    for line in timing_points or ():
+        if not isinstance(line, str):
+            continue
+        fields = line.split(",")
+        if len(fields) >= 7 and fields[6].strip() != "1":
+            continue
+        try:
+            offset = float(fields[0])
+            beat_len = float(fields[1])
+        except (IndexError, ValueError):
+            continue
+        if math.isfinite(offset) and math.isfinite(beat_len) and beat_len > 0:
+            redlines[offset] = beat_len
+    if not redlines:
+        redlines[float(tempo["offset"])] = 60_000.0 / float(tempo["bpm"])
+    ordered_redlines = sorted(redlines.items())
+    division = int(tempo.get("division", 12))
+
+    def prev_grid_tick(limit_ms: int) -> int:
+        selected = ordered_redlines[0]
+        for point in ordered_redlines:
+            if point[0] > limit_ms:
+                break
+            selected = point
+        line_offset, beat_len = selected
+        tick = beat_len / division
+        grid_index = math.floor((limit_ms - line_offset) / tick + 1e-9)
+        snapped = round(grid_index * tick + line_offset)
+        while snapped > limit_ms:
+            grid_index -= 1
+            snapped = round(grid_index * tick + line_offset)
+        return snapped
+
+    def rewrite_raw(raw: str, *, new_end: int, is_tap: bool) -> str:
+        if not raw:
+            return ""
+        fields = raw.split(",")
+        if len(fields) < 6:
+            return ""
+        try:
+            kind = int(fields[3])
+        except ValueError:
+            return ""
+        tail = fields[5].split(":")
+        if is_tap:
+            fields[3] = str((kind & ~128) | 1)
+            fields[5] = ":".join(tail[1:]) if len(tail) > 1 else "0:0:0:0:"
+        else:
+            tail[0] = str(new_end)
+            fields[5] = ":".join(tail)
+        return ",".join(fields)
+
+    by_start_lane: dict[tuple[int, int], list[tuple[int, Note]]] = defaultdict(list)
+    for idx, note in enumerate(notes):
+        if 0 <= note.lane < keycount and note.start >= 0 and note.end >= note.start:
+            by_start_lane[(note.start, note.lane)].append((idx, note))
+
+    deduped: list[Note] = []
+    duplicates_dropped = 0
+    for rows in by_start_lane.values():
+        rows.sort(key=lambda item: (0 if item[1].hold else 1, -(item[1].end - item[1].start), item[0]))
+        deduped.append(rows[0][1])
+        duplicates_dropped += len(rows) - 1
+
+    by_lane: dict[int, list[Note]] = defaultdict(list)
+    for note in deduped:
+        by_lane[note.lane].append(note)
+
+    repaired: list[Note] = []
+    trimmed_holds = 0
+    downgraded_to_taps = 0
+    for lane_notes in by_lane.values():
+        lane_notes.sort(key=lambda item: (item.start, item.end))
+        for idx, note in enumerate(lane_notes):
+            if note.hold and idx + 1 < len(lane_notes):
+                next_start = lane_notes[idx + 1].start
+                if note.end >= next_start:
+                    safe_end = prev_grid_tick(next_start - 1)
+                    if safe_end <= note.start:
+                        note = replace(
+                            note,
+                            end=note.start,
+                            raw=rewrite_raw(note.raw, new_end=note.start, is_tap=True),
+                        )
+                        downgraded_to_taps += 1
+                    else:
+                        note = replace(
+                            note,
+                            end=safe_end,
+                            raw=rewrite_raw(note.raw, new_end=safe_end, is_tap=False),
+                        )
+                        trimmed_holds += 1
+            repaired.append(note)
+
+    repaired.sort(key=lambda item: (item.start, item.lane, item.end))
+    return repaired, {
+        "applied": True,
+        "trimmed_holds": trimmed_holds,
+        "downgraded_to_taps": downgraded_to_taps,
+        "duplicates_dropped": duplicates_dropped,
+    }
+
+
 def _apply_paragraph_guard(
     notes,
     *,
@@ -1884,6 +2006,14 @@ def build_v32_operation(
             tempo=tempo,
             timing_points=red_timing_points,
         )
+        snapped_notes, pretrim_overlap_fallback = _resolve_lane_overlaps_on_grid(
+            snapped_notes,
+            keycount=model_keys,
+            tempo=tempo,
+            timing_points=red_timing_points,
+        )
+        if pretrim_overlap_fallback["applied"]:
+            pretrim_handover["fallback_overlap_cleanup"] = pretrim_overlap_fallback
         snapped = export_osu(
             snapped_notes, model_keys, None, original=snapped,
             version=f"V32 {options['model_variant']} pre-trim handover",
@@ -1899,10 +2029,18 @@ def build_v32_operation(
         else:
             pretrim_handover["minimum_ln_gap"] = native_gap_report
         snapped_notes = parse_osu(snapped)["notes"]
+        snapped_notes, pretrim_postgap_fallback = _resolve_lane_overlaps_on_grid(
+            snapped_notes,
+            keycount=model_keys,
+            tempo=tempo,
+            timing_points=red_timing_points,
+        )
+        if pretrim_postgap_fallback["applied"]:
+            pretrim_handover["post_gap_overlap_cleanup"] = pretrim_postgap_fallback
         pretrim_validation = validate(snapped_notes, model_keys)
         if not pretrim_validation["valid"]:
             raise ValueError(
-                "V32 拍格碰撞无法在保留 LN 起止的条件下安全接力："
+                "V32 拍格碰撞无法安全接力："
                 + pretrim_validation["issues"][0]
             )
         snapped = export_osu(
@@ -2039,6 +2177,14 @@ def build_v32_operation(
             tempo=tempo,
             timing_points=red_timing_points,
         )
+        converted_notes, post_torosu_fallback = _resolve_lane_overlaps_on_grid(
+            converted_notes,
+            keycount=target_keys,
+            tempo=tempo,
+            timing_points=red_timing_points,
+        )
+        if post_torosu_fallback["applied"]:
+            post_torosu_handover["fallback_overlap_cleanup"] = post_torosu_fallback
         post_torosu_validation = validate(converted_notes, target_keys)
         if not post_torosu_validation["valid"]:
             raise ValueError(
@@ -2125,15 +2271,16 @@ def build_v32_operation(
             division=tempo["division"],
             allow_fl_n=options["torosu_ln_mode"] == "fln",
         )
-        if ((minimum_ln_gap_report.get("gaps_repaired")
-             or minimum_ln_gap_report.get("holds_downgraded_to_taps"))
-                and not _ln_gap_repairs_preserve_short_long_buckets(
-                    minimum_ln_gap_report, bpm=tempo["bpm"],
-                )):
-            raise ValueError(
-                "V32/Torosu 结果需要修改真实 LN 时值才能满足放手门禁；"
-                "为保留原始 LN 起止，本候选未保存"
+        minimum_ln_gap_report["short_long_buckets_preserved"] = (
+            True
+            if not (
+                minimum_ln_gap_report.get("gaps_repaired")
+                or minimum_ln_gap_report.get("holds_downgraded_to_taps")
             )
+            else _ln_gap_repairs_preserve_short_long_buckets(
+                minimum_ln_gap_report, bpm=tempo["bpm"],
+            )
+        )
         if native_gap_report is not None:
             minimum_ln_gap_report["pre_layout"] = native_gap_report
         notes = parse_osu(output_text)["notes"]
@@ -2366,6 +2513,14 @@ def build_v32_operation(
                     tempo=tempo,
                     timing_points=red_timing_points,
                 )
+                target_notes, target_post_torosu_fallback = _resolve_lane_overlaps_on_grid(
+                    target_notes,
+                    keycount=target_keys,
+                    tempo=tempo,
+                    timing_points=red_timing_points,
+                )
+                if target_post_torosu_fallback["applied"]:
+                    target_post_torosu_handover["fallback_overlap_cleanup"] = target_post_torosu_fallback
                 target_post_torosu_validation = validate(target_notes, target_keys)
                 if not target_post_torosu_validation["valid"]:
                     raise ValueError(
@@ -2415,15 +2570,16 @@ def build_v32_operation(
                     division=tempo["division"],
                     allow_fl_n=options["torosu_ln_mode"] == "fln",
                 )
-                if ((target_minimum_ln_gap.get("gaps_repaired")
-                     or target_minimum_ln_gap.get("holds_downgraded_to_taps"))
-                        and not _ln_gap_repairs_preserve_short_long_buckets(
-                            target_minimum_ln_gap, bpm=tempo["bpm"],
-                        )):
-                    raise ValueError(
-                        f"V32/Torosu {target_keys}K 结果需要修改真实 LN 时值才能满足放手门禁；"
-                        "为保留原始 LN 起止，本候选未保存"
+                target_minimum_ln_gap["short_long_buckets_preserved"] = (
+                    True
+                    if not (
+                        target_minimum_ln_gap.get("gaps_repaired")
+                        or target_minimum_ln_gap.get("holds_downgraded_to_taps")
                     )
+                    else _ln_gap_repairs_preserve_short_long_buckets(
+                        target_minimum_ln_gap, bpm=tempo["bpm"],
+                    )
+                )
                 target_notes = parse_osu(target_text)["notes"]
                 target_star_measurement = measure_osu_chart(target_text)
                 target_report = validate(target_notes, target_keys)
