@@ -648,3 +648,104 @@ def test_engine_section_interface_uses_owned_single_worker(tmp_path, monkeypatch
     assert "add_to_beatmap=true" in captured["request"]["overrides"]
     assert "overwrite_reference_beatmap=false" in captured["request"]["overrides"]
     assert captured["command"][1].endswith("v32_section_worker.py")
+
+
+def test_anti_inversion_rerolls_inverted_early_verse_and_weak_final_chorus(tmp_path):
+    """RC13 regression: worker detects Verse1 > FinalChorus inversion and monotonically fixes both."""
+    audio = tmp_path / "song.wav"
+    audio.write_bytes(b"audio")
+    output = tmp_path / "output"
+    output.mkdir()
+    template = Path(__file__).parents[1] / "vendor" / "mapperatorinator" / "template.osu"
+    timing_chart = export_osu(
+        [Note(500, 500, 0, id="seed")],
+        7,
+        template,
+        audio="song.wav",
+        bpm=120,
+        offset=0,
+        grid_division=12,
+    )
+    ref_chart = tmp_path / "timing.osu"
+    ref_chart.write_text(timing_chart, encoding="utf-8-sig")
+
+    plan_sections = [
+        {"start_ms": 0, "end_ms": 10000, "role": "verse", "difficulty": 3.4},
+        {"start_ms": 10000, "end_ms": 20000, "role": "final_chorus", "difficulty": 4.6},
+    ]
+    calls = []
+
+    def make_notes(start_ms: int, end_ms: int, step_ms: int) -> list[Note]:
+        out = []
+        t = start_ms + 250
+        lane = 0
+        while t < end_ms - 100:
+            out.append(Note(t, t, lane % 7, id=f"n-{t}-{lane}"))
+            lane += 1
+            t += step_ms
+        return out
+
+    def generate(args, **kwargs):
+        from manialab.domain import parse_osu
+        calls.append((args.start_time, args.end_time, args.difficulty))
+        base_notes = parse_osu(Path(args.beatmap_path).read_text(encoding="utf-8-sig"))["notes"]
+        # Remove seed placeholder if at 500ms on first section
+        existing = [n for n in base_notes if not (args.start_time <= n.start < args.end_time)]
+        if len(calls) == 1:
+            # First pass Verse 1: accidentally spikes SUPER dense (step=100ms -> 10 NPS)!
+            added = make_notes(args.start_time, args.end_time, 100)
+        elif len(calls) == 2:
+            # First pass Final Chorus: accidentally sags SUPER sparse (step=500ms -> 2 NPS)!
+            added = make_notes(args.start_time, args.end_time, 500)
+        elif args.start_time == 0:
+            # Re-rolled Verse 1 with lower difficulty: now calm (step=350ms -> ~2.8 NPS)!
+            added = make_notes(args.start_time, args.end_time, 350)
+        else:
+            # Re-rolled Final Chorus with higher difficulty: now climax dense (step=125ms -> ~8 NPS)!
+            added = make_notes(args.start_time, args.end_time, 125)
+        merged = sorted(existing + added, key=lambda n: (n.start, n.lane))
+        dest = output / f"gen-{len(calls)}.osu"
+        dest.write_text(
+            export_osu(merged, 7, None, original=timing_chart, audio="song.wav"),
+            encoding="utf-8-sig",
+        )
+        return "ok", dest
+
+    inference = SimpleNamespace(
+        get_default_logger=lambda: object(),
+        get_config=lambda a: (a.difficulty, a.hold_note_ratio),
+        generate=generate,
+        setup_inference_environment=lambda seed: None,
+    )
+    args = SimpleNamespace(
+        difficulty=4.0, hold_note_ratio=0.4, mania_column_temperature=1.0,
+        descriptors=None, negative_descriptors=None, year=None, cfg_scale=1.0,
+        temperature=0.9, gamemode=3, keycount=7, do_sample=True, num_beams=1,
+        use_server=False, timeshift_bias=0.4, lookback=0.5, seed=20261205,
+        train=SimpleNamespace(data=SimpleNamespace(types_first=False, add_snapping=True)),
+    )
+
+    result = v32_section_worker.generate_section_passes(
+        inference,
+        args,
+        object(),
+        object(),
+        [{"name": "main", "audio_path": str(audio), "reference_chart": str(ref_chart), "sections": plan_sections}],
+        audio_path=audio,
+        reference_chart=ref_chart,
+        output_dir=output,
+        anti_inversion={"enabled": True, "max_rerolls": 2, "keycount": 7},
+    )
+
+    ai = result["anti_inversion"]
+    assert ai["enabled"] is True
+    assert ai["inversions_detected"] == 2
+    assert ai["rerolls_attempted"] == 2
+    assert ai["rerolls_accepted"] == 2
+    # Verse 1 was pushed down and Final Chorus was pushed up
+    reroll_by_role = {r["role"]: r for r in ai["rerolls"]}
+    assert reroll_by_role["verse"]["new_difficulty"] < reroll_by_role["verse"]["old_difficulty"]
+    assert reroll_by_role["verse"]["after_sr"] < reroll_by_role["verse"]["before_sr"]
+    assert reroll_by_role["final_chorus"]["new_difficulty"] > reroll_by_role["final_chorus"]["old_difficulty"]
+    assert reroll_by_role["final_chorus"]["after_sr"] > reroll_by_role["final_chorus"]["before_sr"]
+

@@ -63,7 +63,7 @@ def test_v32_engine_build_command_injects_mapper_id_and_preserves_pure_cfg(tmp_p
         mapper_style="mochineko",
     )
     assert "mapper_id=3793196" in cmd
-    assert "cfg_scale=1.600" in cmd
+    assert "cfg_scale=1.300" in cmd
     # Pure mapper CFG must NOT inject conflicting descriptors by default
     assert not any(arg.startswith("descriptors=") for arg in cmd)
     assert not any(arg.startswith("negative_descriptors=") for arg in cmd)

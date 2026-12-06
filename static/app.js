@@ -26,11 +26,11 @@ let singleMultiCandidateIds=[];
 const PRESET_V32_HOLD={rice_stream:.12,rice_jack:.12,hybrid_adaptive:.3,ln_focus:.55};
 const PRESET_TOROSU_DEFAULTS={rice_stream:'dense',rice_jack:'more-dense',hybrid_adaptive:'dense',ln_focus:'dense',torosu_remap:'none'};
 const DEFAULT_MAPPER_STYLES={
-  auto:{id:'auto',mapper_id:null,label:'默认平衡 · 随歌自由发挥',badge:'通用',typical_ln:'跟随上方 LN 比例',recommended_cfg:1.0,summary:'不锁定特定谱师，由 V32 旗舰底座按歌曲本身配器与你选的预设/LN 比例自由发挥。',best_for:'各类曲风通用对照',caution:''},
-  mochineko:{id:'mochineko',mapper_id:3793196,label:'Mochineko · 经典公式 Ranked（推荐）',badge:'推荐 · 公式感',typical_ln:'偏清爽 ~30%',recommended_cfg:1.6,summary:'V32 收录 409 张的顶级 Ranked 谱师。采音极准、单双押利落干净、1↔7 轨交替大锚点长条，最贴近正统公式写法。',best_for:'7K 公式打底 / 抒情流行 / 古风',caution:''},
-  syrion:{id:'syrion',mapper_id:15380643,label:'Syrion- · 进阶放手协调',badge:'进阶 · 放手面',typical_ln:'高比例 ~75–80%',recommended_cfg:1.6,summary:'V32 收录 144 张的纯正放手协调大神（零反键）。难度与密度明显抬升，对称骨架与同拍齐放丰富，耐玩度高。',best_for:'7K / 10K 进阶放手协调谱',caution:''},
-  irone_osu:{id:'irone_osu',mapper_id:10678230,label:'Irone OSU · 7K/10K 双修平衡',badge:'7K / 10K 双修',typical_ln:'中高 ~50–64%',recommended_cfg:1.6,summary:'V32 收录 286 张的 7K/10K 双修 Ranked 谱师。中高比例长条，原生 10K 下的左右对称放手编排尤为自然。',best_for:'7K/10K 平衡混合 · 尝试原生 10K',caution:'采音诠释相对自由，建议导入后重点复核人声细节。'},
-  carpihat:{id:'carpihat',mapper_id:10085090,label:'Carpihat · 极致均衡齐放 LN',badge:'高 LN · 极低纵连',typical_ln:'超高 ~85%',recommended_cfg:1.6,summary:'V32 收录 183 张的放手协调谱师。超高 LN 占比、极低纵连、近 50/50 极致左右手均衡，偏整拍双三押交替接力。',best_for:'高比例齐放面条 / 均衡协调练习',caution:'采音诠释相对自由，适合偏好密集整拍齐放的谱面。'},
+  auto:{id:'auto',mapper_id:null,label:'默认平衡 · 采音最准 & 人声长条最连贯（首选）',badge:'首选 · 采音连贯',typical_ln:'完全跟随上方 LN 比例',recommended_cfg:1.0,summary:'不锁定特定谱师，由 V32 旗舰底座直接顺着歌曲本身的人声延音与上方 LN 比例出谱，采音最稳、人声长条逻辑最清晰。',best_for:'绝大多数流行 / 古风 / ACG（强烈建议优先用这个）',caution:''},
+  mochineko:{id:'mochineko',mapper_id:3793196,label:'Mochineko · 经典清爽公式 Ranked',badge:'清爽 · 公式感',typical_ln:'偏清爽 ~30%',recommended_cfg:1.3,summary:'V32 收录 409 张的顶级 Ranked 谱师。单双押利落干净、1↔7 轨交替大锚点长条，偏清爽短面公式写法。',best_for:'喜欢 ~30% 清爽公式单双押的 7K 曲',caution:'本命习惯 ~30% 低长条占比；若想拉连贯人声长条，请优先选「默认平衡」。'},
+  syrion:{id:'syrion',mapper_id:15380643,label:'Syrion- · 进阶放手协调',badge:'进阶 · 放手面',typical_ln:'高比例 ~75–80%',recommended_cfg:1.3,summary:'V32 收录 144 张的纯正放手协调大神（零反键）。难度与密度明显抬升，对称骨架与同拍齐放丰富。',best_for:'7K / 10K 进阶放手协调谱',caution:'偏重手型花活，人声采音自由度高于默认平衡；建议搭配旗舰版 V32 使用。'},
+  irone_osu:{id:'irone_osu',mapper_id:10678230,label:'Irone OSU · 7K/10K 双修平衡',badge:'7K / 10K 双修',typical_ln:'中高 ~50–64%',recommended_cfg:1.3,summary:'V32 收录 286 张的 7K/10K 双修 Ranked 谱师。中高比例长条，原生 10K 下的左右对称放手编排尤为自然。',best_for:'7K/10K 平衡混合 · 尝试原生 10K',caution:'采音诠释相对自由，建议导入后重点复核人声细节。'},
+  carpihat:{id:'carpihat',mapper_id:10085090,label:'Carpihat · 极致均衡齐放 LN',badge:'高 LN · 极低纵连',typical_ln:'超高 ~85%',recommended_cfg:1.3,summary:'V32 收录 183 张的放手协调谱师。超高 LN 占比、极低纵连、近 50/50 极致左右手均衡，偏整拍双三押交替接力。',best_for:'高比例齐放面条 / 均衡协调练习',caution:'采音诠释相对自由，适合偏好密集整拍齐放的谱面。'},
 };
 let mapperStyles={...DEFAULT_MAPPER_STYLES};
 const KEY_LAYOUT_CHOICES={
@@ -287,7 +287,7 @@ function effectiveV32Cfg(prefix,keyStyle,mapperStyle=$(`${prefix}MapperStyle`)?.
   const id=prefix==='v32'?'v32CfgScale':'batchCfgScale';
   const touched=prefix==='v32'?singleCfgTouched:batchCfgTouched;
   if(touched)return Number($(id).value);
-  if(mapperStyle&&mapperStyle!=='auto')return mapperStyleInfo(mapperStyle).recommended_cfg??1.6;
+  if(mapperStyle&&mapperStyle!=='auto')return mapperStyleInfo(mapperStyle).recommended_cfg??1.3;
   return keyStyle==='auto'?1.0:1.5;
 }
 function syncV32CfgDefault(prefix){
