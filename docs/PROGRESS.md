@@ -1,10 +1,10 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-06。当前版本 `v0.2.0-rc.12` Workbench（解除 RC8 遗留的 LN 放手门禁跨桶一票否决与满轨重叠弃档陷阱，已安全贴拍修好的零冲突零偏拍候选正常保存）。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
+更新：2026-12-06。当前版本 `v0.2.0-rc.13` Workbench（v5 Chroma+多频段 Foote 段落与重复副歌引擎 + Worker 内闭环防倒挂重抽 + 人声长条连贯性修复）。禁止重拉 Sayobot、启动 LoRA 训练或修改 `workspace_exp/lora_6_10k_kit/`。
 
 ## 当前基线
 
-- 唯一开发目录 `D:\project\ManiaLab`；分支 `fix/v020-rc12-ln-gap-save-resilience` 基于 `main/3cda4a5`（`v0.2.0-rc.11`），单一 worktree。合并后删除特性分支并保持干净 `main`。
+- 唯一开发目录 `D:\project\ManiaLab`；分支 `feat/v020-rc13-structure-arc-and-ln-coherence` 基于 `main/ffd8a99`（`v0.2.0-rc.12`），单一 worktree。合并后删除特性分支并保持干净 `main`。
 - C 盘停止线 5 GiB；缓存、临时文件、pytest、Playwright、构建与真实歌曲实验均置于 D 盘忽略目录。不提交用户素材、模型或实验产物。
 - 阶段 #03 用户实打冠军：FullMix → v32-mini 7K → Torosu dense 10K。
 
@@ -99,3 +99,9 @@
 
 - 解除 RC8 在 `v32_routes.py`（单键数与多键数两条保存路径）新增的 `enforce_minimum_ln_gap` 跨桶一票否决门禁：当放手门禁已将少量紧密 LN 尾端贴拍缩短或降级并验证零违规、零偏拍时，直接保存有效候选并在报告中记录 `short_long_buckets_preserved`，不再丢弃整首 GPU 推理结果。
 - 新增 `_resolve_lane_overlaps_on_grid` 拍格保底修复，覆盖 pre-trim 与 post-Torosu 极端满轨无法移轨的物理重叠场景，确保结构校验与 `off_grid == 0` 拍格校验双通过。
+
+## 阶段 #18（Workbench RC 13 段落难度闭环与人声长条修复）
+
+- 升级 `v32_structure_arc.py` 为 v5 12 维 Chroma 自相似 + 多频段/起音密度 Foote 段落与重复副歌引擎，搭配连续标准档递进弧线（前奏封顶防倒挂、主歌1→副歌1→主歌2→尾杀递进、安静尾奏自动压低与平响度曲平滑递增兜底）；在 6 首真实用户原谱（《探故知》《白月光与朱砂痣》《如愿》《夜空中最亮的星》《虞兮叹》《错位时空》）上副歌 F1 从 66.3% 提至 75.2%，难度曲线相关性从 +0.654 提至 +0.744，Chroma 重复副歌对齐精度 0.0–0.3s。
+- 在 `scripts/v32_section_worker.py` 新增同显存单次加载闭环防倒挂测星与局部重抽（支持 `rosu-pp` 直测与零依赖 Mania Strain 代理双通道，严格单调接受更贴合目标曲线的重抽结果），彻底抑制首段暴走与尾杀泄气。
+- 启用 Chroma 高置信度重复副歌的自动镜像骨架呼应，保留最终副歌加难空间；修复便携包 `trim_air_ln_tails` 未复用 Demucs 分轨包络与 `vocal_gap_fill` 向活跃人声长条句内插碎点的问题，并将谱师风格默认 CFG 从 1.6 温和调至 1.3，明确标注「默认平衡」为采音与人声长条最连贯首选。

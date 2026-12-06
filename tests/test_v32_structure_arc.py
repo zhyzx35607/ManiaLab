@@ -287,3 +287,49 @@ def test_kiai_lines_survive_standard_export_and_disabled_mode_is_byte_exact():
 def test_kiai_rejects_invalid_structure_reports(invalid):
     with pytest.raises(ValueError, match="结构报告"):
         add_kiai_timing_points(["0,500,4,2,0,70,1,0"], invalid)
+
+
+def test_real_spectral_v5_detects_progressive_choruses_quiet_outro_and_chroma_repeats():
+    sr = 22050
+    # 120 BPM, 4/4 -> 4 bars = 8.0s. Synthesize 12 windows = 96s:
+    # 0-16s intro (quiet C major), 16-32s verse1 (mid A minor),
+    # 32-48s chorus1 (bright loud G+D+high shimmer), 48-64s verse2 (mid A minor),
+    # 64-80s chorus2 (same G+D harmony, slightly brighter), 80-96s quiet outro (quiet C major)
+    def make_block(seconds: float, freqs: tuple[float, ...], amp: float, hi_amp: float = 0.0) -> np.ndarray:
+        t = np.arange(int(sr * seconds), dtype=np.float32) / sr
+        sig = np.zeros_like(t)
+        for f in freqs:
+            sig += np.sin(2 * np.pi * f * t).astype(np.float32)
+        sig *= amp / max(1, len(freqs))
+        if hi_amp > 0:
+            # Pulsed high-band rhythm on quarter beats (2 Hz)
+            pulse = np.maximum(0.0, np.sin(2 * np.pi * 2.0 * t)).astype(np.float32)
+            sig += hi_amp * pulse * np.sin(2 * np.pi * 3520.0 * t).astype(np.float32)
+        return sig
+
+    mix = np.concatenate([
+        make_block(16.0, (261.63, 329.63, 392.00), 0.08, 0.0),          # intro
+        make_block(16.0, (220.00, 261.63, 329.63), 0.22, 0.02),         # verse1
+        make_block(16.0, (392.00, 493.88, 587.33), 0.55, 0.22),         # chorus1
+        make_block(16.0, (220.00, 261.63, 329.63), 0.24, 0.02),         # verse2
+        make_block(16.0, (392.00, 493.88, 587.33), 0.62, 0.26),         # chorus2
+        make_block(16.0, (261.63, 329.63, 392.00), 0.06, 0.0),          # outro
+    ])
+    report = analyze_structure_arc(
+        None,
+        mixed_audio=mix,
+        sample_rate=sr,
+        timing_points=["0,500,4,2,0,70,1,0"],
+    )
+    assert report["algorithm"] == "ranked_structure_arc_v5_chroma_foote"
+    segs = report["segments"]
+    assert segs[0]["role"] == "intro"
+    assert segs[0]["target_difficulty_delta"] <= -0.30
+    assert segs[-1]["role"] == "outro"
+    assert segs[-1]["target_difficulty_delta"] <= -0.55
+    choruses = [s for s in segs if s["role"] == "chorus"]
+    assert len(choruses) >= 2
+    assert choruses[-1]["is_final_chorus"] is True
+    assert choruses[-1]["target_difficulty_delta"] > choruses[0]["target_difficulty_delta"]
+    assert any(link.get("detection_method") == "chroma_ssm" for link in report["motif_links"])
+

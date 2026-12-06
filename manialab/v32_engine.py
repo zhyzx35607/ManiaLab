@@ -405,7 +405,7 @@ class V32Engine:
         resolved_mapper = resolve_v32_mapper_style(mapper_style, mapper_id)
         if cfg_scale is None:
             if resolved_mapper["mapper_id"] is not None:
-                cfg_scale = resolved_mapper["recommended_cfg"] or 1.6
+                cfg_scale = resolved_mapper["recommended_cfg"] or 1.3
             else:
                 cfg_scale = 1.0 if key_style == "auto" else 1.5
         if type(keys) is not int or keys not in range(6, 11):
@@ -584,7 +584,7 @@ class V32Engine:
         resolved_mapper = resolve_v32_mapper_style(mapper_style, mapper_id)
         if cfg_scale is None:
             if resolved_mapper["mapper_id"] is not None:
-                cfg_scale = resolved_mapper["recommended_cfg"] or 1.6
+                cfg_scale = resolved_mapper["recommended_cfg"] or 1.3
             else:
                 cfg_scale = 1.0 if key_style == "auto" else 1.5
         if type(keycount) is not int or keycount not in range(6, 11):
@@ -945,6 +945,7 @@ class V32Engine:
         additional_passes: list[dict] | None = None,
         dropout_rescue: dict | None = None,
         section_cleanup: dict | None = None,
+        anti_inversion: dict | None = None,
         difficulty: float,
         hold_note_ratio: float,
         progress,
@@ -1203,6 +1204,7 @@ class V32Engine:
                     "sections": sections,
                     "dropout_rescue": dropout_rescue,
                     "section_cleanup": section_cleanup,
+                    "anti_inversion": anti_inversion,
                     "app_root": str(worker_app_root.resolve()),
                 },
                 ensure_ascii=False,

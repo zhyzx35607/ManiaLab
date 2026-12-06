@@ -262,7 +262,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     cfg_scale = payload.get("cfg_scale")
     if cfg_scale is None:
         if resolved_mapper["mapper_id"] is not None:
-            cfg_scale = resolved_mapper["recommended_cfg"] or 1.6
+            cfg_scale = resolved_mapper["recommended_cfg"] or 1.3
         else:
             cfg_scale = 1.0 if key_style == "auto" else 1.5
     if preset_id is not None:
@@ -718,7 +718,10 @@ def _apply_structure_motif_links(
     if options.get("motif_mode") != "off":
         report["reason"] = "explicit_motif_mode_already_applied"
         return list(notes), report
-    if not options.get("auto_kiai"):
+    if not options.get("auto_kiai") and not any(
+        isinstance(link, dict) and link.get("detection_method") == "chroma_ssm"
+        for link in links
+    ):
         report["reason"] = "automatic_structure_disabled"
         return list(notes), report
 
@@ -874,8 +877,26 @@ def _dynamic_v32_sections(
         role = row.get("role")
         if role not in ("intro", "interlude", "outro", "verse", "pre_chorus", "chorus"):
             role = "verse"
-        if normalized and normalized[-1]["role"] == role and normalized[-1]["end_ms"] == start:
-            normalized[-1]["end_ms"] = end
+        raw_delta = row.get("target_difficulty_delta")
+        has_delta = (
+            isinstance(raw_delta, (int, float))
+            and not isinstance(raw_delta, bool)
+            and math.isfinite(float(raw_delta))
+        )
+        is_final_flag = bool(row.get("is_final_chorus"))
+        if (normalized and normalized[-1]["role"] == role
+                and normalized[-1]["end_ms"] == start
+                and not is_final_flag and not normalized[-1].get("is_final_chorus")):
+            prev = normalized[-1]
+            if has_delta and prev.get("target_difficulty_delta") is not None:
+                prev_dur = max(1, prev["end_ms"] - prev["start_ms"])
+                cur_dur = max(1, end - start)
+                prev["target_difficulty_delta"] = round(
+                    (prev["target_difficulty_delta"] * prev_dur + float(raw_delta) * cur_dur)
+                    / (prev_dur + cur_dur),
+                    3,
+                )
+            prev["end_ms"] = end
         else:
             features = row.get("features") if isinstance(row.get("features"), dict) else {}
             normalized.append({
@@ -883,9 +904,16 @@ def _dynamic_v32_sections(
                 "end_ms": end,
                 "role": role,
                 "features": features,
+                "target_difficulty_delta": float(raw_delta) if has_delta else None,
+                "is_final_chorus": is_final_flag,
             })
     if len(normalized) < 2:
         return []
+    # Anchor leading/trailing edge gaps so section-worker covers the full audio span
+    if 0 < normalized[0]["start_ms"] <= 15_000:
+        normalized[0]["start_ms"] = 0
+    if 0 < duration_ms - normalized[-1]["end_ms"] <= 15_000:
+        normalized[-1]["end_ms"] = duration_ms
 
     chorus_indexes = [index for index, row in enumerate(normalized)
                       if row["role"] == "chorus"]
@@ -914,8 +942,15 @@ def _dynamic_v32_sections(
     }
     result = []
     for index, row in enumerate(normalized):
-        role = "final_chorus" if index == final_chorus else row["role"]
-        delta = 0.80 if role == "final_chorus" else role_difficulty[row["role"]]
+        role = (
+            "final_chorus"
+            if (index == final_chorus or row.get("is_final_chorus"))
+            else row["role"]
+        )
+        if row.get("target_difficulty_delta") is not None:
+            delta = float(row["target_difficulty_delta"])
+        else:
+            delta = 0.80 if role == "final_chorus" else role_difficulty[row["role"]]
         ln_delta = role_ln_arc[row["role"]]
         features = row.get("features") if isinstance(row.get("features"), dict) else {}
         vocal_share = float(features.get("vocals_rms", 0.0)) / max(
@@ -925,7 +960,8 @@ def _dynamic_v32_sections(
                 and (row["role"] == "chorus" or vocal_share >= 0.25)):
             ln_delta = max(ln_delta, 0.10)
         section = {
-            **row,
+            "start_ms": row["start_ms"],
+            "end_ms": row["end_ms"],
             "role": role,
             "difficulty": round(max(
                 1.0 if row["role"] in ("intro", "interlude", "outro") else 0.0,
@@ -946,7 +982,6 @@ def _dynamic_v32_sections(
                 else 0.82
             ),
         }
-        section.pop("features", None)
         if style_descriptors and allow_style_descriptors:
             section_descriptors = list(style_descriptors)
             if (pattern_composer_mode == "release_composer"
@@ -1607,6 +1642,7 @@ def build_v32_operation(
                 cancelled=cancelled,
             )
 
+        energy_sample_rate = 22050
         if separator.status().get("available"):
             progress(3, "准备六声部 RMS 能量校验")
             energy, separation_report = _separation_energy(
@@ -1618,6 +1654,30 @@ def build_v32_operation(
                 cancelled,
             )
             energy_source = "six_stem_rms"
+        elif (isinstance(vocal_boost.stems, dict)
+              and isinstance(vocal_boost.stems.get("vocals"), np.ndarray)
+              and vocal_boost.stems["vocals"].size > 0):
+            progress(3, "复用 Demucs 分轨声部包络保护人声长条")
+            stem_arrays = [
+                arr.astype(np.float32, copy=False)
+                for key, arr in vocal_boost.stems.items()
+                if key in ("vocals", "other", "drums", "bass", "piano")
+                and isinstance(arr, np.ndarray) and arr.ndim == 1 and arr.size > 0
+            ]
+            length = min(len(arr) for arr in stem_arrays)
+            stem_energy = np.zeros(length, dtype=np.float32)
+            for arr in stem_arrays:
+                stem_energy += np.square(arr[:length], dtype=np.float32)
+            np.sqrt(stem_energy, out=stem_energy)
+            energy = stem_energy
+            energy_sample_rate = int(vocal_boost.sample_rate)
+            separation_report = {
+                "audio_sha256": source_sha256,
+                "model": vocal_boost.report.get("demucs_model"),
+                "model_sha256": vocal_boost.report.get("demucs_model_sha256"),
+                "profile": "demucs_four_stem_rms",
+            }
+            energy_source = "demucs_four_stem_rms"
         else:
             progress(3, "便携轻量模式：从原混音计算 RMS 能量包络")
             energy = _mixed_audio_rms(decoded_samples)
@@ -1698,7 +1758,7 @@ def build_v32_operation(
                         "role": "vocal_gap_fill",
                         "difficulty": min(options["difficulty"], 4.5),
                         "timeshift_bias": min(
-                            1.5, max(options["timeshift_bias"] + .3, .6),
+                            1.0, max(options["timeshift_bias"] + .3, .6),
                         ),
                         "lookback": 0.5,
                     }],
@@ -1711,6 +1771,7 @@ def build_v32_operation(
                     "bpm": tempo["bpm"],
                     "offset_ms": tempo["offset"],
                     "division": tempo["division"],
+                    "preserve_active_vocal_holds": True,
                 }
             worker_mixed_samples_path = run_path / "dropout-mix.npy"
             np.save(worker_mixed_samples_path, decoded_samples, allow_pickle=False)
@@ -1736,6 +1797,11 @@ def build_v32_operation(
                     "bpm": tempo["bpm"],
                     "offset_ms": tempo["offset"],
                     "division": tempo["division"],
+                    "keycount": model_keys,
+                },
+                anti_inversion={
+                    "enabled": True,
+                    "max_rerolls": 2,
                     "keycount": model_keys,
                 },
                 difficulty=options["difficulty"],
@@ -1830,7 +1896,7 @@ def build_v32_operation(
             vocal_inference = infer_audio(
                 gap_feed,
                 difficulty_value=min(options["difficulty"], 4.5),
-                bias_value=min(1.5, max(options["timeshift_bias"] + .3, .6)),
+                bias_value=min(1.0, max(options["timeshift_bias"] + .3, .6)),
                 message_prefix="双路人声补洞 · ",
             )
             vocal_chart = Path(vocal_inference["map"]).read_text(encoding="utf-8-sig")
@@ -1853,6 +1919,7 @@ def build_v32_operation(
                 bpm=tempo["bpm"],
                 offset_ms=tempo["offset"],
                 division=tempo["division"],
+                preserve_active_vocal_holds=True,
             )
             raw_chart = export_osu(
                 merged_notes, model_keys, None, original=raw_chart,
@@ -1863,7 +1930,7 @@ def build_v32_operation(
                 "zero_length_holds_repaired": vocal_hold_repair["downgraded"],
                 "inference_seconds": vocal_inference.get("elapsed_seconds"),
                 "inference_peak_rss_bytes": vocal_inference.get("peak_rss_bytes"),
-                "timeshift_bias": min(1.5, max(options["timeshift_bias"] + .3, .6)),
+                "timeshift_bias": min(1.0, max(options["timeshift_bias"] + .3, .6)),
                 "difficulty": min(options["difficulty"], 4.5),
             }
 
@@ -2047,11 +2114,11 @@ def build_v32_operation(
             snapped_notes, model_keys, None, original=snapped,
             version=f"V32 {options['model_variant']} pre-trim handover",
         )
-        progress(93, "按六声部 RMS 检查空气 LN 尾部")
+        progress(93, "按声部 RMS 检查空气 LN 尾部")
         trimmed, trim_report = trim_air_ln_tails(
             snapped,
             energy,
-            22050,
+            energy_sample_rate,
             grid_bpm=tempo["bpm"] if local_timing else None,
             grid_offset_ms=tempo["offset"],
             grid_division=tempo["division"],
@@ -2416,6 +2483,7 @@ def build_v32_operation(
             "postprocess": postprocess_report,
             "energy_trim": trim_report,
             "energy_source": energy_source,
+            "anti_inversion": inference.get("anti_inversion"),
             "vocal_anti_leak": vocal_anti_leak,
             "ranked_polish": ranked_polish_report,
             "leak_radar": {

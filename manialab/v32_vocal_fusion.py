@@ -224,6 +224,7 @@ def merge_vocal_gap_fill(
     bpm,
     offset_ms,
     division,
+    preserve_active_vocal_holds: bool = False,
 ) -> tuple[list[Note], dict]:
     """Add at most one safe, audible vocal event per snapped onset group.
 
@@ -265,6 +266,7 @@ def merge_vocal_gap_fill(
     skips = {
         "invalid_note": invalid,
         "main_nearby": 0,
+        "active_vocal_hold_guard": 0,
         "below_vocal_rms": 0,
         "no_safe_lane": 0,
         "fast_jack_guard": 0,
@@ -283,6 +285,13 @@ def merge_vocal_gap_fill(
                 -note.lane,
             ),
         )
+        if (preserve_active_vocal_holds and not representative.hold and any(
+            note.hold and note.start < start < note.end
+            and (start - note.start) <= beat_ms
+            for note in main
+        )):
+            skips["active_vocal_hold_guard"] += 1
+            continue
         rms = _window_rms(samples, rate, representative.start)
         if rms < gate:
             skips["below_vocal_rms"] += 1

@@ -238,7 +238,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         cfg_scale = payload.get("cfg_scale")
         if cfg_scale is None:
             if resolved_mapper["mapper_id"] is not None:
-                cfg_scale = resolved_mapper["recommended_cfg"] or 1.6
+                cfg_scale = resolved_mapper["recommended_cfg"] or 1.3
             else:
                 cfg_scale = 1.0 if key_style == "auto" else 1.5
         scribe = payload.get("scribe", "zhyzx35607")

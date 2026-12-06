@@ -308,3 +308,25 @@ def test_splice_rejects_lane_outside_model_keycount():
     )
     assert merged == []
     assert report["invalid_lane"] == 1
+
+
+def test_vocal_merge_preserves_active_vocal_hold_against_stray_tap():
+    samples = _audible_samples()
+    # Main chart holds a clean vocal LN from 1000..1800ms (120 BPM -> beat=500ms)
+    main = [Note(1000, 1800, lane=0, id="vocal-hold")]
+    # Stray tap candidate at 1250ms (250ms <= 1 beat after hold start, inside active hold)
+    # plus a genuine vocal hold gap at 2500ms outside the hold
+    vocals = [
+        Note(1250, 1250, lane=3, id="stray-tap"),
+        Note(2500, 3000, lane=4, id="real-gap-hold"),
+    ]
+    merged, report = merge_vocal_gap_fill(
+        main, vocals, samples, 1000,
+        keys=7, bpm=120, offset_ms=0, division=12,
+        preserve_active_vocal_holds=True,
+    )
+    added = [n for n in merged if n.source == "vocal_gap_fill"]
+    assert len(added) == 1
+    assert added[0].start == 2500
+    assert report["skipped"]["active_vocal_hold_guard"] == 1
+

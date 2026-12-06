@@ -241,6 +241,339 @@ def generate_section_sequence(
     }
 
 
+def _estimate_section_strain(notes, start_ms: int, end_ms: int) -> tuple[float, float, int]:
+    """Zero-dependency osu!mania local strain proxy (NPS + hold + jack + 85th-pct peak)."""
+    sub = [n for n in notes if start_ms <= n.start < end_ms]
+    count = len(sub)
+    dur_s = max(1.0, (end_ms - start_ms) / 1000.0)
+    nps = count / dur_s
+    if count < 4:
+        return 0.0, round(nps, 3), count
+
+    bin_ms = 2000
+    n_bins = max(1, int((end_ms - start_ms + bin_ms - 1) // bin_ms))
+    bins = []
+    # Pre-index per-lane sorted starts for fast-jack bonus
+    lane_starts: dict[int, list[int]] = {}
+    for n in sub:
+        lane_starts.setdefault(n.lane, []).append(n.start)
+    jack_times: set[tuple[int, int]] = set()
+    for lane, starts in lane_starts.items():
+        starts.sort()
+        for a, b in zip(starts, starts[1:]):
+            if 0 < b - a <= 250:
+                jack_times.add((lane, b))
+
+    for b_idx in range(n_bins):
+        lo = start_ms + b_idx * bin_ms
+        hi = min(end_ms, lo + bin_ms)
+        span_s = max(0.5, (hi - lo) / 1000.0)
+        b_notes = [n for n in sub if lo <= n.start < hi]
+        active_holds = sum(1 for n in sub if n.hold and n.start < hi and n.end > lo)
+        jacks = sum(1 for n in b_notes if (n.lane, n.start) in jack_times)
+        density = (len(b_notes) + 0.30 * active_holds + 0.25 * jacks) / span_s
+        bins.append(density)
+
+    bins.sort()
+    p85 = bins[min(len(bins) - 1, int(0.85 * len(bins)))]
+    mean_d = sum(bins) / len(bins)
+    strain = 0.55 * mean_d + 0.45 * p85
+    return float(strain), round(nps, 3), count
+
+
+def _measure_section_rosu_sr(base_chart_text: str, notes, start_ms: int, end_ms: int, keys: int) -> float | None:
+    """Measure local rosu-pp SR if rosu_pp_py is installed in the worker environment."""
+    sub = [n for n in notes if start_ms <= n.start < end_ms]
+    if len(sub) < 6:
+        return None
+    try:
+        from manialab.domain import export_osu
+        from manialab.v32_difficulty import measure_osu_chart
+
+        sliced = export_osu(sub, keys, None, original=base_chart_text, version="section-probe")
+        return float(measure_osu_chart(sliced)["stars"])
+    except Exception:
+        return None
+
+
+def _strip_section_notes(chart_text: str, start_ms: int, end_ms: int, keys: int) -> str:
+    """Remove notes inside [start_ms, end_ms) and safely clip holds crossing start_ms."""
+    from dataclasses import replace
+    from manialab.domain import export_osu, parse_osu
+
+    parsed = parse_osu(chart_text)
+    kept = []
+    for note in parsed["notes"]:
+        if start_ms <= note.start < end_ms:
+            continue
+        if note.start < start_ms and note.hold and note.end >= start_ms:
+            clipped_end = max(note.start, start_ms - 50)
+            kept.append(replace(note, end=clipped_end, raw=""))
+        else:
+            kept.append(note)
+    return export_osu(kept, keys, None, original=chart_text, version="anti-inversion-ctx")
+
+
+def _run_anti_inversion_rerolls(
+    inference,
+    args,
+    model,
+    tokenizer,
+    sections: list[dict],
+    section_results: list[dict],
+    *,
+    current_chart: Path,
+    audio_path: Path,
+    output_dir: Path,
+    anti_inversion: dict,
+    section_cleanup=None,
+    column_temperature_adapter=None,
+) -> tuple[Path, dict]:
+    """Closed-loop per-section difficulty audit & surgical re-roll inside one GPU load."""
+    from manialab.domain import parse_osu
+    from manialab.v32_charts import sanitize_zero_length_model_holds
+
+    report = {
+        "enabled": True,
+        "metric_source": "none",
+        "measured_sections": 0,
+        "inversions_detected": 0,
+        "rerolls_attempted": 0,
+        "rerolls_accepted": 0,
+        "sections": [],
+        "rerolls": [],
+    }
+    if len(sections) < 2:
+        report["reason"] = "fewer_than_two_sections"
+        return current_chart, report
+
+    keys = int(anti_inversion.get("keycount") or getattr(args, "keycount", 7))
+    max_rerolls = max(0, min(3, int(anti_inversion.get("max_rerolls", 2))))
+    chart_text = current_chart.read_text(encoding="utf-8-sig")
+    chart_text, _ = sanitize_zero_length_model_holds(chart_text, error_context="anti-inversion audit")
+    parsed = parse_osu(chart_text)
+    all_notes = parsed["notes"]
+
+    # Measure every section (rosu_pp if available, else calibrated pure-Python strain proxy)
+    measured = []
+    rosu_available = True
+    for idx, sec in enumerate(sections):
+        s_ms, e_ms = int(sec["start_ms"]), int(sec["end_ms"])
+        dur_s = (e_ms - s_ms) / 1000.0
+        target_diff = float(sec.get("difficulty", getattr(args, "difficulty", 4.0)))
+        role = str(sec.get("role", "verse"))
+        strain, nps, count = _estimate_section_strain(all_notes, s_ms, e_ms)
+        rosu_sr = (
+            _measure_section_rosu_sr(chart_text, all_notes, s_ms, e_ms, keys)
+            if (rosu_available and dur_s >= 6.0 and count >= 6)
+            else None
+        )
+        if dur_s >= 6.0 and count >= 6 and rosu_sr is None:
+            rosu_available = False
+        measured.append({
+            "index": idx,
+            "role": role,
+            "start_ms": s_ms,
+            "end_ms": e_ms,
+            "dur_s": round(dur_s, 2),
+            "target_difficulty": round(target_diff, 3),
+            "note_count": count,
+            "nps": nps,
+            "strain": round(strain, 4),
+            "rosu_sr": round(rosu_sr, 3) if rosu_sr is not None else None,
+            "valid": dur_s >= 6.0 and count >= 6 and strain > 0.0,
+        })
+
+    valid_rows = [row for row in measured if row["valid"]]
+    report["measured_sections"] = len(valid_rows)
+    if len(valid_rows) < 2:
+        report["reason"] = "insufficient_measurable_sections"
+        report["sections"] = measured
+        return current_chart, report
+
+    use_rosu = rosu_available and all(row["rosu_sr"] is not None for row in valid_rows)
+    report["metric_source"] = "rosu_pp" if use_rosu else "strain_proxy"
+    mean_target = sum(row["target_difficulty"] for row in valid_rows) / len(valid_rows)
+    mean_strain = max(sum(row["strain"] for row in valid_rows) / len(valid_rows), 1e-6)
+
+    def calibrate_sr(strain_val: float, rosu_val: float | None) -> float:
+        if use_rosu and rosu_val is not None:
+            return float(rosu_val)
+        return float(max(0.5, min(15.0, mean_target * ((max(strain_val, 1e-6) / mean_strain) ** 0.72))))
+
+    for row in measured:
+        row["measured_sr"] = (
+            round(calibrate_sr(row["strain"], row["rosu_sr"]), 3)
+            if row["valid"] else None
+        )
+
+    # Align targets to the chart's actual average SR so slow ballads / fast songs
+    # evaluate inversions on their own true difficulty scale!
+    mean_measured = sum(row["measured_sr"] for row in valid_rows) / len(valid_rows)
+    scale_shift = mean_measured - mean_target
+    for row in measured:
+        row["relative_target"] = round(
+            max(0.5, min(15.0, row["target_difficulty"] + scale_shift)), 3,
+        )
+
+    total_end_ms = max(int(sec["end_ms"]) for sec in sections)
+    chorus_srs = [
+        row["measured_sr"] for row in valid_rows
+        if row["role"] in ("chorus", "final_chorus") and row["measured_sr"] is not None
+    ]
+    early_non_chorus_srs = [
+        row["measured_sr"] for row in valid_rows
+        if row["role"] in ("intro", "verse", "interlude")
+        and (0.5 * (row["start_ms"] + row["end_ms"]) / max(total_end_ms, 1)) < 0.55
+        and row["measured_sr"] is not None
+    ]
+    min_chorus_sr = min(chorus_srs) if chorus_srs else None
+    max_chorus_sr = max(chorus_srs) if chorus_srs else None
+    max_early_sr = max(early_non_chorus_srs) if early_non_chorus_srs else None
+
+    flagged = []
+    for row in valid_rows:
+        sr = row["measured_sr"]
+        rel_target = row["relative_target"]
+        role = row["role"]
+        reason = None
+        desired_delta = 0.0
+        priority = 0.0
+
+        if role in ("intro", "verse", "interlude"):
+            if (max_chorus_sr is not None and sr > max_chorus_sr - 0.05) or (
+                min_chorus_sr is not None and sr > min_chorus_sr + 0.20
+            ):
+                reason = "early_section_harder_than_chorus"
+                desired_delta = max(-1.6, min(-0.50, rel_target - sr))
+                priority = 2.0 + abs(desired_delta)
+            elif sr > rel_target + 0.70:
+                reason = "early_section_overshot_target"
+                desired_delta = max(-1.6, min(-0.50, rel_target - sr))
+                priority = 1.0 + abs(desired_delta)
+        elif role in ("chorus", "final_chorus"):
+            if max_early_sr is not None and sr < max_early_sr + 0.05:
+                reason = "chorus_easier_than_early_section"
+                desired_delta = min(1.6, max(0.50, rel_target - sr))
+                priority = (2.5 if role == "final_chorus" else 2.0) + abs(desired_delta)
+            elif sr < rel_target - 0.65:
+                reason = "chorus_undershot_target"
+                desired_delta = min(1.6, max(0.50, rel_target - sr))
+                priority = (1.5 if role == "final_chorus" else 1.0) + abs(desired_delta)
+        elif role == "outro":
+            if sr > rel_target + 0.65 or (max_chorus_sr is not None and sr > max_chorus_sr * 0.90):
+                reason = "outro_spiked"
+                desired_delta = max(-1.6, min(-0.50, rel_target - sr))
+                priority = 1.2 + abs(desired_delta)
+
+        if reason is not None:
+            flagged.append((priority, row, reason, desired_delta))
+
+    report["inversions_detected"] = len(flagged)
+    flagged.sort(key=lambda item: item[0], reverse=True)
+    logger = inference.get_default_logger()
+    base_seed = int(getattr(args, "seed", 20261205) or 20261205)
+
+    for attempt, (_priority, row, reason, desired_delta) in enumerate(flagged[:max_rerolls], start=1):
+        idx = row["index"]
+        sec = sections[idx]
+        s_ms, e_ms = row["start_ms"], row["end_ms"]
+        old_diff = float(sec.get("difficulty", getattr(args, "difficulty", 4.0)))
+        new_diff = round(max(1.0, min(15.0, old_diff + 0.85 * desired_delta)), 3)
+        if abs(new_diff - old_diff) < 0.15:
+            continue
+
+        report["rerolls_attempted"] += 1
+        cur_text = current_chart.read_text(encoding="utf-8-sig")
+        cur_text, _ = sanitize_zero_length_model_holds(cur_text, error_context=f"anti-inv-pre-{attempt}")
+        stripped_text = _strip_section_notes(cur_text, s_ms, e_ms, keys)
+        stripped_path = Path(output_dir).resolve() / f"anti-inversion-ctx-{attempt}.osu"
+        stripped_path.write_text(stripped_text, encoding="utf-8-sig")
+
+        reroll_args = copy.deepcopy(args)
+        reroll_args.audio_path = str(Path(audio_path).resolve())
+        reroll_args.beatmap_path = str(stripped_path)
+        reroll_args.output_path = str(Path(output_dir).resolve())
+        reroll_args.start_time = s_ms
+        reroll_args.end_time = e_ms
+        reroll_args.add_to_beatmap = True
+        reroll_args.overwrite_reference_beatmap = False
+        reroll_args.export_osz = False
+        reroll_sec = {**sec, "difficulty": new_diff}
+        _apply_section_conditions(reroll_args, reroll_sec)
+        reroll_seed = base_seed + 101 * attempt
+        reroll_args.seed = reroll_seed
+        if hasattr(inference, "setup_inference_environment"):
+            inference.setup_inference_environment(reroll_seed)
+
+        generation_config, beatmap_config = inference.get_config(reroll_args)
+        t0 = time.perf_counter()
+        _res, cand_path = inference.generate(
+            reroll_args,
+            audio_path=reroll_args.audio_path,
+            beatmap_path=reroll_args.beatmap_path,
+            output_path=reroll_args.output_path,
+            generation_config=generation_config,
+            beatmap_config=beatmap_config,
+            model=model,
+            tokenizer=tokenizer,
+            timing_model=model,
+            timing_tokenizer=tokenizer,
+            verbose=False,
+            logger=logger,
+        )
+        elapsed = time.perf_counter() - t0
+        cand_path = Path(cand_path).resolve()
+        if not cand_path.is_file():
+            continue
+        cand_path, _cleanup = _prepare_generated_map(
+            cand_path, cleanup=section_cleanup, label=f"anti-inv-{attempt}",
+        )
+        cand_text = cand_path.read_text(encoding="utf-8-sig")
+        cand_text, _ = sanitize_zero_length_model_holds(cand_text, error_context=f"anti-inv-post-{attempt}")
+        cand_notes = parse_osu(cand_text)["notes"]
+        cand_strain, cand_nps, cand_count = _estimate_section_strain(cand_notes, s_ms, e_ms)
+        cand_rosu = _measure_section_rosu_sr(cand_text, cand_notes, s_ms, e_ms, keys) if use_rosu else None
+        after_sr = calibrate_sr(cand_strain, cand_rosu) if cand_count >= 4 else None
+
+        before_sr = row["measured_sr"]
+        rel_target = row["relative_target"]
+        accepted = (
+            after_sr is not None
+            and cand_count >= 4
+            and (after_sr - before_sr) * desired_delta > 0
+            and abs(after_sr - rel_target) + 0.08 < abs(before_sr - rel_target)
+        )
+        reroll_entry = {
+            "section_index": idx + 1,
+            "role": row["role"],
+            "start_ms": s_ms,
+            "end_ms": e_ms,
+            "reason": reason,
+            "old_difficulty": old_diff,
+            "new_difficulty": new_diff,
+            "before_sr": before_sr,
+            "after_sr": round(after_sr, 3) if after_sr is not None else None,
+            "before_nps": row["nps"],
+            "after_nps": cand_nps,
+            "accepted": accepted,
+            "elapsed_seconds": round(elapsed, 2),
+        }
+        report["rerolls"].append(reroll_entry)
+        if accepted:
+            current_chart = cand_path
+            report["rerolls_accepted"] += 1
+            row["measured_sr"] = round(after_sr, 3)
+            row["nps"] = cand_nps
+            if idx < len(section_results):
+                section_results[idx]["difficulty"] = new_diff
+                section_results[idx]["anti_inversion_rerolled"] = True
+                section_results[idx]["map"] = str(cand_path)
+
+    report["sections"] = measured
+    return current_chart, report
+
+
 def generate_section_passes(
     inference,
     args,
@@ -254,6 +587,7 @@ def generate_section_passes(
     dropout_rescue=None,
     section_cleanup=None,
     column_temperature_adapter=None,
+    anti_inversion=None,
 ):
     """Run multiple feeds/maps in sequence without releasing the loaded model."""
     if not isinstance(passes, list) or not passes:
@@ -261,6 +595,7 @@ def generate_section_passes(
     current_chart = Path(reference_chart).resolve()
     pass_reports = []
     flat_sections = []
+    anti_inversion_report = None
     started = time.perf_counter()
     for index, pass_data in enumerate(passes, start=1):
         if not isinstance(pass_data, dict):
@@ -288,6 +623,22 @@ def generate_section_passes(
         )
         current_chart = Path(sequence["map"]).resolve()
         section_reports = [dict(section, pass_name=name) for section in sequence["sections"]]
+        if (name == "main" and isinstance(anti_inversion, dict)
+                and anti_inversion.get("enabled")):
+            current_chart, anti_inversion_report = _run_anti_inversion_rerolls(
+                inference,
+                args,
+                model,
+                tokenizer,
+                pass_data.get("sections") or [],
+                section_reports,
+                current_chart=current_chart,
+                audio_path=feed,
+                output_dir=Path(output_dir).resolve(),
+                anti_inversion=anti_inversion,
+                section_cleanup=section_cleanup,
+                column_temperature_adapter=column_temperature_adapter,
+            )
         flat_sections.extend(section_reports)
         pass_reports.append({
             "name": name,
@@ -343,6 +694,9 @@ def generate_section_passes(
                 bpm=vocal_merge["bpm"],
                 offset_ms=vocal_merge["offset_ms"],
                 division=vocal_merge["division"],
+                preserve_active_vocal_holds=bool(
+                    vocal_merge.get("preserve_active_vocal_holds", False)
+                ),
             )
             merged_chart = export_osu(
                 merged_notes,
@@ -469,6 +823,7 @@ def generate_section_passes(
         "passes": pass_reports,
         "vocal_merge": vocal_merge_report,
         "dropout_inpaint": dropout_report,
+        "anti_inversion": anti_inversion_report,
         "sections": flat_sections,
         "generation_elapsed_seconds": time.perf_counter() - started,
     }
@@ -557,6 +912,7 @@ def run_request(request_path: str | Path) -> dict:
         dropout_rescue=request.get("dropout_rescue"),
         section_cleanup=request.get("section_cleanup"),
         column_temperature_adapter=column_temperature_adapter,
+        anti_inversion=request.get("anti_inversion"),
     )
     result.update({
         "model_load_seconds": model_load_seconds,

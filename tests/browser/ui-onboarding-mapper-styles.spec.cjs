@@ -43,8 +43,8 @@ test('beginner onboarding guide, progressive disclosure, and mapper style cards 
   await page.locator('#v32MapperStyle').selectOption('mochineko');
   await expect(page.locator('#v32MapperCard')).toContainText('公式感');
   await expect(page.locator('#v32MapperCard')).toContainText('~30%');
-  await expect(page.locator('#v32MapperCard .mapper-caution')).toHaveCount(0);
-  await expect(page.locator('#v32CfgScale')).toHaveValue('1.6');
+  await expect(page.locator('#v32MapperCard .mapper-caution')).toContainText('默认平衡');
+  await expect(page.locator('#v32CfgScale')).toHaveValue('1.3');
 
   // One-click Flagship switch hint appears on v32-mini and works
   await expect(page.locator('#v32MapperCard .mapper-tip-row button')).toBeVisible();
@@ -81,7 +81,7 @@ test('beginner onboarding guide, progressive disclosure, and mapper style cards 
   expect(submitted).toMatchObject({
     model_variant: 'v32',
     mapper_style: 'mochineko',
-    cfg_scale: 1.6,
+    cfg_scale: 1.3,
   });
 
   // Batch mode expands layout & updates guide bar and batch mapper card
@@ -93,5 +93,5 @@ test('beginner onboarding guide, progressive disclosure, and mapper style cards 
   });
   await page.locator('#batchMapperStyle').selectOption('syrion');
   await expect(page.locator('#batchMapperCard')).toContainText('放手面');
-  await expect(page.locator('#batchCfgScale')).toHaveValue('1.6');
+  await expect(page.locator('#batchCfgScale')).toHaveValue('1.3');
 });
