@@ -172,6 +172,27 @@ def export_osu(notes, keys, template_path: Path, title="Untitled", artist="Unkno
         if n.raw:
             p = n.raw.split(",")
             p[0] = str(x)
+            if n.hold and len(p) >= 4:
+                try:
+                    hit_type = int(p[3])
+                except ValueError:
+                    raise ValueError("LN HitObject type 无效")
+                # The circle bit takes precedence in osu! consumers when
+                # combined with the hold bit. Serialize mania holds as type
+                # 128 while preserving the NewCombo flag and other metadata.
+                if len(p) >= 6:
+                    tail = p[5].split(":")
+                    if hit_type & 1 and len(tail) == 5 and tail[-1] == "":
+                        # Repair the historical type-129 promotion bug, which
+                        # overwrote the first tap sample field with the LN end.
+                        tail.insert(1, tail[1])
+                    minimum_tail_fields = 6 if tail[-1] == "" else 5
+                    if len(tail) < minimum_tail_fields:
+                        missing_fields = minimum_tail_fields - len(tail)
+                        insert_at = len(tail) - 1 if tail[-1] == "" else len(tail)
+                        tail[insert_at:insert_at] = ["0"] * missing_fields
+                    p[5] = ":".join(tail)
+                p[3] = str((hit_type & ~(1 | 2 | 8 | 128)) | 128)
             lines.append(",".join(p))
         else:
             tail = f"{n.end}:0:0:0:0:" if n.hold else "0:0:0:0:"

@@ -8,6 +8,7 @@ let v32GenerateAvailable=false,v32EngineStatus=null;
 let singleEngineTouched=false,batchEngineTouched=false,divisionTouched=false,batchDivisionTouched=false;
 let singleCfgTouched=false,batchCfgTouched=false;
 let timingDiagnostics=null,timingRequest=0;
+let timingClockTouched=false;
 let lastClockShift=22.5;
 let clockAnchor=22.5;
 const clockShift=()=>Number($('audioShift').value);
@@ -375,13 +376,22 @@ function currentTimingClock(){return {bpm:Number($('bpm').value),offset:Number($
 function sameTimingClock(clock){const current=currentTimingClock();return !!clock&&Object.keys(current).every(key=>clock[key]===current[key]);}
 // Keep inferred clocks aligned with the server default; explicit edits use chartOffset.
 function autoChartOffset(value){return Math.round(value);}
+function preferredPrecisionClock(analysis){
+  const tempo=analysis?.tempo;
+  const candidates=(tempo?.precise_candidates||[]).filter(candidate=>candidate?.precision_suggestion===true
+    &&Number.isFinite(Number(candidate.bpm))&&Number.isFinite(Number(candidate.offset)));
+  if(!candidates.length)return null;
+  return [...candidates].sort((left,right)=>
+    Math.abs(Number(left.bpm)-Number(tempo.bpm))-Math.abs(Number(right.bpm)-Number(tempo.bpm))
+    ||Number(right.score||0)-Number(left.score||0))[0];
+}
 function captureTimingDraft(extraFields=[]){
   const fields=['bpm','offset','division','audioShift','auditionOffset','mode','v32TimingSource',...extraFields];
-  return {values:Object.fromEntries(fields.map(id=>[id,$(id).value])),confirmed:$('timingConfirmed').checked,anchor:clockAnchor};
+  return {values:Object.fromEntries(fields.map(id=>[id,$(id).value])),confirmed:$('timingConfirmed').checked,anchor:clockAnchor,clockTouched:timingClockTouched};
 }
 function restoreTimingDraft(draft){
   for(const [id,value] of Object.entries(draft.values))$(id).value=value;
-  lastClockShift=clockShift();clockAnchor=draft.anchor;$('timingConfirmed').checked=draft.confirmed;
+  lastClockShift=clockShift();clockAnchor=draft.anchor;timingClockTouched=!!draft.clockTouched;$('timingConfirmed').checked=draft.confirmed;
   // loadState may have displayed the saved candidate's diagnosis. Restoring a
   // different draft clock cannot reuse that result or its marked windows.
   if(timingDiagnostics&&!sameTimingClock(timingDiagnostics.clock)){clearTimingDiagnostics();renderTimingLocations();}
@@ -404,13 +414,24 @@ function normalizeTimingOffset(){
 function renderOriginalTempoNote(){
   const analysis=state?.analysis,tempo=analysis?.tempo;
   if(!tempo){$('tempoNote').textContent='分析后校准 BPM / Offset，再生成谱面。';return;}
+  const precise=preferredPrecisionClock(analysis);
   const explanation=analysis.fast_timing_only===true
     ?tempo.stable===false?'本地拍线估计有波动，但仍可直接生成；可编辑 BPM / Offset 或粘贴参考 Timing。':'可直接使用本地拍线生成；需要时可编辑 BPM / Offset 或粘贴参考 Timing。'
     :tempo.evidence_source==='drums'&&!tempo.timing_coverage_revision?'旧版鼓声拍线未检查缺鼓段落，请重新分析后确认前奏和间奏。':tempo.reliability||'可试听核对原始估计。';
   const timingNote=analysis.fast_timing_only===true?'': ' 原始结论不代替当前拍线检查。';
-  $('tempoNote').textContent=`原始估计：${tempo.bpm} BPM · 原音频 Offset ${tempo.offset} ms · ${tempo.division||4} 等分。${explanation}${timingNote} 起音融合 ${analysis.fused_attacks||0} 处 · 分析耗时 ${analysis.elapsed_seconds??'未知'} 秒 · ${analysis.cached?'复用音高缓存':'本次运行音高模型'}。`;
+  const preciseNote=precise?`默认采用精确候选 ${Number(precise.bpm).toFixed(3)} BPM / ${Math.round(precise.offset)} ms，减少整曲漂移。`:'';
+  $('tempoNote').textContent=`原始估计：${tempo.bpm} BPM · 原音频 Offset ${tempo.offset} ms · ${tempo.division||4} 等分。${preciseNote}${explanation}${timingNote} 起音融合 ${analysis.fused_attacks||0} 处 · 分析耗时 ${analysis.elapsed_seconds??'未知'} 秒 · ${analysis.cached?'复用音高缓存':'本次运行音高模型'}。`;
 }
 function clearTimingDiagnostics(){timingRequest++;timingDiagnostics=null;timingSections=[];$('timingReport').textContent=state?.analysis?fastTimingOnly()?'本地拍线尚未检查；可选执行整曲诊断。':'当前拍线尚未检查，请检查整曲并试听确认。':'';}
+function usePreferredPrecisionClockForGeneration(){
+  if(timingClockTouched||!state?.analysis||state.mode!=='audio')return false;
+  const precise=preferredPrecisionClock(state.analysis);if(!precise)return false;
+  const bpm=Number(precise.bpm).toFixed(3),offset=autoChartOffset(Number(precise.offset)-clockShift());
+  if(Number($('bpm').value).toFixed(3)===bpm&&Number($('offset').value)===offset)return false;
+  $('bpm').value=bpm;$('offset').value=String(offset);clockAnchor=Number(precise.offset);
+  cueClock.reset();$('timingConfirmed').checked=false;clearTimingDiagnostics();renderTimingLocations();updateGridStatus();draw();
+  return true;
+}
 function showTimingDiagnostics(diagnostics,prefix=''){
   if(diagnostics.clock&&!sameTimingClock(diagnostics.clock))return false;
   timingDiagnostics=diagnostics;timingSections=diagnostics.sections||[];
@@ -457,6 +478,7 @@ function generationOrigin(candidate){
 function isCreatedKey(value){return typeof value==='string'||typeof value==='number'&&Number.isFinite(value);}
 function loadState(s,{newAudioProject=false}={}){
   projectLoadRequest++;const changed=state?.id!==s.id||state?.original!==s.original,previousCandidateId=variant()?.candidate_id;cancelAuditionPlayback();cueClock.reset();state=s;
+  if(changed||previousCandidateId!==variant()?.candidate_id)timingClockTouched=false;
   if(changed){singleMultiCandidateIds=[];$('exportMultiOsz').classList.add('hidden');$('exportMultiOsz').disabled=true;}
   setSettings(newAudioProject&&s.mode==='audio'&&(!Array.isArray(s.variants)||s.variants.length===0)
     ?{...s.settings,...GENERATION_PRESETS.hybrid_adaptive}
@@ -470,8 +492,9 @@ function loadState(s,{newAudioProject=false}={}){
   $('candidateLora').classList.toggle('hidden',!v?.report?.v32);
   $('candidateLora').textContent=v?.report?.v32?candidateLora(v):'';
   lastClockShift=v?.audio_shift_ms??s.audio_shift_ms??(s.analysis?0:22.5);$('audioShift').value=lastClockShift;
-  const tempo=v||s.analysis?.tempo;$('bpm').value=tempo?.bpm??120;$('offset').value=autoChartOffset((tempo?.offset??0)-(v||!s.analysis?0:clockShift()));
-  clockAnchor=!v&&s.analysis?s.analysis.tempo.offset:Number($('offset').value)+clockShift();
+  const preciseClock=!v?preferredPrecisionClock(s.analysis):null;
+  const tempo=v||(preciseClock?{...s.analysis.tempo,...preciseClock}:s.analysis?.tempo);$('bpm').value=tempo?.bpm??120;$('offset').value=autoChartOffset((tempo?.offset??0)-(v||!s.analysis?0:clockShift()));
+  clockAnchor=!v&&s.analysis?(preciseClock?.offset??s.analysis.tempo.offset):Number($('offset').value)+clockShift();
   if(changed)$('auditionOffset').value=$('offset').value;
   $('timingConfirmed').checked=!!v?.timing_confirmed;
   if(changed||previousCandidateId!==v?.candidate_id){
@@ -479,6 +502,7 @@ function loadState(s,{newAudioProject=false}={}){
   }
   $('division').value=divisionTouched?(tempo?.division||$('division').value):$('singleEngine').value==='traditional'?(tempo?.division||4):12;
   tempoChoices=[...(s.analysis?.tempo?.candidates||[]),...(s.analysis?.tempo?.precise_candidates||[])].map(c=>({...c,audio_offset:c.offset,offset:autoChartOffset(c.offset-clockShift())}));showTempoChoices();
+  if(preciseClock){const selected=tempoChoices.findIndex(candidate=>candidate.precision_suggestion&&Math.abs(Number(candidate.bpm)-Number(preciseClock.bpm))<.001&&Math.abs(Number(candidate.audio_offset)-Number(preciseClock.offset))<.01);if(selected>=0)$('tempoCandidates').value=String(selected);}
   renderOriginalTempoNote();clearTimingDiagnostics();
   if(v?.timing_diagnostics)showTimingDiagnostics(v.timing_diagnostics);
   else if(v?.mode==='audio')$('timingReport').textContent='当前拍线尚未检查；旧候选未记录完整诊断，请重新检查整曲。';
@@ -1373,6 +1397,7 @@ async function runBatchGeneration(){
 }
 async function importFiles(files){if(!files.length||busy)return;setBusy(true);$('jobText').textContent='导入素材…';try{const data=new FormData();for(const f of files)data.append('files',f);loadState(await api('/api/import',data,true),{newAudioProject:true});msg(state.mode==='remap'?'原谱已导入，可直接严格重新定轨。':'音频已导入，点击分析音频开始。');}finally{setBusy(false);$('files').value='';}}
 async function generate(region){
+  if(usePreferredPrecisionClockForGeneration())msg('本次自动采用音频分析给出的精确 BPM / Offset，避免整曲取整漂移。');
   $('offset').value=chartOffset(Number($('offset').value));
   const preset=$('preset').value,engine=$('singleEngine').value;
   const loraIssue=singleLoraIssue(engine);if(loraIssue)throw Error(loraIssue.message);
@@ -1672,9 +1697,9 @@ function drawBeatGrid(c,left,width,bottom,scale,t,span){
   for(const b of beatsBetween(t,t+span)){const y=bottom-(b.time-t)*scale;c.strokeStyle=b.accent?'#52766d':'#2e4a4a';c.lineWidth=b.accent?1.5:1;c.beginPath();c.moveTo(left,y);c.lineTo(width-12,y);c.stroke();}
   c.lineWidth=1;
 }
-function timingChanged(preserveClockAnchor=false){ if(!preserveClockAnchor)clockAnchor=Number($('offset').value)+clockShift();cueClock.reset();$('timingConfirmed').checked=false;updateGenerationButtons();clearTimingDiagnostics();renderTimingLocations();lastScheduledBeat=-Infinity;updateGridStatus();draw();window.drawWaveDetail?.(); }
+function timingChanged(preserveClockAnchor=false,userClockEdit=true){ if(userClockEdit)timingClockTouched=true; if(!preserveClockAnchor)clockAnchor=Number($('offset').value)+clockShift();cueClock.reset();$('timingConfirmed').checked=false;updateGenerationButtons();clearTimingDiagnostics();renderTimingLocations();lastScheduledBeat=-Infinity;updateGridStatus();draw();window.drawWaveDetail?.(); }
 ['bpm','offset','division'].forEach(id=>$(id).addEventListener('input',()=>timingChanged(id!=='offset')));
-$('audioShift').addEventListener('change',()=>{const value=clockShift();if(!Number.isFinite(value)||Math.abs(value)>100)return;$('offset').value=autoChartOffset(clockAnchor-value);lastClockShift=value;tempoChoices=tempoChoices.map(c=>({...c,offset:autoChartOffset(c.audio_offset-value)}));showTempoChoices();timingChanged(true);msg(`制谱提前量 ${value} ms；Offset 已同步调整。原始采音保留，需重新生成整谱。`);});
+$('audioShift').addEventListener('change',()=>{const value=clockShift();if(!Number.isFinite(value)||Math.abs(value)>100)return;$('offset').value=autoChartOffset(clockAnchor-value);lastClockShift=value;tempoChoices=tempoChoices.map(c=>({...c,offset:autoChartOffset(c.audio_offset-value)}));showTempoChoices();timingChanged(true,false);msg(`制谱提前量 ${value} ms；Offset 已同步调整。原始采音保留，需重新生成整谱。`);});
 $('tempoCandidates').onchange=()=>{const i=$('tempoCandidates').value;if(i==='')return;const c=tempoChoices[Number(i)];$('bpm').value=c.bpm;$('offset').value=c.offset;$('division').value=c.division;clockAnchor=c.audio_offset;timingChanged(true);if(c.precision_suggestion)msg(`已采用 ${c.bpm} BPM 精确候选；可试听歌曲开头和结尾，观察是否逐渐漂移。`);};
 $('halfBpm').onclick=()=>{$('bpm').value=Math.max(10,Number($('bpm').value)/2);timingChanged(true);};
 $('doubleBpm').onclick=()=>{$('bpm').value=Math.min(1000,Number($('bpm').value)*2);timingChanged(true);};

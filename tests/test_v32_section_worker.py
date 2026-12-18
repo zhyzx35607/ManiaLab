@@ -249,6 +249,81 @@ def test_section_boundary_is_sanitized_and_snapped_before_next_section(tmp_path)
     assert report["sections"][0]["boundary_cleanup"]["grid_snap"]["adjusted_objects"] == 1
 
 
+def test_section_cleanup_discards_negative_time_and_out_of_range_model_objects(tmp_path):
+    from manialab.domain import parse_osu
+
+    template = Path(__file__).parents[1] / "vendor" / "mapperatorinator" / "template.osu"
+    chart = export_osu(
+        [Note(500, 500, 0, id="valid")],
+        7,
+        template,
+        audio="song.wav",
+        bpm=120,
+        offset=0,
+        grid_division=4,
+    )
+    from manialab.v32_charts import _format_sections
+
+    chart_parts = sections(chart)
+    chart_parts["HitObjects"].extend([
+        "-1,192,750,1,0,0:0:0:0:",
+        "42,192,-25,1,0,0:0:0:0:",
+    ])
+    chart_path = tmp_path / "generated.osu"
+    chart_path.write_text(
+        _format_sections(chart_parts),
+        encoding="utf-8-sig",
+    )
+
+    cleaned_path, report = v32_section_worker._prepare_generated_map(
+        chart_path,
+        cleanup={"bpm": 120, "offset_ms": 0, "division": 4, "keycount": 7},
+        label="anti-inv-1",
+    )
+
+    assert report["invalid_object_lines_dropped"] == 2
+    assert len(parse_osu(cleaned_path.read_text(encoding="utf-8-sig"))["notes"]) == 1
+
+
+def test_section_cleanup_falls_back_when_preserving_ln_endpoints_leaves_overlap(tmp_path):
+    from manialab.v32_charts import _format_sections
+
+    chart = export_osu(
+        [Note(0, 1000, 0, id="hold"), Note(500, 500, 1, id="tap")],
+        6,
+        Path(__file__).parents[1] / "vendor" / "mapperatorinator" / "template.osu",
+        audio="song.wav",
+        bpm=120,
+        offset=0,
+        grid_division=4,
+    )
+    parts = sections(chart)
+    hit_objects = parts["HitObjects"]
+    first = hit_objects[0].split(",")
+    second = hit_objects[1].split(",")
+    first[0] = second[0] = "42"
+    first[2] = "0"
+    second[2] = "500"
+    parts["HitObjects"] = [",".join(first), ",".join(second)]
+    chart = _format_sections(parts)
+    path = tmp_path / "overlap.osu"
+    path.write_text(chart, encoding="utf-8-sig")
+
+    cleaned, report = v32_section_worker._prepare_generated_map(
+        path,
+        cleanup={"bpm": 120, "offset_ms": 0, "division": 4, "keycount": 6},
+        label="fallback",
+    )
+    parsed = __import__("manialab.domain", fromlist=["parse_osu"]).parse_osu(
+        cleaned.read_text(encoding="utf-8-sig"),
+    )
+
+    assert report["collision_cleanup_endpoint_fallback"]["preserve_ln_endpoints"] is False
+    assert __import__("manialab.domain", fromlist=["validate"]).validate(
+        parsed["notes"], 6,
+    )["valid"]
+
+
 def test_section_passes_reuse_loaded_model_across_alternate_feed(tmp_path):
     audio = tmp_path / "song.wav"
     vocal_feed = tmp_path / "vocal.wav"

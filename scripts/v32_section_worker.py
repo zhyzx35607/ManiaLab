@@ -95,6 +95,32 @@ def _validated_section_cleanup(raw_cleanup):
     }
 
 
+def _discard_invalid_generated_hitobjects(chart_text: str) -> tuple[str, int]:
+    output = []
+    section = ""
+    discarded = 0
+    for line in chart_text.splitlines():
+        if line.startswith("[") and line.endswith("]"):
+            section = line
+            output.append(line)
+            continue
+        if section != "[HitObjects]" or not line.strip() or line.startswith("//"):
+            output.append(line)
+            continue
+        fields = line.split(",")
+        try:
+            x = int(fields[0])
+            start = int(fields[2])
+        except (IndexError, ValueError):
+            discarded += 1
+            continue
+        if not 0 <= x < 512 or start < 0:
+            discarded += 1
+            continue
+        output.append(line)
+    return "\n".join(output) + "\n", discarded
+
+
 def _prepare_generated_map(path, *, cleanup, label):
     if cleanup is None:
         return Path(path).resolve(), {"enabled": False}
@@ -103,13 +129,19 @@ def _prepare_generated_map(path, *, cleanup, label):
         sanitize_zero_length_model_holds,
         snap_chart_to_grid,
     )
+    from manialab.domain import parse_osu, validate
 
     path = Path(path).resolve()
-    original = path.read_text(encoding="utf-8-sig")
+    raw_chart = path.read_text(encoding="utf-8-sig")
+    original, invalid_object_lines = _discard_invalid_generated_hitobjects(raw_chart)
     chart, hold_repair = sanitize_zero_length_model_holds(
         original, error_context=f"section worker {label}",
     )
-    report = {"enabled": True, "zero_length_holds_repaired": hold_repair["downgraded"]}
+    report = {
+        "enabled": True,
+        "invalid_object_lines_dropped": invalid_object_lines,
+        "zero_length_holds_repaired": hold_repair["downgraded"],
+    }
     chart, snap_report = snap_chart_to_grid(
         chart,
         bpm=cleanup["bpm"],
@@ -122,9 +154,19 @@ def _prepare_generated_map(path, *, cleanup, label):
         grid_step_ms=60_000 / cleanup["bpm"] / cleanup["division"],
         preserve_ln_endpoints=True,
     )
+    endpoint_fallback = None
+    if not validate(parse_osu(chart)["notes"], cleanup["keycount"])["valid"]:
+        chart, endpoint_fallback = clean_snapped_model_collisions(
+            chart,
+            model_keys=cleanup["keycount"],
+            grid_step_ms=60_000 / cleanup["bpm"] / cleanup["division"],
+            preserve_ln_endpoints=False,
+        )
     report["grid_snap"] = snap_report
     report["collision_cleanup"] = collision_report
-    if chart == original:
+    if endpoint_fallback is not None:
+        report["collision_cleanup_endpoint_fallback"] = endpoint_fallback
+    if chart == raw_chart:
         return path, report
     output = path.parent / f"{path.stem}-{label}-cleaned.osu"
     output.write_text(chart, encoding="utf-8-sig")

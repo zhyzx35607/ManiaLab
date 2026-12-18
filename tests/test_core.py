@@ -26,6 +26,54 @@ def test_roundtrip(keys):
     assert parsed["metadata"]["Title"] == "中文曲名"
 
 
+def test_export_canonicalizes_promoted_ln_type_for_osu_consumers():
+    promoted = Note(
+        1000,
+        2000,
+        lane=0,
+        id="promoted",
+        raw="42,192,1000,129,0,2000:2:2:-1:30:",
+    )
+
+    parsed = parse_osu(export_osu([promoted], 7, TEMPLATE))
+    fields = parsed["notes"][0].raw.split(",")
+
+    assert parsed["notes"][0].hold
+    assert fields[3] == "128"
+    assert fields[5] == "2000:2:2:-1:30:"
+
+
+def test_export_repairs_legacy_circle_hold_sample_tail():
+    promoted = Note(
+        1000,
+        2000,
+        lane=0,
+        id="legacy-promoted",
+        raw="42,192,1000,129,0,2000:2:-1:30:",
+    )
+
+    parsed = parse_osu(export_osu([promoted], 7, TEMPLATE))
+
+    assert parsed["notes"][0].raw.split(",")[3] == "128"
+    assert parsed["notes"][0].raw.split(",")[5] == "2000:2:2:-1:30:"
+
+
+@pytest.mark.parametrize("raw_tail", ["1500:0:0:0:", "1500:0:0:0:0:"])
+def test_export_completes_short_ln_hit_samples_for_osu_parsers(raw_tail):
+    from rosu_pp_py import Beatmap
+
+    note = Note(1000, 1500, lane=0, raw=f"42,192,1000,128,0,{raw_tail}")
+    chart = export_osu([note], 7, TEMPLATE)
+
+    parsed = parse_osu(chart)
+    fields = parsed["notes"][0].raw.split(",")
+    beatmap = Beatmap(content=chart)
+
+    assert fields[3] == "128"
+    assert fields[5] == "1500:0:0:0:0:"
+    assert (beatmap.n_objects, beatmap.n_circles, beatmap.n_holds) == (1, 0, 1)
+
+
 @pytest.mark.parametrize("keys", range(6,11))
 def test_remap_preserves_events(keys):
     notes = [Note(1000,5000,0,id="a"), Note(1000,4000,1,id="b"), Note(1500,1500,2,id="c"), Note(4000,6000,1,id="d")]

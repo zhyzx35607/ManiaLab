@@ -226,11 +226,16 @@ def snap_chart_to_grid(
     tick = 60000 / float(bpm) / division
     if not math.isfinite(tick) or tick <= 0:
         raise ValueError("拍格周期无效")
+    first_nonnegative_tick = math.ceil(-float(offset_ms) / tick - 1e-9)
     notes = []
     moved = []
     downgraded_holds = []
     for note in parsed["notes"]:
-        start = round(offset_ms + round((note.start - offset_ms) / tick) * tick)
+        start_tick = max(
+            first_nonnegative_tick,
+            round((note.start - offset_ms) / tick),
+        )
+        start = round(offset_ms + start_tick * tick)
         end = (
             round(offset_ms + round((note.end - offset_ms) / tick) * tick)
             if note.hold else start

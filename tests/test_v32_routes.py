@@ -22,7 +22,7 @@ from manialab.separation import PROFILES
 from manialab.storage import Projects as ProjectStore
 from manialab.task_service import ProjectTasks
 from manialab.v32_engine import MODEL_SPECS, V32Engine
-from manialab.v32_charts import clean_snapped_model_collisions
+from manialab.v32_charts import clean_snapped_model_collisions, snap_chart_to_grid
 from manialab.v32_routes import (
     _dynamic_v32_sections,
     _postprocess_generated_notes,
@@ -240,6 +240,26 @@ def test_snapped_collision_cleanup_can_preserve_true_ln_endpoints_for_surgical_p
     assert next(note for note in notes if note.hold).end == 1500
     assert report["preserve_ln_endpoints"] is True
     assert report["overlapping_ln_tails_trimmed"] == 0
+
+
+def test_precise_offset_grid_snap_never_moves_first_notes_before_audio_start():
+    chart = _osu(7, notes=[Note(0, 0, 0, id="opening-onset")])
+
+    snapped, report = snap_chart_to_grid(
+        chart,
+        bpm=69.976,
+        offset_ms=339,
+        division=12,
+    )
+
+    note = parse_osu(snapped)["notes"][0]
+    assert note.start >= 0
+    assert note.start == report["adjustments"][0]["new_start_ms"]
+    from manialab.timing import grid_report
+
+    assert grid_report(
+        [note], {"bpm": 69.976, "offset": 339, "division": 12},
+    )["off_grid"] == 0
 
 
 def _upstream_timing_event_times(reference_path: Path) -> list[int]:
