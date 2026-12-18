@@ -113,6 +113,9 @@ def analysis_timing_diagnostics(analysis, tempo):
     from .domain import note_from
     clock = {k: tempo[k] for k in ('bpm', 'offset')}
     clock.update(division=tempo.get('division', 4), audio_shift_ms=tempo.get('audio_shift_ms', 0))
+    for field in ('precision_source', 'rounded_clock'):
+        if field in tempo:
+            clock[field] = tempo[field]
     attacks = chart_clock_notes([note_from(n) for n in analysis.get('timing_attacks', [])], clock['audio_shift_ms'])
     sections = grid_diagnostics(attacks, clock['bpm'], clock['offset'], clock['division'])
     originals = {(s['start_ms'], s['end_ms']): s for s in analysis.get('tempo', {}).get('sections', [])}
@@ -236,9 +239,15 @@ def estimate_timing(attacks, duration, beats_ms=None):
     octave_options.sort(key=lambda row: rank(row[0]), reverse=True)
     octave_candidates = []
     for candidate, is_precise in octave_options:
+        coverage_floor = (
+            .65
+            if best.get("beat_support", 0) >= .75
+            and candidate.get("score", 0) > best.get("score", 0)
+            else .8
+        )
         if (not 44 <= candidate["bpm"] <= 301 or
                 abs(max(candidate["bpm"], best["bpm"]) / min(candidate["bpm"], best["bpm"]) - 2) > .04 or
-                candidate["coverage"] < .8 or candidate["median_error_ms"] > 18 or
+                candidate["coverage"] < coverage_floor or candidate["median_error_ms"] > 18 or
                 any(abs(candidate["bpm"] - existing["bpm"]) <
                     (PRECISE_BPM_DEDUP_TOLERANCE if is_precise and existing_is_precise else .15)
                     for existing, existing_is_precise in octave_candidates)):
@@ -270,6 +279,31 @@ def estimate_timing(attacks, duration, beats_ms=None):
             if not any(abs(c["bpm"] - candidate["bpm"]) < .15 for c in candidates):
                 candidates.append(candidate)
         candidates.sort(key=rank, reverse=True)
+    grid_octave_resolution = None
+    qualified_octaves = octave_candidates or ambiguous_octaves
+    if qualified_octaves:
+        alternative, _ = max(
+            qualified_octaves,
+            key=lambda row: (row[0].get("score", 0), row[0].get("coverage", 0)),
+        )
+        if (
+            best.get("beat_support", 0) >= .75
+            and alternative.get("beat_support", 0) <= .25
+            and alternative["score"] >= best["score"] + .05
+        ):
+            finer_division = best["division"] * 2
+            if finer_division in DIVISIONS:
+                original_division = best["division"]
+                best = dict(best)
+                best["division"] = finer_division
+                best["grid_octave_resolution"] = "double_time_candidate_to_finer_subdivision"
+                grid_octave_resolution = dict(
+                    source_bpm=best["bpm"],
+                    equivalent_bpm=alternative["bpm"],
+                    original_division=original_division,
+                    effective_division=finer_division,
+                    reason="倍速候选声学分数更高，但鼓点模型稳定支持原拍速；保留红线 BPM 并细化拍格",
+                )
     sections = grid_diagnostics(attacks, best["bpm"], best["offset"], best["division"])
     sparse_windows = [window for window in _insufficient_timing_windows(attacks, duration * 1000)
                       if window['attacks'] and window['end_ms'] - window['start_ms'] == 12000]
@@ -312,6 +346,7 @@ def estimate_timing(attacks, duration, beats_ms=None):
     return {**best, "estimated": True, "confidence": confidence, "stable": stable,
             "candidates": candidates, "precise_candidates": precise_candidates, "sections": sections,
             "sparse_windows": sparse_windows, "tempo_ambiguity": tempo_ambiguity,
+            "grid_octave_resolution": grid_octave_resolution,
             "reliability": explanation,
             "meter_model_used": use_meter}
 

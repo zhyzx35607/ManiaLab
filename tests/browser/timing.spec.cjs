@@ -193,6 +193,21 @@ test('precision BPM candidate preserves its adjusted clock through confirmation,
   expect(errors).toEqual([]);
 });
 
+test('new projects automatically select the best precise clock candidate', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#recent option')).toContainText(['UI timing precision default']);
+  await page.locator('#recent').selectOption({ label: 'UI timing precision default' });
+  await openTimingAdvanced(page);
+
+  await expect(page.locator('#bpm')).toHaveValue('120.37');
+  await expect(page.locator('#offset')).toHaveValue('93');
+  await expect(page.locator('#tempoNote')).toContainText('默认采用精确候选 120.370 BPM / 115 ms');
+  const selected = await page.locator('#tempoCandidates').inputValue();
+  expect(selected).not.toBe('');
+  await expect(page.locator(`#tempoCandidates option[value="${selected}"]`))
+    .toContainText('120.37 BPM');
+});
+
 test('automatic clock projection and manual offset input keep their rounding policies', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('#recent option')).toContainText(['UI timing offset rounding']);

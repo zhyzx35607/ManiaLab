@@ -49,8 +49,8 @@ def timing_fixture(projects, title, duration_seconds=12):
     return pid
 
 
-def precise_timing_fixture(projects):
-    pid = timing_fixture(projects, 'UI timing precision')
+def precise_timing_fixture(projects, title='UI timing precision'):
+    pid = timing_fixture(projects, title)
     state = projects.load(pid)
     state['analysis']['tempo'].update(
         bpm=120,
@@ -527,6 +527,7 @@ def main():
         timing_fixture(projects, 'UI timing saved')
         timing_fixture(projects, 'UI timing style')
         precise_timing_fixture(projects)
+        precise_timing_fixture(projects, 'UI timing precision default')
         offset_rounding_fixture(projects)
         for title in ('UI manual expression', 'UI stale expression'):
             manual_expression_fixture(projects, title)

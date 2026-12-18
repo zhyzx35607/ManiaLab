@@ -1021,6 +1021,61 @@ def test_audio_generation_uses_confirmed_grid_and_real_ln_target(tmp_path):
     app.extensions['executor'].shutdown()
 
 
+def test_timing_check_defaults_to_precise_clock_and_respects_explicit_override(tmp_path):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {'X-ManiaLab-Token': app.config['TOKEN']}
+    imported = client.post(
+        '/api/import',
+        data={'files': (io.BytesIO(b'placeholder'), 'song.wav')},
+        headers=headers,
+    )
+    assert imported.status_code == 200
+    project_id = imported.json['id']
+    state = app.extensions['projects'].load(project_id)
+    attacks = [Note(19 + index * 1000, 19 + index * 1000).data() for index in range(20)]
+    state['analysis'] = {
+        'revision': 3,
+        'duration': 20,
+        'timing_attacks': attacks,
+        'tempo': {
+            'bpm': 70.0,
+            'offset': 387,
+            'division': 4,
+            'stable': False,
+            'precise_candidates': [{
+                'bpm': 69.9762,
+                'offset': 339.079,
+                'division': 4,
+                'score': 0.5344,
+                'precision_suggestion': True,
+                'rounding_drift_ms': 88,
+            }],
+        },
+    }
+    app.extensions['projects'].save(state)
+
+    inferred = client.post(
+        f'/api/projects/{project_id}/timing-check',
+        json={},
+        headers=headers,
+    )
+    assert inferred.status_code == 200, inferred.json
+    assert inferred.json['clock']['bpm'] == pytest.approx(69.9762)
+    assert inferred.json['clock']['offset'] == pytest.approx(339.079)
+    assert inferred.json['clock']['precision_source'] == 'analysis_precise_candidate'
+
+    explicit = client.post(
+        f'/api/projects/{project_id}/timing-check',
+        json={'bpm': 70, 'offset': 387},
+        headers=headers,
+    )
+    assert explicit.status_code == 200, explicit.json
+    assert explicit.json['clock']['bpm'] == 70
+    assert explicit.json['clock']['offset'] == 387
+    app.extensions['task_service'].shutdown(wait=True)
+
+
 def wait_job(client, job):
     for _ in range(500):
         result=client.get('/api/jobs/'+job['id']).json

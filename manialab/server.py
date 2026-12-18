@@ -154,21 +154,67 @@ def create_app(resources, data_root):
         detected = analysis.get("tempo")
         if not valid_audio_clock(detected):
             detected = {"bpm": 120, "offset": 0}
+        detected_for_request = detected
+        explicit_bpm = "bpm" in payload
+        explicit_offset = "offset" in payload
+        if not explicit_bpm and not explicit_offset:
+            precise = [
+                item for item in detected.get("precise_candidates", [])
+                if isinstance(item, dict)
+                and item.get("precision_suggestion") is True
+                and isinstance(item.get("bpm"), (int, float))
+                and isinstance(item.get("offset"), (int, float))
+                and math.isfinite(float(item["bpm"]))
+                and math.isfinite(float(item["offset"]))
+            ]
+            if precise:
+                best_precise = min(
+                    precise,
+                    key=lambda item: (
+                        abs(float(item["bpm"]) - float(detected["bpm"])),
+                        -float(item.get("score", 0.0)),
+                    ),
+                )
+                detected_for_request = {
+                    **detected,
+                    "bpm": float(best_precise["bpm"]),
+                    "offset": float(best_precise["offset"]),
+                    "division": int(best_precise.get("division", detected.get("division", 4))),
+                    "precision_source": "analysis_precise_candidate",
+                    "rounded_clock": {
+                        "bpm": detected.get("bpm"),
+                        "offset": detected.get("offset"),
+                    },
+                }
         shift = requested_shift(payload, state)
-        detected_offset = math.floor(detected["offset"] - shift + .5)
-        bpm, offset = float(payload.get("bpm", detected["bpm"])), float(payload.get("offset", detected_offset))
+        if detected_for_request is detected:
+            detected_offset = math.floor(detected_for_request["offset"] - shift + .5)
+        else:
+            detected_offset = float(detected_for_request["offset"] - shift)
+        bpm, offset = (
+            float(payload.get("bpm", detected_for_request["bpm"])),
+            float(payload.get("offset", detected_offset)),
+        )
         if not math.isfinite(bpm) or not 10 <= bpm <= 1000 or not math.isfinite(offset) or abs(offset) > 600000:
             raise ValueError("BPM 或 Offset 无效")
-        division = payload.get("division", detected.get("division", 4))
+        division = payload.get("division", detected_for_request.get("division", 4))
         if type(division) is not int or division not in DIVISIONS:
             raise ValueError("拍内细分必须为 3、4、6、8、12、16 或 48")
         # Subdivision is a snapping resolution choice, not evidence that the
         # detected BPM/phase changed. In particular, 48-way V32 snapping must
         # still accept a stable quarter-note clock and retain triplets.
-        unchanged = abs(bpm - detected["bpm"]) < .0001 and abs(offset - detected_offset) < .01
-        clock = dict(bpm=bpm, offset=round(offset), division=division, audio_shift_ms=shift,
-                     stable=unchanged and stable_audio_clock(detected))
-        return detected | clock | {"meter": meter_for_clock(analysis, clock)}
+        unchanged = abs(bpm - detected_for_request["bpm"]) < .0001 and abs(offset - detected_offset) < .01
+        clock = dict(
+            bpm=bpm,
+            offset=offset if detected_for_request is not detected else round(offset),
+            division=division,
+            audio_shift_ms=shift,
+            stable=unchanged and stable_audio_clock(detected_for_request),
+        )
+        if detected_for_request is not detected:
+            clock["precision_source"] = "analysis_precise_candidate"
+            clock["rounded_clock"] = detected_for_request["rounded_clock"]
+        return detected_for_request | clock | {"meter": meter_for_clock(analysis, clock)}
 
     register_analysis_routes(
         app, projects=projects, task_service=task_service, resources=resources,
