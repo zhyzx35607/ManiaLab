@@ -163,6 +163,11 @@
                 </label>
               </div>
               <p id="batchPresetSummary" class="preset-summary" aria-live="polite">综合随歌：按歌曲配器平衡短键与长条。</p>
+              <label class="check batch-timing-confirm">
+                <input id="batchTimingConfirmed" type="checkbox" />
+                <span id="batchTimingConfirmText">允许每首歌按当前 BPM / Offset 继续，即使自动 Timing 不稳定</span>
+              </label>
+              <p id="batchTimingConfirmHint" class="muted compact" aria-live="polite">勾选只放行当前估算拍线，不会修改 BPM 或 Offset。</p>
               <label class="field v32-native-controls">V32 编排风格
                 <select id="batchPatternComposerMode">
                   <option value="ranked_composer" selected>分段动态起伏 · 推荐</option>
@@ -189,6 +194,7 @@
                     <div class="advanced-group-body">
                   <div class="batch-options">
                     <label class="field">拍内细分<select id="batchDivision">
+                      <option value="4">4 等分（普通四分拍）</option>
                       <option value="12" selected>12 等分（三连音）</option>
                       <option value="48">48 等分（三连音与十六分）</option>
                     </select></label>
@@ -313,11 +319,6 @@
               <label id="batchTraditionalSettings" class="range-field hidden">密度上限 / 秒（仅传统 CPU 引擎生效） <output id="batchDensityOut">7</output>
                 <input id="batchDensity" type="range" min="1" max="50" step="1" value="7" />
               </label>
-              <label class="check batch-timing-confirm">
-                <input id="batchTimingConfirmed" type="checkbox" />
-                <span id="batchTimingConfirmText">对拍线不稳定的歌曲也使用自动估计继续生成</span>
-              </label>
-              <p id="batchTimingConfirmHint" class="muted compact">每首歌使用自己的 BPM / Offset；可在单曲项目中随时微调。</p>
               <div class="batch-actions">
                 <button id="batchGenerate" class="primary full" type="button" disabled>统一预设并生成全部</button>
                 <a id="batchDownloadPack" class="button primary full hidden disabled" aria-disabled="true">下载合集包（单个 .osz）</a>

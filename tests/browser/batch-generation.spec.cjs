@@ -172,6 +172,88 @@ test('batch-wide rice preset requires timing acknowledgement and downloads succe
   expect(bundleItems).toBe(`${ids[0]}:${'a'.repeat(32)},${ids[1]}:${'b'.repeat(32)}`);
 });
 
+test('seven unstable songs continue with explicit confirmation and a valid default division', async ({ page }) => {
+  const ids = Array.from({ length: 7 }, (_, index) => `unstable-song-${index + 1}`);
+  const titles = [
+    '木兰行', '飘风归', 'My Love', '第57次取消发送', '童话镇', '送你一朵小红花', '一路生花',
+  ];
+  const projects = new Map(ids.map((id, index) => {
+    const value = project(id, titles[index], false);
+    value.analysis.tempo.reliability = '起音覆盖不足，自动拍线需要确认';
+    return [id, value];
+  }));
+  let generationRequest;
+
+  await page.route('**/api/import', async route => {
+    const body = route.request().postDataBuffer()?.toString('latin1') || '';
+    const index = ids.findIndex((_id, row) => body.includes(`unstable-song-${row + 1}.wav`));
+    await route.fulfill({ json: projects.get(ids[index]) });
+  });
+  await page.route('**/api/batch/analyze', async route => route.fulfill({ json: {
+    id: 'unstable-seven-analysis', status: 'queued', batch: true, progress: 0,
+    items: ids.map((id, index) => ({
+      project: id, title: titles[index], status: 'queued', progress: 0,
+    })),
+  } }));
+  await page.route('**/api/jobs/unstable-seven-analysis', route => route.fulfill({ json: {
+    id: 'unstable-seven-analysis', status: 'done', batch: true, progress: 100,
+    items: ids.map((id, index) => ({
+      project: id, title: titles[index], status: 'done', progress: 100,
+      result: { fast_timing_only: false },
+    })),
+  } }));
+  await page.route('**/api/projects/unstable-song-*', async route => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-1);
+    await route.fulfill({ json: projects.get(id) });
+  });
+  await page.route('**/api/batch/generate', async route => {
+    generationRequest = route.request().postDataJSON();
+    await route.fulfill({ json: {
+      id: 'unstable-seven-generation', status: 'queued', batch: true, progress: 0,
+      items: generationRequest.projects.map((id, index) => ({
+        project: id, title: titles[index], status: 'queued', progress: 0,
+      })),
+    } });
+  });
+  await page.route('**/api/jobs/unstable-seven-generation', route => route.fulfill({ json: {
+    id: 'unstable-seven-generation', status: 'done', batch: true, progress: 100,
+    generation_total: ids.length,
+    items: ids.map((id, index) => ({
+      project: id, title: titles[index], status: 'done', progress: 100,
+      result: { candidate_id: (index + 1).toString(16).padStart(32, '0') },
+    })),
+  } }));
+
+  await page.goto('/');
+  await page.locator('[data-work-mode="batch"]').click();
+  await page.locator('#batchFiles').setInputFiles(ids.map((_id, index) => ({
+    name: `unstable-song-${index + 1}.wav`,
+    mimeType: 'audio/wav',
+    buffer: Buffer.from(`audio fixture ${index}`),
+  })));
+  await page.locator('#batchAnalyze').click();
+  await expect(page.locator('#batchStatus')).toContainText('批次完成：7/7 首成功');
+
+  await page.locator('#batchEngine').selectOption('traditional');
+  await expect(page.locator('#batchDivision')).toHaveValue('4');
+  await expect(page.locator('#batchTimingConfirmed')).toBeVisible();
+  await expect(page.locator('#batchTimingConfirmText')).toContainText('按当前 BPM / Offset 继续');
+  await page.locator('#batchGenerate').click();
+  await expect(page.locator('#message')).toContainText('7 首歌曲');
+  await expect(page.locator('#message')).toContainText('起音覆盖不足');
+  expect(generationRequest).toBeUndefined();
+
+  await page.locator('#batchTimingConfirmed').check();
+  await page.locator('#batchGenerate').click();
+  await expect(page.locator('#batchStatus')).toContainText('统一生成结束：7/7 首成功');
+  expect(generationRequest).toMatchObject({
+    engine: 'traditional',
+    projects: ids,
+    division: 4,
+    timing_confirmed: true,
+  });
+});
+
 test('batch full-song style selects the CPU analysis route and forwards legato style', async ({ page }) => {
   const ids = ['sculptural-batch-one', 'sculptural-batch-two'];
   const titles = ['Sculptural Song One', 'Sculptural Song Two'];

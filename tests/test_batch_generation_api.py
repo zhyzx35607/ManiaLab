@@ -154,7 +154,7 @@ def _install_batch_v32_factory(app, calls, *, fail_first=False):
 
 def _submit_generation(client, headers, projects, *, preset="onset_only",
                        keys=7, key_layout="7k_3_1_3", density=8,
-                       timing_confirmed=False):
+                       division=4, timing_confirmed=False):
     return client.post(
         "/api/batch/generate",
         headers=headers,
@@ -164,6 +164,7 @@ def _submit_generation(client, headers, projects, *, preset="onset_only",
             "keys": keys,
             "key_layout": key_layout,
             "density": density,
+            "division": division,
             "timing_confirmed": timing_confirmed,
         },
     )
@@ -435,6 +436,7 @@ def test_batch_generation_requires_explicit_timing_confirmation_per_song(tmp_pat
         assert [item["status"] for item in confirmed["items"]] == ["done", "done"]
         assert len(calls) == 3
         assert all(call["payload"]["timing_confirmed"] is True for call in calls[1:])
+        assert all(call["payload"]["division"] == 4 for call in calls[1:])
     finally:
         app.extensions["task_service"].shutdown()
 

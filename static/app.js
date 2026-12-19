@@ -925,11 +925,11 @@ function updateBatchControls(){
     ?`下载已完成独立谱包（${generated.length} 首 ZIP）`:'下载独立谱包（ZIP）';
   const usesReferenceTiming=!v32Selected;
   setV32OnlyOptionVisibility('batchTimingConfirmed',usesReferenceTiming);
-  $('batchTimingConfirmText').textContent='对拍线不稳定的歌曲也使用自动估计继续生成';
+  $('batchTimingConfirmText').textContent='允许每首歌按当前 BPM / Offset 继续，即使自动 Timing 不稳定';
   const timingHint=$('batchTimingConfirmHint');
   timingHint.classList.remove('hidden');
   timingHint.textContent=usesReferenceTiming
-    ?sculpturalSelected?'全曲构型按每首歌的完整采音与本地 BPM / Offset 生成。':'每首歌使用自己的 BPM / Offset；勾选只代表允许未稳定拍线继续。'
+    ?sculpturalSelected?'全曲构型按每首歌自己的本地 BPM / Offset 生成；自动 Timing 不稳定时可勾选上方选项继续。':'每首歌使用自己的 BPM / Offset；自动 Timing 不稳定时可勾选上方选项继续。'
     :$('batchTimingSource').value==='v32_super'
       ?'使用 V32 超级测拍；生成后仍可在单曲项目中编辑 BPM / Offset 或粘贴参考 Timing。'
       :'本地拍线如有波动仍可统一生成；可在单曲项目中编辑 BPM / Offset 或粘贴参考 Timing。';
@@ -956,7 +956,18 @@ function updateBatchControls(){
 }
 async function batchUnstableTimingTitles(items){
   const projects=await Promise.all(items.map(item=>api('/api/projects/'+encodeURIComponent(item.project||item.project_id))));
-  return projects.filter(project=>!project.analysis?.tempo?.stable).map(project=>project.title||project.id);
+  return projects.filter(project=>!project.analysis?.tempo?.stable).map(project=>{
+    const tempo=project.analysis?.tempo||{};
+    const details=[];
+    if(typeof tempo.bpm==='number'&&Number.isFinite(tempo.bpm))details.push(`${tempo.bpm.toFixed(2)} BPM`);
+    if(typeof tempo.reliability==='string'&&tempo.reliability.trim())
+      details.push(tempo.reliability.trim().slice(0,100));
+    else if(Array.isArray(tempo.sparse_windows)&&tempo.sparse_windows.length)
+      details.push(`${tempo.sparse_windows.length} 段起音稀疏`);
+    else if(tempo.tempo_ambiguity)details.push('半速 / 倍速候选未能消歧');
+    else details.push('拍点证据未通过稳定性门槛');
+    return `${project.title||project.id}（${details.join('，')}）`;
+  });
 }
 let reconnectingBatch=false;
 async function refreshBatchHistory(){
@@ -1417,13 +1428,18 @@ async function runBatchGeneration(){
   const keys=keysets[0],key_layout=$('batchKeyLayout').value;
   if(!KEY_LAYOUT_CHOICES[keys]?.some(([value])=>value===key_layout))throw Error('请选择与键数匹配的键型预设。');
   const engine=$('batchEngine').value;
+  const requestedDivision=Number($('batchDivision').value);
+  const division=[3,4,6,8,12,16,48].includes(requestedDivision)
+    ?requestedDivision
+    :isV32Engine(engine)?12:4;
+  $('batchDivision').value=String(division);
   const loraPath=engine==='sculptural'
     ?null
     :$('batchLoraPath').value.trim()||$('batchLora').value||null;
   const payload={projects:ready.map(item=>item.project||item.project_id),preset:$('batchPreset').value,
     engine,model_variant:isV32Engine(engine)?engine:undefined,keys,keysets,key_layout,
     ...(engine==='sculptural'?{}:v32UiOptions('batch')),
-    division:Number($('batchDivision').value),
+    division,
     generation_strategy:$('batchStrategy').value,
     density:Number($('batchDensity').value),torosu_density:$('batchTorosuDensity').value,
     torosu_ln_mode:$('batchTorosuLnMode').value,
@@ -1449,7 +1465,7 @@ async function runBatchGeneration(){
     const unstable=!isV32Engine(engine)&&!payload.timing_confirmed?await batchUnstableTimingTitles(ready):[];
     if(batchCancelRequested){msg('批量生成已取消，分析结果保留。');return 'cancelled';}
     if(unstable.length&&!payload.timing_confirmed)
-      throw Error(`以下歌曲的自动 Timing 不稳定：${unstable.join('、')}。检查并试听后，或勾选“对拍线不稳定的歌曲也使用自动估计继续生成”再统一生成。`);
+      throw Error(`以下 ${unstable.length} 首歌曲的自动 Timing 未通过稳定性检查：${unstable.join('；')}。这项判断按每首歌的拍点证据计算，与导入数量无关。检查并试听后，或勾选“允许每首歌按当前 BPM / Offset 继续，即使自动 Timing 不稳定”再统一生成。`);
     batchPhase='generation';batchCancelRequested=false;
     batchSnapshot=mergeBatchGenerationStatus({status:'queued',batch:true,progress:0,generation_total:ready.length,message:'统一预设已提交，等待生成…',
       items:ready.map(item=>({project:item.project||item.project_id,title:item.title,status:'queued',progress:0,message:'等待生成'}))});
