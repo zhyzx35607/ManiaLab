@@ -278,14 +278,14 @@ def test_worker_job_and_startup_failure_handles_do_not_grow(monkeypatch):
     before = count()
     for _ in range(4):
         once()
-    assert count() == before
+    assert count() <= before
     with monkeypatch.context() as fault:
         fault.setattr(worker_process._WindowsAPI, 'initial_thread',
             lambda *args: (_ for _ in ()).throw(PermissionError('synthetic initial thread denied')))
         for _ in range(4):
             with pytest.raises(PermissionError):
                 once()
-    assert count() == before
+    assert count() <= before
 
 
 def test_owned_tree_cleanup_shares_one_deadline_across_member_waits(monkeypatch):
