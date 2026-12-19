@@ -205,6 +205,7 @@
                     <label class="field">V32 谱型<select id="batchPatternComposerMode">
                       <option value="ranked_composer" selected>分段动态起伏 · 推荐</option>
                       <option value="release_composer">高协调放手强化</option>
+                      <option value="sculptural_composer">构型作曲 · 7K/10K 强键型</option>
                       <option value="v32_raw">单段统一原始 V32</option>
                     </select></label>
                     <label class="check wide-check"><input id="batchAutoKiai" type="checkbox" checked />按副歌结构自动添加 Kiai 绿线</label>
@@ -837,6 +838,14 @@
               <p id="v32TimingHint" class="muted compact hidden" role="status">本地拍线有波动；仍可直接生成，也可调整 BPM / Offset 或粘贴参考 Timing。</p>
 
               <button id="v32Generate" class="primary full large" type="button" disabled>生成 V32 谱面 <span>↗</span></button>
+              <div class="v32-options core-v32-row" style="margin-top:8px;">
+                <label class="field">构型风格<select id="sculpturalStyle">
+                  <option value="auto" selected>自动适配（流行/高难）</option>
+                  <option value="legato_release">华语连绵放手（Legato）</option>
+                  <option value="ranked_peak">高难撑星配置（Ranked-Peak）</option>
+                </select></label>
+                <button id="sculpturalGenerate" class="secondary full" type="button" style="align-self:end;" disabled>快速构型生谱（CPU 全曲）</button>
+              </div>
 
               <details id="v32AdvancedControls" class="pro-drawer">
                 <summary>高级参数与微调 <span>默认已调优防漏音与放手</span></summary>
@@ -879,6 +888,7 @@
                     <label class="field">V32 谱型<select id="v32PatternComposerMode">
                       <option value="ranked_composer" selected>分段动态起伏 · 推荐</option>
                       <option value="release_composer">高协调放手强化</option>
+                      <option value="sculptural_composer">构型作曲 · 7K/10K 强键型</option>
                       <option value="v32_raw">单段统一原始 V32</option>
                     </select></label>
                     <label class="check wide-check"><input id="v32AutoKiai" type="checkbox" checked />按副歌结构自动添加 Kiai 绿线</label>

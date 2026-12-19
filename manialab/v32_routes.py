@@ -381,13 +381,17 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     }
     if pattern_composer_mode is None:
         pattern_composer_mode = composer_legacy_modes[ranked_polish_mode]
-    if pattern_composer_mode not in ("ranked_composer", "release_composer", "v32_raw"):
+    if pattern_composer_mode not in ("ranked_composer", "release_composer", "sculptural_composer", "v32_raw"):
         raise ValueError(
-            "pattern_composer_mode 必须为 ranked_composer、release_composer 或 v32_raw"
+            "pattern_composer_mode 必须为 ranked_composer、release_composer、sculptural_composer 或 v32_raw"
         )
-    ranked_polish_mode = {value: key for key, value in composer_legacy_modes.items()}[
-        pattern_composer_mode
-    ]
+    composer_reverse = {
+        "v32_raw": "off",
+        "ranked_composer": "balanced",
+        "release_composer": "release_focus",
+        "sculptural_composer": "release_focus",
+    }
+    ranked_polish_mode = composer_reverse[pattern_composer_mode]
     auto_kiai = payload.get("auto_kiai", True)
     if type(auto_kiai) is not bool:
         raise ValueError("自动 Kiai 选项必须为布尔值")
@@ -862,7 +866,7 @@ def _dynamic_v32_sections(
     year: int | None = None,
 ) -> list[dict]:
     """Turn detected texture arcs into conservative, neural section conditions."""
-    if pattern_composer_mode not in ("ranked_composer", "release_composer"):
+    if pattern_composer_mode not in ("ranked_composer", "release_composer", "sculptural_composer"):
         return []
     rows = structure_arc.get("segments", []) if isinstance(structure_arc, dict) else []
     normalized = []

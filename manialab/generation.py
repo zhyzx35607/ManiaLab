@@ -83,7 +83,51 @@ def generate_variant(state, payload, prefs, tempo, progress, cancelled):
             **segment['preferences'], 'ln_ratio': 0, 'phrase_ln': 0,
         }) for segment in segment_preferences]
     progress(15, "选择音乐物件 / 保留原始物件")
-    if mode == "remap":
+    if mode == "sculptural":
+        if region is not None:
+            raise ValueError("构型作曲不支持局部重写；请重新生成整谱")
+        if not state.get("analysis"):
+            raise ValueError("请先完成音频分析")
+        from .sculptural_composer import compose_full_song_from_analysis
+
+        sculptural_style = payload.get("sculptural_style", "auto")
+        raw_target_diff = payload.get("target_difficulty")
+        target_diff = None
+        if raw_target_diff is not None and raw_target_diff != "":
+            target_diff = float(raw_target_diff)
+            if not math.isfinite(target_diff) or not 1.5 <= target_diff <= 12.0:
+                raise ValueError("构型作曲目标难度必须在 1.5–12.0 之间")
+        progress(35, "分析声部乐段与构型编排")
+        output, sculpt_report = compose_full_song_from_analysis(
+            state["analysis"],
+            keys=prefs["keys"],
+            bpm=tempo["bpm"],
+            offset_ms=tempo["offset"],
+            division=tempo["division"],
+            target_difficulty=target_diff,
+            style=sculptural_style,
+            audio_shift_ms=tempo["audio_shift_ms"],
+        )
+        evidence = []
+        selected = output
+        selection = {
+            "message": (
+                f"构型作曲 ({sculpt_report['style_used']}) 完成："
+                f"{sculpt_report['objects']} 物件 ({sculpt_report['ln_pct']}% LN)，"
+                f"漏音分段 {sculpt_report['audible_bar_dropout_count']}，零星小叠 {sculpt_report['minijacks_lt_half_beat']}"
+            ),
+            "sculptural": sculpt_report,
+            "structure": {
+                "boundaries": [
+                    *[s["start_ms"] for s in sculpt_report.get("sections", ())],
+                    *([sculpt_report["sections"][-1]["end_ms"]] if sculpt_report.get("sections") else []),
+                ],
+                "segments": sculpt_report.get("sections", ()),
+            },
+        }
+        original_timing = []
+        audio_meter = tempo["meter"] if "meter" in tempo else meter_for_clock(state["analysis"], tempo)
+    elif mode == "remap":
         if not state["input_notes"]:
             raise ValueError("请先导入原生 mania 谱面")
         selected = [note_from(n) for n in state["input_notes"]]
@@ -184,22 +228,23 @@ def generate_variant(state, payload, prefs, tempo, progress, cancelled):
         selected = [n for n in selected if a <= n.start < b]
         if locked_ids & {n.id for n in selected}:
             raise ValueError('局部采音与保留物件的标识冲突；请重新生成整谱，避免混用不同分析的音符')
-    progress(45, "分配轨道并检查 LN 占轨")
-    original_timing = state.get("input_timing", []) if mode == "remap" else []
-    audio_meter = None
-    if mode == "audio":
-        audio_meter = previous_meter if region is not None else (
-            tempo["meter"] if "meter" in tempo else meter_for_clock(state["analysis"], tempo))
-    source_layout = dict(
-        source_keys=state["input_keys"] if mode == "remap" else None,
-        offset_ms=tempo["offset"], meter=audio_meter if mode == "audio" else 4,
-    ) if use_torosu else {}
-    output = assign_lanes(selected, prefs, locked, beat_ms=60000 / tempo["bpm"], progress=progress, cancelled=cancelled,
-                          segment_preferences=segment_preferences, timing_points=original_timing,
-                          key_layout=prefs["key_layout"], **source_layout)
+    if mode != "sculptural":
+        progress(45, "分配轨道并检查 LN 占轨")
+        original_timing = state.get("input_timing", []) if mode == "remap" else []
+        audio_meter = None
+        if mode == "audio":
+            audio_meter = previous_meter if region is not None else (
+                tempo["meter"] if "meter" in tempo else meter_for_clock(state["analysis"], tempo))
+        source_layout = dict(
+            source_keys=state["input_keys"] if mode == "remap" else None,
+            offset_ms=tempo["offset"], meter=audio_meter if mode == "audio" else 4,
+        ) if use_torosu else {}
+        output = assign_lanes(selected, prefs, locked, beat_ms=60000 / tempo["bpm"], progress=progress, cancelled=cancelled,
+                              segment_preferences=segment_preferences, timing_points=original_timing,
+                              key_layout=prefs["key_layout"], **source_layout)
     progress(90, "校验谱面并保存候选")
     report = validate(output, prefs["keys"])
-    if mode == "audio":
+    if mode in ("audio", "sculptural"):
         report["clock"] = dict(audio_shift_ms=tempo["audio_shift_ms"],
             explanation="正数表示谱面起止比原始采音提前；未改变音频或原始检测。试听按实际导出时间播放提示音。")
         report["grid"] = grid_report(output, tempo)
@@ -213,7 +258,7 @@ def generate_variant(state, payload, prefs, tempo, progress, cancelled):
         output, prefs["keys"], 60000 / tempo["bpm"], original_timing,
         key_layout=prefs["key_layout"],
     )
-    if prefs["layout_engine"] == "torosu":
+    if prefs["layout_engine"] == "torosu" and mode != "sculptural":
         from .torosu_bridge import analyze_osu_text
 
         template = Path(__file__).resolve().parents[1] / "vendor" / "mapperatorinator" / "template.osu"
@@ -241,7 +286,7 @@ def generate_variant(state, payload, prefs, tempo, progress, cancelled):
             keys=prefs["keys"],
             playstyle=TOROSU_PLAYSTYLES[prefs["key_layout"]],
         )
-    timing_diagnostics = analysis_timing_diagnostics(state.get('analysis', {}), tempo) if mode == 'audio' else None
+    timing_diagnostics = analysis_timing_diagnostics(state.get('analysis', {}), tempo) if mode in ('audio', 'sculptural') else None
     if region is not None:
         selection = regional_selection_report(selection, output, locked)
     variant = dict(candidate_id=new_candidate_id(), notes=[n.data() for n in output], settings=prefs,
@@ -256,7 +301,7 @@ def generate_variant(state, payload, prefs, tempo, progress, cancelled):
                    generation_origin=dict(kind='regional_generation', region=deepcopy(region))
                        if region is not None else dict(kind='full_song_generation'),
                    event_count=len(upstream_events(output)))
-    if mode == 'audio':
+    if mode in ('audio', 'sculptural'):
         source_audio_identity = _analysis_audio_identity(state['analysis'])
         if region is not None:
             previous = state['variants'][state['active']]
@@ -267,7 +312,7 @@ def generate_variant(state, payload, prefs, tempo, progress, cancelled):
         variant['source_audio_sha256'] = source_audio_identity
         variant["meter"] = audio_meter
         variant['source_evidence'] = capture_source_evidence(state['analysis'], evidence, output,
-            locked=locked, previous=previous_evidence)
+            locked=locked, previous=previous_evidence) if mode == 'audio' else []
         separation = state['analysis'].get('separation')
         if separation:
             variant['source_separation'] = {
