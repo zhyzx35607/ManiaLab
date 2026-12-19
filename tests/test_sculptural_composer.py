@@ -552,3 +552,224 @@ def test_coordination_load_formula_and_section_progression():
         assert v_eff and c_eff and fc_eff, rep["sections"]
         assert max(v_eff) < min(c_eff), f"{keys}K verse eff {v_eff} not below chorus {c_eff}"
         assert max(fc_eff) > max(c_eff), f"{keys}K final_chorus eff {fc_eff} not above chorus {c_eff}"
+
+
+@pytest.mark.parametrize("style", ["legato_release", "ranked_peak"])
+def test_compose_mix_only_analysis_and_audio_shift_sign(style: str):
+    bpm = 140.0
+    beat_ms = 60000.0 / bpm
+    raw_offset = 100.0
+    audio_shift = 22.5
+    chart_offset = round(raw_offset - audio_shift)
+    division = 4 if style == "legato_release" else 48
+    candidates: list[dict] = []
+    # Single-mix Basic Pitch strengths sit around 0.45-0.68, never >= 0.90.
+    for b in range(0, 80):
+        s_ms = round(raw_offset + b * beat_ms)
+        in_intro = b < 16
+        in_chorus = 32 <= b < 64
+        if in_intro and b % 2 == 1:
+            continue
+        dur_b = 1.0 if in_chorus else 0.75
+        st = 0.62 if in_chorus else (0.49 if in_intro else 0.52)
+        candidates.append({
+            "voice": "mix",
+            "source": "pitch",
+            "start": s_ms,
+            "end": round(s_ms + dur_b * beat_ms),
+            "strength": st,
+            "pitch": 48 + (b % 7) if b % 4 == 0 else 64 + (b % 7),
+        })
+        if in_chorus:
+            half_ms = round(raw_offset + (b + 0.5) * beat_ms)
+            candidates.append({
+                "voice": "mix",
+                "source": "pitch",
+                "start": half_ms,
+                "end": round(half_ms + 0.45 * beat_ms),
+                "strength": 0.58,
+                "pitch": 67 + (b % 5),
+            })
+        if b % 2 == 0 and not in_intro:
+            candidates.append({
+                "voice": "mix",
+                "source": "transient",
+                "start": s_ms,
+                "end": s_ms,
+                "strength": 0.60 if in_chorus else 0.52,
+                "pitch": 48,
+            })
+    analysis = {
+        "revision": 3,
+        "duration": round(80 * beat_ms / 1000.0, 3),
+        "candidates": candidates,
+        "timing_attacks": [
+            {"start": c["start"], "end": c["start"], "strength": c["strength"]}
+            for c in candidates if c["source"] == "transient"
+        ],
+        "segments": [
+            {"start_ms": 0, "end_ms": round(16 * beat_ms), "label": "S1"},
+            {"start_ms": round(16 * beat_ms), "end_ms": round(32 * beat_ms), "label": "S2"},
+            {"start_ms": round(32 * beat_ms), "end_ms": round(64 * beat_ms), "label": "S3"},
+            {"start_ms": round(64 * beat_ms), "end_ms": round(80 * beat_ms), "label": "S4"},
+        ],
+        "tempo": {"bpm": bpm, "offset": raw_offset, "division": division, "stable": True},
+    }
+    notes, report = compose_full_song_from_analysis(
+        analysis,
+        keys=7,
+        bpm=bpm,
+        offset_ms=chart_offset,
+        division=division,
+        target_difficulty=4.5 if style == "legato_release" else 7.2,
+        style=style,
+        audio_shift_ms=audio_shift,
+    )
+    assert notes
+    assert validate(notes, 7)["valid"] is True
+    assert grid_report(notes, {"bpm": bpm, "offset": chart_offset, "division": division})["off_grid"] == 0
+    assert report["watchdog_recovered_bars"] == 0
+    assert any(s["role"] in ("verse", "pre_chorus") for s in report["sections"])
+    assert any(s["role"] in ("chorus", "final_chorus") for s in report["sections"])
+    non_ch = [s["nps"] for s in report["sections"] if s["role"] in ("quiet_intro", "verse", "pre_chorus", "outro")]
+    ch = [s["nps"] for s in report["sections"] if s["role"] in ("chorus", "final_chorus")]
+    assert non_ch and ch and max(non_ch) < max(ch)
+    # Verify chart events follow (raw_audio - audio_shift_ms), not (+ audio_shift_ms).
+    expected_starts = sorted({c["start"] - audio_shift for c in candidates})
+    if style == "legato_release":
+        checked = notes
+    else:
+        chorus_ranges = [(s["start_ms"], s["end_ms"]) for s in report["sections"] if s["role"] in ("chorus", "final_chorus")]
+        checked = [n for n in notes if not any(a <= n.start < b for a, b in chorus_ranges)]
+    assert checked
+    min_err = [min(abs(n.start - e) for e in expected_starts) for n in checked]
+    assert sum(err <= 10 for err in min_err) / len(min_err) >= 0.90
+
+
+def test_compose_double_time_bpm_and_seesaw_handover_no_crash():
+    bpm = 280.0
+    beat_ms = 60000.0 / bpm
+    candidates: list[dict] = []
+    for b in range(0, 96):
+        s_ms = round(b * beat_ms)
+        if b % 8 == 0:
+            candidates.append({
+                "voice": "bass",
+                "start": s_ms,
+                "end": round(s_ms + 6.0 * beat_ms),
+                "strength": 0.95,
+                "pitch": 45,
+            })
+        if b >= 32:
+            candidates.append({
+                "voice": "vocals",
+                "start": s_ms,
+                "end": round(s_ms + 1.5 * beat_ms),
+                "strength": 0.80,
+                "pitch": 67 + (b % 5),
+            })
+            if b % 4 == 0:
+                candidates.append({
+                    "voice": "guitar",
+                    "start": s_ms,
+                    "end": round(s_ms + 3.0 * beat_ms),
+                    "strength": 0.85,
+                    "pitch": 64,
+                })
+    analysis = {
+        "revision": 3,
+        "duration": round(96 * beat_ms / 1000.0, 3),
+        "candidates": candidates,
+        "timing_attacks": [],
+        "segments": [
+            {"start_ms": 0, "end_ms": round(32 * beat_ms), "label": "S1"},
+            {"start_ms": round(32 * beat_ms), "end_ms": round(96 * beat_ms), "label": "S2"},
+        ],
+        "tempo": {"bpm": bpm, "offset": 0.0, "division": 4, "stable": True},
+    }
+    notes, report = compose_full_song_from_analysis(
+        analysis, keys=7, bpm=bpm, offset_ms=0.0, division=4,
+        target_difficulty=4.5, style="legato_release",
+    )
+    assert notes
+    assert validate(notes, 7)["valid"] is True
+    assert report["work_multiplier"] == 0.5
+    assert report["work_bpm"] == pytest.approx(140.0)
+    assert report["idiom_counts"].get("seesaw_handover", 0) > 0
+
+
+def test_flask_sculptural_batch_export_pack_and_zip(tmp_path: Path):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    wav_bytes = _tiny_wav_bytes(50.0)
+    wav_sha = hashlib.sha256(wav_bytes).hexdigest()
+    try:
+        pids = []
+        for idx in range(2):
+            resp = client.post(
+                "/api/import",
+                data={"files": [(io.BytesIO(wav_bytes), f"sculpt_batch_{idx}.wav")]},
+                headers=headers,
+            )
+            assert resp.status_code == 200
+            pid = resp.json["id"]
+            pids.append(pid)
+            projects = app.extensions["projects"]
+            state = projects.load(pid)
+            analysis = _make_multi_section_analysis(bpm=140.0, offset_ms=0.0)
+            analysis["audio_sha256"] = wav_sha
+            state["analysis"] = analysis
+            projects.save(state)
+
+        batch_resp = client.post(
+            "/api/batch/generate",
+            json={
+                "projects": pids,
+                "preset": "hybrid_adaptive",
+                "engine": "sculptural",
+                "sculptural_style": "legato_release",
+                "target_difficulty": 4.5,
+                "keys": 7,
+                "keysets": [7],
+                "key_layout": "7k_3_1_3",
+                "division": 4,
+                "timing_confirmed": True,
+            },
+            headers=headers,
+        )
+        assert batch_resp.status_code == 200, batch_resp.get_data(as_text=True)
+        job_id = batch_resp.json["id"]
+        deadline = time.time() + 15.0
+        job = {}
+        while time.time() < deadline:
+            job = client.get(f"/api/jobs/{job_id}", headers=headers).json
+            if job.get("status") in ("done", "error", "cancelled"):
+                break
+            time.sleep(0.05)
+        assert job.get("status") == "done", job
+        items = ",".join(
+            f"{item['project']}:{item['candidate_id']}" for item in job["items"]
+        )
+
+        pack_resp = client.get(f"/api/batch/export-pack?items={items}", headers=headers)
+        assert pack_resp.status_code == 200, pack_resp.get_data(as_text=True)
+        with zipfile.ZipFile(io.BytesIO(pack_resp.data), "r") as zf:
+            assert zf.testzip() is None
+            assert len([n for n in zf.namelist() if n.endswith(".osu")]) == 2
+
+        zip_resp = client.get(f"/api/batch/export-osz?items={items}", headers=headers)
+        assert zip_resp.status_code == 200, zip_resp.get_data(as_text=True)
+        with zipfile.ZipFile(io.BytesIO(zip_resp.data), "r") as outer:
+            assert outer.testzip() is None
+            osz_names = [n for n in outer.namelist() if n.endswith(".osz")]
+            assert len(osz_names) == 2
+            for name in osz_names:
+                with zipfile.ZipFile(io.BytesIO(outer.read(name)), "r") as inner:
+                    assert inner.testzip() is None
+                    osu_names = [n for n in inner.namelist() if n.endswith(".osu")]
+                    assert len(osu_names) == 1
+                    parsed = parse_osu(inner.read(osu_names[0]).decode("utf-8"))
+                    assert validate(parsed["notes"], 7)["valid"] is True
+    finally:
+        app.extensions["executor"].shutdown()

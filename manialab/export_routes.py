@@ -20,6 +20,7 @@ from .task_service import MAX_BATCH_SIZE
 MAX_BATCH_EXPORT_ITEMS = MAX_BATCH_SIZE
 MAX_BATCH_EXPORT_BYTES = MAX_IMPORT_BYTES * MAX_BATCH_EXPORT_ITEMS
 _BATCH_EXPORT_DISK_RESERVE_BYTES = 256 * 1024 * 1024
+_AUDIO_EXPORT_MODES = ("audio", "sculptural")
 _COPY_CHUNK_BYTES = 1024 * 1024
 _CANDIDATE_ID = re.compile(r"^[0-9a-f]{32}$")
 _GENERIC_AUDIO = re.compile(r"(?:audio|track|music|untitled)(?:[ _.-]*\d+)?", re.I)
@@ -280,7 +281,8 @@ def _candidate_osu_content(projects, resources, project_id, state, variant):
 
 
 def _build_osz_file(projects, current_audio, project_id, state, variant, content,
-                    base, folder, *, temp_dir=None, additional_charts=()):
+                    base, folder, *, temp_dir=None, additional_charts=(),
+                    additional_variants=()):
     audio_name = _audio_name(content)
     allowed_audio_extensions = AUDIO if variant["mode"] == "remap" else None
     _validate_osz_audio_name(audio_name, allowed_audio_extensions)
@@ -320,8 +322,17 @@ def _build_osz_file(projects, current_audio, project_id, state, variant, content
         with zipfile.ZipFile(buffer, "r") as archive:
             _verify_osz_audio(archive, base, folder, audio_name, expected_audio_sha256,
                               allowed_audio_extensions)
-            for chart_content in additional_charts:
-                other_variant_sha = _audio_export_sha256(variant) if variant["mode"] == "audio" else None
+            for index, chart_content in enumerate(additional_charts):
+                other_variant = (
+                    additional_variants[index]
+                    if index < len(additional_variants)
+                    else variant
+                )
+                other_variant_sha = (
+                    _audio_export_sha256(other_variant)
+                    if other_variant["mode"] in _AUDIO_EXPORT_MODES
+                    else None
+                )
                 _verify_osz_audio(
                     archive, base, folder, _audio_name(chart_content), other_variant_sha,
                     allowed_audio_extensions,
@@ -398,7 +409,7 @@ def register_export_routes(app, projects, resources, current_audio):
             selected_variants = [variants_by_id.get(value) for value in candidate_ids]
             if any(item is None for item in selected_variants):
                 raise ValueError("指定候选已不存在，请刷新项目后重试")
-            if any(item.get("mode") != "audio" for item in selected_variants):
+            if any(item.get("mode") not in _AUDIO_EXPORT_MODES for item in selected_variants):
                 raise ValueError("多难度同包导出仅支持同一歌曲的音频候选")
             if len({item.get("source_audio_sha256") for item in selected_variants}) != 1:
                 raise ValueError("多难度候选的原始音频不同，不能打入同一谱集")
@@ -424,6 +435,7 @@ def register_export_routes(app, projects, resources, current_audio):
                     projects, current_audio, pid, state, selected_variants[0],
                     chart_contents[0], base, folder, temp_dir=projects.root,
                     additional_charts=chart_contents[1:],
+                    additional_variants=selected_variants[1:],
                 )
                 response = send_file(
                     buffer,
@@ -461,7 +473,7 @@ def register_export_routes(app, projects, resources, current_audio):
         content, base, folder = _candidate_osu_content(
             projects, resources, pid, state, variant,
         )
-        if variant["mode"] == "audio":
+        if variant["mode"] in _AUDIO_EXPORT_MODES:
             source_name = Path(state["audio"]).name
             chosen = (source_name if _audio_basename(_audio_name(content)).name.casefold() == source_name.casefold()
                       else _choose_audio_name(content, set()))
@@ -553,7 +565,7 @@ def register_export_routes(app, projects, resources, current_audio):
                     not isinstance(variant, dict)
                     or variant.get("candidate_id") != candidate_ids[0]):
                 raise ValueError("候选已改变或不是当前候选，请刷新批次后重新导出")
-            if any(item.get("mode") != "audio" for item in selected_variants):
+            if any(item.get("mode") not in _AUDIO_EXPORT_MODES for item in selected_variants):
                 raise ValueError("批量谱包只支持音频制谱候选")
             variant = selected_variants[0]
             if len({item.get("source_audio_sha256") for item in selected_variants}) != 1:
@@ -572,7 +584,7 @@ def register_export_routes(app, projects, resources, current_audio):
             if estimated_total > MAX_BATCH_EXPORT_BYTES:
                 raise ValueError("批量 OSZ 总展开大小超过安全上限")
             export_variant = {"mode": variant["mode"]}
-            if variant["mode"] == "audio":
+            if variant["mode"] in _AUDIO_EXPORT_MODES:
                 export_variant["source_audio_sha256"] = _audio_export_sha256(variant)
             snapshots.append(dict(
                 project=project_id,
@@ -634,6 +646,7 @@ def register_export_routes(app, projects, resources, current_audio):
                         snapshot["variant"], content, snapshot["base"],
                         snapshot["folder"], temp_dir=output_directory,
                         additional_charts=chart_contents[1:],
+                        additional_variants=snapshot["variants"][1:],
                     )
                     try:
                         inner.seek(0, 2)

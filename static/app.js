@@ -1015,6 +1015,7 @@ async function reconnectPersistentBatch(jobIdToWatch){
     batchImported=(initial.items||[]).map(item=>({id:item.project,title:item.title}));
     batchAnalysisSnapshot=null;
   }else{
+    restoreBatchSettingsFromSnapshot(initial);
     batchAnalysisSnapshot={items:(initial.items||[]).map(item=>({
       ...item,
       status:item.status==='done'?'done':item.status==='error'?'error':'interrupted',
@@ -1242,6 +1243,22 @@ async function openBatchProject(projectId){
   const project=await api('/api/projects/'+encodeURIComponent(projectId));
   if(request===projectLoadRequest)loadState(project);
 }
+function restoreBatchSettingsFromSnapshot(snapshot){
+  const saved=snapshot?.identity?.settings;
+  if(!saved||typeof saved!=='object')return;
+  if(saved.engine&&[...$('batchEngine').options].some(option=>option.value===saved.engine)){
+    $('batchEngine').value=saved.engine;
+    batchEngineTouched=true;
+  }
+  if(saved.sculptural_style&&$('batchSculpturalStyle')&&[...$('batchSculpturalStyle').options].some(option=>option.value===saved.sculptural_style)){
+    $('batchSculpturalStyle').value=saved.sculptural_style;
+  }
+  const difficulty=saved.target_difficulty??saved.difficulty;
+  if(difficulty!==undefined&&difficulty!==null&&Number.isFinite(Number(difficulty))&&$('batchDifficulty')){
+    $('batchDifficulty').value=String(difficulty);
+  }
+  updateAnalysisControls();
+}
 async function restoreBatchDownloads(batchId){
   const snapshot=await api(`/api/batch/jobs/${encodeURIComponent(batchId)}`);
   if(!snapshot.view_results_available)throw Error('此批次当前没有可恢复的已完成谱包。');
@@ -1252,6 +1269,7 @@ async function restoreBatchDownloads(batchId){
   batchGenerationAttemptIds=new Set(items.map(batchProjectId).filter(Boolean));
   batchAttemptJobId=batchId;
   batchSnapshot=snapshot;
+  restoreBatchSettingsFromSnapshot(snapshot);
   setWorkflowMode('batch');
   renderBatchStatus(snapshot);
 }

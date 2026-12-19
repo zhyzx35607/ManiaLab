@@ -233,6 +233,46 @@ def estimate_timing(attacks, duration, beats_ms=None):
     if not candidates:
         return empty
     best = candidates[0]
+    octave_folded_from_bpm = None
+    # Without a beat model, 8th-note subdivisions routinely make real songs
+    # score higher at double time (e.g., 288 instead of 144, 192 instead of 96).
+    # Prefer the half-time tempo when it keeps comparable whole-song coverage,
+    # leaving exact fractional tempos and perfect metronome fixtures untouched.
+    if (not use_meter and best["bpm"] >= 165 and "exact_bpm" not in best
+            and best["coverage"] < .985):
+        half_bpm = normalize_bpm(best["bpm"] / 2)
+        if 75 <= half_bpm <= 160:
+            half_division = 4 if best["division"] == 3 else best["division"]
+            half = refit_offset(attacks, half_bpm, half_division)
+            if half["coverage"] >= best["coverage"] - .12 and half["median_error_ms"] <= 35:
+                previous_best = best
+                folded = dict(half)
+                raw_half_bpm = best.get("raw_bpm", half_bpm * 2) / 2
+                folded.update(
+                    raw_bpm=round(raw_half_bpm, 5),
+                    raw_offset=half["offset"],
+                    octave_folded_from_bpm=previous_best["bpm"],
+                )
+                exact = _precision_candidate(
+                    attacks,
+                    {**half, "bpm": raw_half_bpm, "offset": half["offset"]},
+                    folded,
+                    duration,
+                )
+                if exact:
+                    precise[(half_bpm, folded["division"])] = exact
+                    folded.update(
+                        exact_bpm=exact["bpm"],
+                        rounding_drift_ms=exact["rounding_drift_ms"],
+                    )
+                best = folded
+                octave_folded_from_bpm = previous_best["bpm"]
+                candidates = [
+                    best,
+                    *[c for c in candidates if abs(c["bpm"] - best["bpm"]) >= .15],
+                ]
+                if not any(abs(c["bpm"] - previous_best["bpm"]) < .15 for c in candidates):
+                    candidates.append(previous_best)
     tempo_ambiguity = None
     octave_options = [(candidate, False) for candidate in ranked if candidate is not best]
     octave_options.extend((candidate, True) for candidate in precise.values())
@@ -279,6 +319,11 @@ def estimate_timing(attacks, duration, beats_ms=None):
             if not any(abs(c["bpm"] - candidate["bpm"]) < .15 for c in candidates):
                 candidates.append(candidate)
         candidates.sort(key=rank, reverse=True)
+        if octave_folded_from_bpm is not None:
+            candidates = [
+                best,
+                *[c for c in candidates if abs(c["bpm"] - best["bpm"]) >= .15],
+            ]
     grid_octave_resolution = None
     qualified_octaves = octave_candidates or ambiguous_octaves
     if qualified_octaves:
@@ -313,6 +358,9 @@ def estimate_timing(attacks, duration, beats_ms=None):
               and "exact_bpm" not in best)
     confidence = round(best["coverage"] * (1 - suspect / max(1, len(sections))), 3)
     explanation = "起音与网格整体一致；仍需试听确认 Offset、倍速 / 半速和弱起" if stable else "拍线不稳定或证据不足：请校准 BPM / Offset 并试听确认后再生成"
+    if octave_folded_from_bpm is not None:
+        explanation += (f"；已将无拍点模型下的倍速候选 {octave_folded_from_bpm:g} BPM "
+                        f"自动折半为 {best['bpm']:g} BPM，如确为倍速曲可在候选中切回")
     if sparse_windows:
         explanation = "存在起音稀少但非静音的段落，自动 Timing 无法确认；请检查这些段落后再生成"
     if tempo_ambiguity:

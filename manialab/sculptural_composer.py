@@ -29,6 +29,27 @@ _HAND_LANES: dict[int, tuple[tuple[int, ...], tuple[int, ...]]] = {
 _STYLES = frozenset(("auto", "legato_release", "ranked_peak"))
 
 
+_STEM_VOICES = frozenset(("vocals", "drums", "bass", "guitar", "piano"))
+
+
+def _is_mix_only(candidates: list[dict] | tuple[dict, ...]) -> bool:
+    """Return True when analysis comes from single-mix Basic Pitch without separated stems."""
+    has_mix = False
+    for c in candidates:
+        if not isinstance(c, dict):
+            continue
+        voice = str(c.get("voice") or "")
+        if voice in _STEM_VOICES:
+            return False
+        if voice == "mix":
+            has_mix = True
+    return has_mix
+
+
+def _is_mix_transient(c: dict) -> bool:
+    return str(c.get("voice") or "") == "mix" and str(c.get("source") or "") == "transient"
+
+
 def _hand_partition(keys: int) -> tuple[set[int], set[int], int | None]:
     if type(keys) is not int or keys not in _HAND_LANES:
         raise ValueError("构型作曲仅支持 6–10K 键数")
@@ -58,7 +79,7 @@ def _resolve_clock_and_phase(
         raise ValueError("BPM 必须为正数")
     if division <= 0:
         raise ValueError("拍内细分必须为正整数")
-    work_mult = 2 if bpm < 95.0 else 1
+    work_mult = 0.5 if bpm >= 200.0 else (2 if bpm < 95.0 else 1)
     work_bpm = float(bpm) * work_mult
     work_beat_ms = 60000.0 / work_bpm
     export_tick_ms = 60000.0 / float(bpm) / float(division)
@@ -68,19 +89,34 @@ def _resolve_clock_and_phase(
     drum_wt = [0.0, 0.0, 0.0, 0.0]
     bass_pitches_by_b: dict[int, list[int]] = defaultdict(list)
 
-    for c in analysis.get("candidates", ()):
+    candidates = analysis.get("candidates", ())
+    mix_mode = _is_mix_only(candidates)
+    for c in candidates:
         if not isinstance(c, dict):
             continue
         voice = str(c.get("voice") or "")
         st = _safe_float(c.get("strength"), 0.0)
-        start_ms = _safe_float(c.get("start"), 0.0) + audio_shift_ms
-        end_ms = _safe_float(c.get("end"), start_ms) + audio_shift_ms
+        raw_start = _safe_float(c.get("start"), 0.0)
+        start_ms = raw_start - audio_shift_ms
+        end_ms = _safe_float(c.get("end"), raw_start) - audio_shift_ms
         dur_wb = max(0.0, end_ms - start_ms) / work_beat_ms
         wb = (start_ms - offset_ms) / work_beat_ms
         b_int = round(wb)
         if abs(wb - b_int) > 0.22 or b_int < 0:
             continue
         m = b_int % 4
+        if mix_mode and voice == "mix":
+            if _is_mix_transient(c):
+                if st >= 0.50:
+                    drum_wt[m] += st
+            else:
+                pit = c.get("pitch")
+                if pit is not None and _safe_float(pit, 60.0) <= 55.0 and st >= 0.45:
+                    bass_wt[m] += st * (1.0 + min(3.0, dur_wb))
+                    bass_pitches_by_b[b_int].append(int(round(_safe_float(pit, 48.0))) % 12)
+                if st >= 0.50 and dur_wb >= 1.25:
+                    long_wt[m] += st * min(4.0, dur_wb)
+            continue
         if voice == "bass" and st >= 0.45:
             bass_wt[m] += st * (1.0 + min(3.0, dur_wb))
             if c.get("pitch") is not None:
@@ -112,7 +148,9 @@ def _section_chroma(candidates: list[dict]) -> list[float]:
     bins = [0.0] * 12
     for c in candidates:
         voice = str(c.get("voice") or "")
-        if voice not in ("vocals", "piano", "guitar", "bass"):
+        if voice not in ("vocals", "piano", "guitar", "bass") and (
+            voice != "mix" or _is_mix_transient(c)
+        ):
             continue
         pit = c.get("pitch")
         if pit is None:
@@ -142,6 +180,7 @@ def _classify_full_song_sections(
         c for c in analysis.get("candidates", ())
         if isinstance(c, dict) and _safe_float(c.get("strength"), 0.0) >= 0.25
     ]
+    mix_mode = _is_mix_only(candidates)
 
     # 1) Universal non-harmonic SFX intro filter (skips clockwork/countdown clicks followed by silence)
     def _is_musical_entry(c: dict) -> bool:
@@ -154,61 +193,65 @@ def _classify_full_song_sections(
             return True
         return False
 
-    harmonic_starts = sorted(
-        _safe_float(c.get("start"), 0.0) + audio_shift_ms
-        for c in candidates
-        if str(c.get("voice") or "") in ("vocals", "bass", "piano", "guitar")
-        and _safe_float(c.get("strength"), 0.0) >= 0.38
-    )
-    first_harmonic_ms: float | None = None
-    for i, t in enumerate(harmonic_starts):
-        if i + 1 < len(harmonic_starts) and (harmonic_starts[i + 1] - t) <= 2500.0:
-            first_harmonic_ms = t
-            break
-    if first_harmonic_ms is None and harmonic_starts:
-        first_harmonic_ms = harmonic_starts[0]
-
-    # Walk backwards from first_harmonic_ms to include an immediate pitched lead-in melody (<= 1.2s gap)
-    first_musical_ms = first_harmonic_ms
-    if first_harmonic_ms is not None:
-        lead_in_starts = sorted(
-            _safe_float(c.get("start"), 0.0) + audio_shift_ms
-            for c in candidates
-            if _is_musical_entry(c) and (_safe_float(c.get("start"), 0.0) + audio_shift_ms) < first_harmonic_ms
-        )
-        cur_anchor = first_harmonic_ms
-        for t in reversed(lead_in_starts):
-            if (cur_anchor - t) <= 1200.0:
-                first_musical_ms = t
-                cur_anchor = t
-            else:
-                break
-
     sfx_cutoff_ms = 0.0
-    if first_musical_ms is not None and first_musical_ms >= 3000.0:
-        early_events = [
-            _safe_float(c.get("start"), 0.0) + audio_shift_ms
+    if not mix_mode:
+        harmonic_starts = sorted(
+            _safe_float(c.get("start"), 0.0) - audio_shift_ms
             for c in candidates
-            if _safe_float(c.get("strength"), 0.0) >= 0.40
-            and (_safe_float(c.get("start"), 0.0) + audio_shift_ms) < first_musical_ms - 100.0
-        ]
-        # Require ONLY non-harmonic SFX before the quiet gap (>= 1.5s silence with strength >= 0.40)
-        early_harm = [
-            c for c in candidates
             if str(c.get("voice") or "") in ("vocals", "bass", "piano", "guitar")
-            and _safe_float(c.get("strength"), 0.0) >= 0.40
-            and (_safe_float(c.get("start"), 0.0) + audio_shift_ms) < first_musical_ms - 100.0
-        ]
-        if early_events and not early_harm and max(early_events) <= first_musical_ms - 1500.0:
-            sfx_cutoff_ms = first_musical_ms - 80.0
-            candidates = [
-                c for c in candidates
-                if (_safe_float(c.get("start"), 0.0) + audio_shift_ms) >= sfx_cutoff_ms
-            ]
+            and _safe_float(c.get("strength"), 0.0) >= 0.38
+        )
+        first_harmonic_ms: float | None = None
+        for i, t in enumerate(harmonic_starts):
+            if i + 1 < len(harmonic_starts) and (harmonic_starts[i + 1] - t) <= 2500.0:
+                first_harmonic_ms = t
+                break
+        if first_harmonic_ms is None and harmonic_starts:
+            first_harmonic_ms = harmonic_starts[0]
 
-    starts = [_safe_float(c.get("start"), 0.0) + audio_shift_ms for c in candidates]
+        # Walk backwards from first_harmonic_ms to include an immediate pitched lead-in melody (<= 1.2s gap)
+        first_musical_ms = first_harmonic_ms
+        if first_harmonic_ms is not None:
+            lead_in_starts = sorted(
+                _safe_float(c.get("start"), 0.0) - audio_shift_ms
+                for c in candidates
+                if _is_musical_entry(c) and (_safe_float(c.get("start"), 0.0) - audio_shift_ms) < first_harmonic_ms
+            )
+            cur_anchor = first_harmonic_ms
+            for t in reversed(lead_in_starts):
+                if (cur_anchor - t) <= 1200.0:
+                    first_musical_ms = t
+                    cur_anchor = t
+                else:
+                    break
+
+        if first_musical_ms is not None and first_musical_ms >= 3000.0:
+            early_events = [
+                _safe_float(c.get("start"), 0.0) - audio_shift_ms
+                for c in candidates
+                if _safe_float(c.get("strength"), 0.0) >= 0.40
+                and (_safe_float(c.get("start"), 0.0) - audio_shift_ms) < first_musical_ms - 100.0
+            ]
+            # Require ONLY non-harmonic SFX before the quiet gap (>= 1.5s silence with strength >= 0.40)
+            early_harm = [
+                c for c in candidates
+                if str(c.get("voice") or "") in ("vocals", "bass", "piano", "guitar")
+                and _safe_float(c.get("strength"), 0.0) >= 0.40
+                and (_safe_float(c.get("start"), 0.0) - audio_shift_ms) < first_musical_ms - 100.0
+            ]
+            if early_events and not early_harm and max(early_events) <= first_musical_ms - 1500.0:
+                sfx_cutoff_ms = first_musical_ms - 80.0
+                candidates = [
+                    c for c in candidates
+                    if (_safe_float(c.get("start"), 0.0) - audio_shift_ms) >= sfx_cutoff_ms
+                ]
+
+    starts = [_safe_float(c.get("start"), 0.0) - audio_shift_ms for c in candidates]
     if not starts:
-        starts = [_safe_float(t, 0.0) + audio_shift_ms for t in analysis.get("timing_attacks", ())]
+        starts = [
+            _safe_float(t.get("start") if isinstance(t, dict) else t, 0.0) - audio_shift_ms
+            for t in analysis.get("timing_attacks", ())
+        ]
     duration_ms = max(
         _safe_float(analysis.get("duration"), 0.0) * 1000.0,
         max(starts, default=0.0) + work_beat_ms * 2.0,
@@ -216,7 +259,7 @@ def _classify_full_song_sections(
     )
     total_dur_s = max(1.0, (duration_ms - max(offset_ms, sfx_cutoff_ms)) / 1000.0)
     total_vocals = sum(1 for c in candidates if str(c.get("voice") or "") == "vocals")
-    is_instrumental = (total_vocals / total_dur_s) < 0.15
+    is_instrumental = (not mix_mode) and ((total_vocals / total_dur_s) < 0.15)
 
     first_wb = max(0, math.floor((min(starts, default=offset_ms) - offset_ms) / work_beat_ms))
     last_wb = max(first_wb + 8, math.ceil((duration_ms - offset_ms) / work_beat_ms))
@@ -230,7 +273,7 @@ def _classify_full_song_sections(
     boundaries_wb: list[int] = [first_wb]
     if len(raw_segs) >= 2:
         for seg in raw_segs:
-            s_wb = snap_bar_wb(_safe_float(seg.get("start_ms"), 0.0) + audio_shift_ms)
+            s_wb = snap_bar_wb(_safe_float(seg.get("start_ms"), 0.0) - audio_shift_ms)
             if s_wb - boundaries_wb[-1] >= 8 and last_wb - s_wb >= 8:
                 boundaries_wb.append(s_wb)
     else:
@@ -260,7 +303,7 @@ def _classify_full_song_sections(
         sec_dur_s = max(1.0, (e_ms - s_ms) / 1000.0)
         sec_cands = [
             c for c in candidates
-            if s_ms - 15.0 <= (_safe_float(c.get("start"), 0.0) + audio_shift_ms) < e_ms - 15.0
+            if s_ms - 15.0 <= (_safe_float(c.get("start"), 0.0) - audio_shift_ms) < e_ms - 15.0
         ]
         vc = Counter(str(c.get("voice") or "other") for c in sec_cands)
         vocal_rate = vc["vocals"] / sec_dur_s
@@ -269,25 +312,45 @@ def _classify_full_song_sections(
         guitar_rate = vc["guitar"] / sec_dur_s
         bass_rate = vc["bass"] / sec_dur_s
         mel_rate = (vc["piano"] + vc["guitar"] + vc["other"]) / sec_dur_s
-        active_layers = sum((
-            vocal_rate >= 0.35,
-            piano_rate >= 0.35,
-            guitar_rate >= 0.35,
-            bass_rate >= 0.25,
-            drum_rate >= 0.25,
-        ))
-        strong_count = sum(_safe_float(c.get("strength"), 0.0) >= 0.55 for c in sec_cands)
-        energy = (
-            (strong_count / sec_dur_s)
-            + 0.45 * drum_rate
-            + 0.40 * vocal_rate
-            + 0.35 * piano_rate
-            + 0.25 * guitar_rate
-            + 0.55 * active_layers
-        )
+        if mix_mode:
+            strong_pitch = sum(
+                _safe_float(c.get("strength"), 0.0) >= 0.48 and not _is_mix_transient(c)
+                for c in sec_cands
+            )
+            strong_trans = sum(
+                _safe_float(c.get("strength"), 0.0) >= 0.50 and _is_mix_transient(c)
+                for c in sec_cands
+            )
+            mean_st = (
+                sum(_safe_float(c.get("strength"), 0.0) for c in sec_cands) / len(sec_cands)
+                if sec_cands else 0.0
+            )
+            mix_pitch_rate = strong_pitch / sec_dur_s
+            mix_trans_rate = strong_trans / sec_dur_s
+            mel_rate = mix_pitch_rate
+            drum_rate = mix_trans_rate
+            active_layers = sum((mix_pitch_rate >= 1.2, mix_pitch_rate >= 3.0, mix_trans_rate >= 0.25))
+            energy = 0.70 * mix_pitch_rate + 0.90 * mix_trans_rate + 2.0 * mean_st
+        else:
+            active_layers = sum((
+                vocal_rate >= 0.35,
+                piano_rate >= 0.35,
+                guitar_rate >= 0.35,
+                bass_rate >= 0.25,
+                drum_rate >= 0.25,
+            ))
+            strong_count = sum(_safe_float(c.get("strength"), 0.0) >= 0.55 for c in sec_cands)
+            energy = (
+                (strong_count / sec_dur_s)
+                + 0.45 * drum_rate
+                + 0.40 * vocal_rate
+                + 0.35 * piano_rate
+                + 0.25 * guitar_rate
+                + 0.55 * active_layers
+            )
         sim_grp = None
         for rs in raw_segs:
-            rs_mid = (_safe_float(rs.get("start_ms"), 0.0) + _safe_float(rs.get("end_ms"), 0.0)) * 0.5 + audio_shift_ms
+            rs_mid = (_safe_float(rs.get("start_ms"), 0.0) + _safe_float(rs.get("end_ms"), 0.0)) * 0.5 - audio_shift_ms
             if s_ms <= rs_mid <= e_ms and rs.get("similarity_group"):
                 sim_grp = str(rs["similarity_group"])
                 break
@@ -341,6 +404,21 @@ def _classify_full_song_sections(
                 role, intensity = "pre_chorus", 0.88
             else:
                 role, intensity = "verse", 0.74
+        elif mix_mode:
+            if idx == 0 and e_norm < 0.72:
+                role, intensity = "quiet_intro", 0.55
+            elif idx == n_sec - 1 and e_norm < 0.68 and n_sec >= 3:
+                role, intensity = "outro", 0.54
+            elif e_norm >= 0.80 or row["energy"] >= med_e * 1.15:
+                role, intensity = "chorus", 1.02
+            elif (
+                idx + 1 < n_sec
+                and row["energy"] >= med_e * 0.95
+                and section_rows[idx + 1]["energy"] >= row["energy"]
+            ):
+                role, intensity = "pre_chorus", 0.88
+            else:
+                role, intensity = "verse", 0.74
         elif not is_instrumental:
             if row["vocal_rate"] < 0.25:
                 if idx == 0 and e_norm < 0.55 and row["mel_rate"] < 1.2:
@@ -384,7 +462,7 @@ def _classify_full_song_sections(
         row["intensity"] = round(intensity, 3)
 
     # Accompaniment-bloom & chroma chorus promotion (handles ballads/pop where strings/piano bloom on chorus)
-    if not flat_energy and not is_instrumental:
+    if not flat_energy and not is_instrumental and not mix_mode:
         verse_piano_min = min((r["piano_rate"] for r in section_rows if r["role"] == "verse"), default=0.0)
         chorus_chromas = [r["chroma"] for r in section_rows if r["role"] in ("chorus", "final_chorus")]
         for idx, row in enumerate(section_rows):
@@ -412,11 +490,11 @@ def _classify_full_song_sections(
                 row["intensity"] = 0.88
 
     # Universal chorus entrance lead-in pull-forward (pulls boundary 1 bar earlier when a new phrase leads straight in)
-    lead_voices = ("vocals",) if not is_instrumental else ("piano", "guitar")
+    lead_voices = ("mix",) if mix_mode else (("vocals",) if not is_instrumental else ("piano", "guitar"))
     lead_times_wb = sorted(
-        (_safe_float(c.get("start"), 0.0) + audio_shift_ms - offset_ms) / work_beat_ms
+        (_safe_float(c.get("start"), 0.0) - audio_shift_ms - offset_ms) / work_beat_ms
         for c in candidates
-        if str(c.get("voice") or "") in lead_voices and _safe_float(c.get("strength"), 0.0) >= 0.35
+        if str(c.get("voice") or "") in lead_voices and _safe_float(c.get("strength"), 0.0) >= (0.48 if mix_mode else 0.35)
     )
     for idx in range(1, n_sec):
         cur = section_rows[idx]
@@ -513,7 +591,9 @@ def _classify_full_song_sections(
             row = section_rows[i]
             if row["role"] in ("final_chorus", "coda_chorus"):
                 continue
-            if (not is_instrumental and row["vocal_rate"] >= 0.45 and row["energy"] >= 0.55 * max_e) or (
+            if (mix_mode and row["cand_count"] >= 4 and row["energy"] >= 0.62 * max_e) or (
+                not mix_mode and not is_instrumental and row["vocal_rate"] >= 0.45 and row["energy"] >= 0.55 * max_e
+            ) or (
                 is_instrumental and row["mel_rate"] >= 1.5 and row["energy"] >= 0.58 * max_e
             ):
                 row["role"] = "coda_chorus"
@@ -581,11 +661,14 @@ def _extract_full_song_cues(
 
     for c in candidates:
         voice = str(c.get("voice") or "other")
+        is_mix_trans = _is_mix_transient(c)
+        is_mix_pitch = voice == "mix" and not is_mix_trans
         st = _safe_float(c.get("strength"), 0.0)
-        start_ms = _safe_float(c.get("start"), 0.0) + audio_shift_ms
+        raw_start = _safe_float(c.get("start"), 0.0)
+        start_ms = raw_start - audio_shift_ms
         if sfx_cutoff_ms > 0.0 and start_ms < sfx_cutoff_ms:
             continue
-        end_ms = _safe_float(c.get("end"), start_ms) + audio_shift_ms
+        end_ms = _safe_float(c.get("end"), raw_start) - audio_shift_ms
         wb = (start_ms - offset_ms) / work_beat_ms
         if wb < max(-0.1, first_wb - 0.15):
             continue
@@ -608,7 +691,13 @@ def _extract_full_song_cues(
         }
         if grid_div == 4 and voice == "other":
             continue
-        if st < min_st.get(voice, 0.90):
+        if is_mix_trans:
+            threshold = max(0.38, 0.50 - quiet_relax) if grid_div == 4 else max(0.36, 0.48 - quiet_relax)
+        elif is_mix_pitch:
+            threshold = max(0.36, 0.48 - quiet_relax) if grid_div == 4 else max(0.34, 0.44 - quiet_relax)
+        else:
+            threshold = min_st.get(voice, 0.90)
+        if st < threshold:
             continue
 
         dur_wb = max(0.0, (end_ms - start_ms) / work_beat_ms)
@@ -616,20 +705,21 @@ def _extract_full_song_cues(
         if tick < 0:
             continue
         if grid_div == 4:
-            # Keep true 1/4-beat syncopated vocal syllables on their exact odd tick!
+            # Keep true 1/4-beat syncopated vocal/mix melody syllables on their exact odd tick!
             t2 = round(wb * 2.0) * 2
             if voice in ("guitar", "piano", "bass"):
                 tick = max(0, t2)
-            elif voice == "vocals":
+            elif voice == "vocals" or is_mix_pitch:
                 if abs(wb - t2 * 0.25) <= 0.10:
                     tick = max(0, t2)
                 else:
                     is_ch_role = sec["role"] in ("chorus", "final_chorus", "pre_chorus", "coda_chorus")
-                    if st < (0.50 if is_ch_role else 0.64):
+                    sync_floor = (0.55 if is_ch_role else 0.66) if is_mix_pitch else (0.50 if is_ch_role else 0.64)
+                    if st < sync_floor:
                         continue
             elif abs(wb - t2 * 0.25) <= 0.16:
                 tick = max(0, t2)
-            elif voice != "drums" or st < 0.52:
+            elif (voice != "drums" and not is_mix_trans) or st < 0.52:
                 continue
 
         slot = cues.setdefault(tick, {
@@ -659,8 +749,22 @@ def _extract_full_song_cues(
             slot["vocal_dur_wb"] = max(slot["vocal_dur_wb"], dur_wb)
             slot["vocal_notes"].append((pit_val if pit_val is not None else 64.0, dur_wb, st))
             vocal_events.append((tick, dur_wb, st))
-        elif voice == "drums":
+        elif voice == "drums" or is_mix_trans:
             slot["drum_strength"] = max(slot["drum_strength"], st)
+        elif is_mix_pitch:
+            slot["pitched_count"] += 1
+            if pit_val is not None and pit_val < 55.0:
+                slot["bass_dur_wb"] = max(slot["bass_dur_wb"], dur_wb)
+            if (pit_val is not None and pit_val >= 55.0 and dur_wb >= 0.35) or st >= 0.52:
+                slot["vocal_strength"] = max(slot["vocal_strength"], st)
+                slot["vocal_dur_wb"] = max(slot["vocal_dur_wb"], dur_wb)
+                slot["vocal_notes"].append((pit_val if pit_val is not None else 64.0, dur_wb, st))
+                vocal_events.append((tick, dur_wb, st))
+            if pit_val is not None and pit_val >= 60.0 and st >= 0.48:
+                slot["piano_strength"] = max(slot["piano_strength"], st)
+                slot["piano_dur_wb"] = max(slot["piano_dur_wb"], dur_wb)
+                slot["piano_notes"].append((pit_val, dur_wb, st))
+                inst_lead_events.append((tick, dur_wb, st))
         elif voice == "piano":
             slot["piano_strength"] = max(slot["piano_strength"], st)
             slot["piano_dur_wb"] = max(slot["piano_dur_wb"], dur_wb)
@@ -690,7 +794,7 @@ def _extract_full_song_cues(
         st = _safe_float(c.get("strength"), 0.0)
         if st < 0.25:
             continue
-        start_ms = _safe_float(c.get("start"), 0.0) + audio_shift_ms
+        start_ms = _safe_float(c.get("start"), 0.0) - audio_shift_ms
         if sfx_cutoff_ms > 0.0 and start_ms < sfx_cutoff_ms:
             continue
         wb = (start_ms - offset_ms) / work_beat_ms
@@ -711,7 +815,7 @@ def _extract_full_song_cues(
         if len(raw_bar) >= 2 and len(existing) < 2:
             recovered_bars += 1
             for rc in raw_bar:
-                wb = (_safe_float(rc.get("start"), 0.0) + audio_shift_ms - offset_ms) / work_beat_ms
+                wb = (_safe_float(rc.get("start"), 0.0) - audio_shift_ms - offset_ms) / work_beat_ms
                 tk = max(0, round(wb * (grid_div // 2 if grid_div >= 4 else grid_div)) * (2 if grid_div >= 4 else 1))
                 if tk in cues:
                     continue
@@ -1043,6 +1147,26 @@ def _compose_legato_release_full(
 
         releasing_lanes = {l for (l, s, e) in active_holds if e == sq}
         active_holds = [(l, s, e) for (l, s, e) in active_holds if e > sq]
+
+        max_h_now = (
+            2 if role in ("quiet_intro", "outro") else
+            (3 if keys <= 7 else 4) if role in ("verse", "interlude") else
+            min(max_total_active, max_holds_chorus + 1) if role == "final_chorus" else
+            max_holds_chorus
+        )
+        max_req_odd: int | None = None
+        if sq + 1 in odd_ticks_set:
+            max_h_now = min(max_h_now, max(2, keys - 2))
+            # Reserve >= 1 fresh lane that is NOT hit at sq or sq-1 so sq+1 vocal syncopation NEVER drops!
+            act_h_set = {h[0] for h in active_holds}
+            fresh_for_odd = [
+                l for l in range(keys)
+                if l not in act_h_set and last_end_q[l] <= (sq + 1) - min_gap_q and last_start_q[l] <= (sq + 1) - min_ioi_tap_q
+            ]
+            max_req_odd = max(1, len(fresh_for_odd) - 1) if fresh_for_odd else 1
+            # Also drop any hold if active_holds already leaves <= 1 unblocked lane for sq+1
+            if len(fresh_for_odd) <= 1:
+                max_h_now = len(active_holds)
         bar_idx = math.floor((sq - phase_b * 4) / 16.0)
         sec_start_bar = math.floor((sec["start_wb"] - phase_b) / 4.0)
         local_b = max(0, bar_idx - sec_start_bar)
@@ -1486,26 +1610,8 @@ def _compose_legato_release_full(
                 return False
             return True
 
-        max_h_now = (
-            2 if role in ("quiet_intro", "outro") else
-            (3 if keys <= 7 else 4) if role in ("verse", "interlude") else
-            min(max_total_active, max_holds_chorus + 1) if role == "final_chorus" else
-            max_holds_chorus
-        )
-        if sq + 1 in odd_ticks_set:
-            max_h_now = min(max_h_now, max(2, keys - 2))
-            # Reserve >= 1 fresh lane that is NOT hit at sq or sq-1 so sq+1 vocal syncopation NEVER drops!
-            act_h_set = {h[0] for h in active_holds}
-            fresh_for_odd = [
-                l for l in range(keys)
-                if l not in act_h_set and last_end_q[l] <= (sq + 1) - min_gap_q and last_start_q[l] <= (sq + 1) - min_ioi_tap_q
-            ]
-            max_req_now = max(1, len(fresh_for_odd) - 1) if fresh_for_odd else 1
-            if len(requests) > max_req_now:
-                requests = requests[:max_req_now]
-            # Also drop any hold if active_holds already leaves <= 1 unblocked lane for sq+1
-            if len(fresh_for_odd) <= 1:
-                max_h_now = len(active_holds)
+        if max_req_odd is not None and len(requests) > max_req_odd:
+            requests = requests[:max_req_odd]
 
         lh_tot = sum(lane_hits[x] for x in left_set)
         rh_tot = sum(lane_hits[x] for x in right_set)
@@ -1754,7 +1860,7 @@ def _compose_ranked_peak_full(
                 by_beat[tk // 24].append(tk)
 
             snapped: dict[int, dict] = {}
-            mel_voices = {"piano", "guitar", "other", "vocals"}
+            mel_voices = {"piano", "guitar", "other", "vocals", "mix"}
             for b_num in sorted(by_beat):
                 tk_list = by_beat[b_num]
                 beat_cues = [cues[tk] for tk in tk_list]
@@ -2161,7 +2267,10 @@ def compose_full_song_from_analysis(
         total_dur_s = max(1.0, _safe_float(analysis.get("duration"), (last_wb - first_wb) * work_beat_ms / 1000.0))
         mel_drum_cnt = sum(
             1 for c in analysis.get("candidates", ())
-            if str(c.get("voice") or "") in ("piano", "guitar", "drums") and _safe_float(c.get("strength"), 0.0) >= 0.45
+            if (
+                (str(c.get("voice") or "") in ("piano", "guitar", "drums") and _safe_float(c.get("strength"), 0.0) >= 0.45)
+                or (str(c.get("voice") or "") == "mix" and _safe_float(c.get("strength"), 0.0) >= 0.52)
+            )
         )
         if target_difficulty is not None:
             style_used = "ranked_peak" if target_difficulty >= 5.6 else "legato_release"
@@ -2218,7 +2327,7 @@ def compose_full_song_from_analysis(
     sfx_cutoff_ms = float(sections[0].get("sfx_cutoff_ms") or 0.0) if sections else 0.0
     raw_strong_bars: dict[int, int] = defaultdict(int)
     for c in (analysis.get("candidates") or []):
-        start_ms = _safe_float(c.get("start"), 0.0) + float(audio_shift_ms)
+        start_ms = _safe_float(c.get("start"), 0.0) - float(audio_shift_ms)
         if sfx_cutoff_ms > 0.0 and start_ms < sfx_cutoff_ms:
             continue
         if _safe_float(c.get("strength"), 0.0) >= 0.35:

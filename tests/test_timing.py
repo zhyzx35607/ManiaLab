@@ -360,6 +360,30 @@ def test_meter_evidence_resolves_half_double_tempo_candidates(interval_ms,beat_i
     assert result['stable']
 
 
+def test_double_time_pop_without_beat_model_folds_to_half_time():
+    rng = np.random.default_rng(7)
+    bpm = 144.0
+    beat_ms = 60000.0 / bpm
+    attacks = []
+    # Real-song-like pop mix: strong beats, frequent 8th-note subdivisions, jitter and off-grid noise.
+    for b in range(0, 120):
+        t0 = 120.0 + b * beat_ms + float(rng.normal(0, 6.0))
+        attacks.append(Note(round(t0), round(t0), strength=1.0 if b % 2 == 0 else 0.72))
+        if b % 2 == 0 or rng.random() < 0.75:
+            t1 = 120.0 + (b + 0.5) * beat_ms + float(rng.normal(0, 9.0))
+            attacks.append(Note(round(t1), round(t1), strength=0.45))
+        if b % 3 == 0:
+            t_off = 120.0 + (b + 0.31) * beat_ms
+            attacks.append(Note(round(t_off), round(t_off), strength=0.55))
+    attacks.sort(key=lambda n: n.start)
+
+    result = estimate_timing(attacks, 55.0)
+
+    assert not result['meter_model_used']
+    assert 140 <= result['bpm'] <= 148, result['bpm']
+    assert result['candidates'][0]['bpm'] == result['bpm']
+
+
 @pytest.mark.parametrize('bpm,offset,division', [(210,91,4),(105,91,4),(166.667,-91,3),(174.5,91,4),
     (105,91,8),(174.5,-91,16),(137,91,6),(166.667,25,12)])
 def test_serialized_chart_endpoints_on_exported_red_line(tmp_path,bpm,offset,division):
