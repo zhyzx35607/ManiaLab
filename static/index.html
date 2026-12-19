@@ -97,15 +97,30 @@
 
             <div class="batch-options batch-top-row">
               <label class="field">
-                批量引擎
+                批量生成方式
                 <select id="batchEngine">
-                  <option value="v32-mini" selected>V32-mini · 快速轻量</option>
-                  <option value="v32">V32 旗舰版 · 谱师风格最佳</option>
-                  <option value="traditional">传统 CPU · 旧版采音</option>
+                  <optgroup label="V32 神经制谱">
+                    <option value="v32-mini" selected>V32-mini · 快速轻量</option>
+                    <option value="v32">V32 旗舰版 · 谱师风格最佳</option>
+                  </optgroup>
+                  <optgroup label="本地 CPU 制谱">
+                    <option value="traditional">传统 CPU · 旧版路线</option>
+                    <option value="sculptural">全曲构型 · 华语放手 / 高难</option>
+                  </optgroup>
                 </select>
               </label>
             </div>
-            <p id="batchFastTimingNote" class="muted compact">V32 仅需 1–2 秒测出每首歌的 BPM / Offset，无需漫长采音。</p>
+            <p id="batchFastTimingNote" class="muted compact">V32 仅估计 BPM / Offset。选择「全曲构型」时会为每首歌运行完整采音。</p>
+            <div id="batchSculpturalControls" class="sculptural-controls hidden">
+              <label class="field">全曲构型风格
+                <select id="batchSculpturalStyle">
+                  <option value="auto" selected>自动适配 · 按难度与音乐结构选择</option>
+                  <option value="legato_release">华语连绵放手 · 长条与接力</option>
+                  <option value="ranked_peak">高难撑星配置 · 强节奏与密度</option>
+                </select>
+              </label>
+              <p class="muted compact">此路线使用完整音频采音。批量任务会逐首串行生成，保持每首歌自己的拍线。</p>
+            </div>
             <label class="check batch-enrich-check">
               <input id="batchMetadataEnrich" type="checkbox" />
               <span>联网补全译名与标签（仅发送曲名和歌手，不上传音频）</span>
@@ -127,29 +142,19 @@
                 <label><input type="checkbox" name="batchKeyset" value="9" />9K</label>
                 <label><input type="checkbox" name="batchKeyset" value="10" checked />10K</label>
               </fieldset>
-
-              <div class="v32-native-controls mapper-style-block">
-                <label class="field">
-                  谱师风格（实测推荐）
-                  <select id="batchMapperStyle">
-                    <option value="auto" selected>智能自动 · 跟随预设与曲风</option>
-                    <option value="mochineko">Mochineko · 公式标杆（新手首选）</option>
-                    <option value="syrion">Syrion- · 进阶放手（高协调 LN）</option>
-                    <option value="irone_osu">Irone OSU · 灵动多变（7K / 10K）</option>
-                    <option value="carpihat">Carpihat · 极致对称（高密 LN）</option>
-                  </select>
-                </label>
-                <div id="batchMapperCard" class="mapper-card" aria-live="polite"></div>
+              <div class="keyset-actions">
+                <button id="batchSelectAllKeysets" class="quiet" type="button">全选 6–10K</button>
+                <button id="batchSelectDefaultKeyset" class="quiet" type="button">仅 10K</button>
               </div>
 
               <div class="batch-options">
-                <label class="field">
+                <label id="batchPresetField" class="field">
                   曲风预设
                   <select id="batchPreset">
-                    <option value="rice_stream">切指偏米 · rice_stream</option>
-                    <option value="rice_jack">叠键偏米 · rice_jack</option>
-                    <option value="hybrid_adaptive" selected>综合随歌 · hybrid_adaptive</option>
-                    <option value="ln_focus">精致 LN · ln_focus</option>
+                    <option value="rice_stream">切指偏米 · 短键与自然长条</option>
+                    <option value="rice_jack">叠键偏米 · 重音与和弦</option>
+                    <option value="hybrid_adaptive" selected>综合随歌 · 平衡短键与长条</option>
+                    <option value="ln_focus">精致 LN · 长条与放手</option>
                   </select>
                 </label>
                 <label class="field">
@@ -157,8 +162,16 @@
                   <input id="batchDifficulty" type="number" min="0" max="15" step=".1" value="5.5" />
                 </label>
               </div>
+              <p id="batchPresetSummary" class="preset-summary" aria-live="polite">综合随歌：按歌曲配器平衡短键与长条。</p>
+              <label class="field v32-native-controls">V32 编排风格
+                <select id="batchPatternComposerMode">
+                  <option value="ranked_composer" selected>分段动态起伏 · 推荐</option>
+                  <option value="release_composer">放手协调强化</option>
+                </select>
+              </label>
+              <p id="batchComposerHint" class="muted compact v32-native-controls">V32 会保留原生排键，并按音乐段落调整难度与编排。</p>
 
-              <label class="range-field">
+              <label id="batchHoldRatioField" class="range-field">
                 LN 比例倾向 <output id="batchHoldRatioOut">30%</output>
                 <input id="batchHoldRatio" type="range" min="0" max=".85" step=".05" value=".3" />
               </label>
@@ -171,6 +184,9 @@
               <details id="batchAdvancedV32" class="pro-drawer">
                 <summary>高级参数与微调 <span>默认已调优，一般无需修改</span></summary>
                 <div class="details-body">
+                  <details class="advanced-group" open>
+                    <summary>目标键型与拍内网格</summary>
+                    <div class="advanced-group-body">
                   <div class="batch-options">
                     <label class="field">拍内细分<select id="batchDivision">
                       <option value="12" selected>12 等分（三连音）</option>
@@ -188,7 +204,24 @@
                       <option value="v32_super">V32 超级测拍（高精度，较慢）</option>
                     </select></label>
                   </div>
+                    </div>
+                  </details>
 
+                  <details class="advanced-group" open>
+                    <summary>V32 谱师与采音</summary>
+                    <div class="advanced-group-body">
+                      <div class="v32-native-controls mapper-style-block">
+                        <label class="field">谱师风格（可选）
+                          <select id="batchMapperStyle">
+                            <option value="auto" selected>智能自动 · 跟随预设与曲风</option>
+                            <option value="mochineko">Mochineko · 公式标杆</option>
+                            <option value="syrion">Syrion- · 进阶放手（高协调 LN）</option>
+                            <option value="irone_osu">Irone OSU · 灵动多变（7K / 10K）</option>
+                            <option value="carpihat">Carpihat · 极致对称（高密 LN）</option>
+                          </select>
+                        </label>
+                        <div id="batchMapperCard" class="mapper-card" aria-live="polite"></div>
+                      </div>
                   <div class="batch-options v32-native-controls">
                     <label class="range-field">防漏音积极度 <output id="batchTimeshiftBiasOut">+0.4</output>
                       <input id="batchTimeshiftBias" type="range" min="-0.5" max="1.5" step="0.1" value="0.4" />
@@ -201,16 +234,15 @@
                     <label class="check wide-check"><input id="batchVocalGapFill" type="checkbox" checked />双路人声补洞与高能断片自救</label>
                   </div>
 
-                  <div class="batch-options v32-native-controls">
-                    <label class="field">V32 谱型<select id="batchPatternComposerMode">
-                      <option value="ranked_composer" selected>分段动态起伏 · 推荐</option>
-                      <option value="release_composer">高协调放手强化</option>
-                      <option value="sculptural_composer">构型作曲 · 7K/10K 强键型</option>
-                      <option value="v32_raw">单段统一原始 V32</option>
-                    </select></label>
-                    <label class="check wide-check"><input id="batchAutoKiai" type="checkbox" checked />按副歌结构自动添加 Kiai 绿线</label>
-                  </div>
+                <div class="batch-options v32-native-controls">
+                  <label class="check wide-check"><input id="batchAutoKiai" type="checkbox" checked />按副歌结构自动添加 Kiai 绿线</label>
+                </div>
+                    </div>
+                  </details>
 
+                  <details class="advanced-group" open>
+                    <summary>键型与后处理</summary>
+                    <div class="advanced-group-body">
                   <div class="batch-options">
                     <label class="field">Torosu 密度<select id="batchTorosuDensity">
                       <option value="none">保持原密度</option>
@@ -261,6 +293,8 @@
                   <label class="check v32-native-controls wide-check-block"><input id="batchStarLockEnabled" type="checkbox" />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
                   <label class="check v32-native-controls wide-check-block"><input id="batchParagraphGuardEnabled" type="checkbox" />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
                   <label class="check batch-timing-confirm"><input id="batchLeakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
+                    </div>
+                  </details>
 
                   <details id="batchLoraAdvanced" class="lora-advanced">
                     <summary>实验性 LoRA（默认关闭，推荐纯旗舰底座）</summary>
@@ -773,35 +807,56 @@
 
           <div id="musical">
             <label class="field">
-              AI 引擎
+              生成方式
               <select id="singleEngine">
-                <option value="v32-mini" selected>V32-mini · 快速轻量</option>
-                <option value="v32">V32 旗舰版 · 谱师风格最佳</option>
-                <option value="traditional">传统 CPU · 旧版采音</option>
+                <optgroup label="V32 神经制谱">
+                  <option value="v32-mini" selected>V32-mini · 快速轻量</option>
+                  <option value="v32">V32 旗舰版 · 谱师风格最佳</option>
+                </optgroup>
+                <optgroup label="本地 CPU 制谱">
+                  <option value="traditional">传统 CPU · 旧版路线</option>
+                  <option value="sculptural">全曲构型 · 华语放手 / 高难</option>
+                </optgroup>
               </select>
             </label>
-            <label class="field">
+            <label id="singlePresetField" class="field">
               曲风预设
               <select id="preset">
-                <option value="rice_stream">切指偏米 · rice_stream</option>
-                <option value="rice_jack">叠键偏米 · rice_jack</option>
-                <option value="hybrid_adaptive" selected>综合随歌 · hybrid_adaptive</option>
-                <option value="ln_focus">精致 LN · ln_focus</option>
+                <option value="rice_stream">切指偏米 · 短键与自然长条</option>
+                <option value="rice_jack">叠键偏米 · 重音与和弦</option>
+                <option value="hybrid_adaptive" selected>综合随歌 · 平衡短键与长条</option>
+                <option value="ln_focus">精致 LN · 长条与放手</option>
                 <option value="torosu_remap">已有谱 Torosu 改造</option>
                 <option value="custom">自定义</option>
               </select>
             </label>
+            <p id="singlePresetSummary" class="preset-summary" aria-live="polite">综合随歌：按歌曲配器平衡短键与长条。</p>
             <div class="batch-options single-metadata">
               <label class="field">谱师名<input id="singleScribe" type="text" maxlength="64" value="zhyzx35607" /></label>
               <label class="field">版本后缀<input id="singleVersionSuffix" type="text" maxlength="48" placeholder="可选" /></label>
             </div>
+            <label id="singleDifficultyField" class="field">目标难度 / 星
+              <input id="v32Difficulty" type="number" min="0" max="15" step=".1" value="5.5" />
+            </label>
           </div>
 
           <div id="strictHint" class="strict hidden">
             严格保时转键：保持原谱所有起止时间、LN 类型、音效和变速，仅重新分配轨道。
           </div>
 
-          <details class="v32-panel" open>
+          <div id="sculpturalControls" class="sculptural-controls hidden">
+            <h3>全曲构型作谱</h3>
+            <p class="muted compact">这条路线使用完整采音，不经过 V32。选择风格后，点击下方唯一的「生成」按钮即可按所选风格出谱。</p>
+            <label class="field">构型风格
+              <select id="sculpturalStyle">
+                <option value="auto" selected>自动适配 · 按难度与音乐结构选择</option>
+                <option value="legato_release">华语连绵放手 · 长条与接力</option>
+                <option value="ranked_peak">高难撑星配置 · 强节奏与密度</option>
+              </select>
+            </label>
+          </div>
+
+          <details id="v32Panel" class="v32-panel" open>
             <summary>V32 谱师风格与难度 <span>推荐默认即可出好谱</span></summary>
             <button id="v32Install" class="secondary full hidden" type="button" disabled>准备 V32 运行环境</button>
             <label id="v32MirrorOption" class="check v32-mirror-option hidden">
@@ -810,46 +865,28 @@
             </label>
 
             <div id="v32PanelControls">
-              <div class="v32-native-controls mapper-style-block">
-                <label class="field">
-                  谱师风格（实测推荐）
-                  <select id="v32MapperStyle">
-                    <option value="auto" selected>智能自动 · 跟随预设与曲风</option>
-                    <option value="mochineko">Mochineko · 公式标杆（新手首选）</option>
-                    <option value="syrion">Syrion- · 进阶放手（高协调 LN）</option>
-                    <option value="irone_osu">Irone OSU · 灵动多变（7K / 10K）</option>
-                    <option value="carpihat">Carpihat · 极致对称（高密 LN）</option>
-                  </select>
-                </label>
-                <div id="v32MapperCard" class="mapper-card" aria-live="polite"></div>
-              </div>
-
               <div class="v32-options core-v32-row">
-                <label class="field">
-                  目标难度 / 星
-                  <input id="v32Difficulty" type="number" min="0" max="15" step=".1" value="5.5" />
-                </label>
                 <label class="range-field">
                   LN 比例 <output id="v32HoldRatioOut">55%</output>
                   <input id="v32HoldRatio" type="range" min="0" max=".85" step=".05" value=".55" />
                 </label>
               </div>
+              <label class="field v32-native-controls">V32 编排风格
+                <select id="v32PatternComposerMode">
+                  <option value="ranked_composer" selected>分段动态起伏 · 推荐</option>
+                  <option value="release_composer">放手协调强化</option>
+                </select>
+              </label>
+              <p id="v32ComposerHint" class="muted compact v32-native-controls">V32 保留原生排键，并按音乐段落调整难度与编排。</p>
 
               <p id="v32TimingHint" class="muted compact hidden" role="status">本地拍线有波动；仍可直接生成，也可调整 BPM / Offset 或粘贴参考 Timing。</p>
-
-              <button id="v32Generate" class="primary full large" type="button" disabled>生成 V32 谱面 <span>↗</span></button>
-              <div class="v32-options core-v32-row" style="margin-top:8px;">
-                <label class="field">构型风格<select id="sculpturalStyle">
-                  <option value="auto" selected>自动适配（流行/高难）</option>
-                  <option value="legato_release">华语连绵放手（Legato）</option>
-                  <option value="ranked_peak">高难撑星配置（Ranked-Peak）</option>
-                </select></label>
-                <button id="sculpturalGenerate" class="secondary full" type="button" style="align-self:end;" disabled>快速构型生谱（CPU 全曲）</button>
-              </div>
 
               <details id="v32AdvancedControls" class="pro-drawer">
                 <summary>高级参数与微调 <span>默认已调优防漏音与放手</span></summary>
                 <div class="details-body">
+                  <details class="advanced-group" open>
+                    <summary>模型与转键</summary>
+                    <div class="advanced-group-body">
                   <div class="v32-options">
                     <label class="field">模型版本<select id="v32Model">
                       <option value="v32-mini" selected>V32-mini 快速版</option>
@@ -866,7 +903,24 @@
                     </select></label>
                     <label class="field">CFG 引导强度<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
                   </div>
+                  <div class="v32-native-controls mapper-style-block">
+                    <label class="field">谱师风格（可选）
+                      <select id="v32MapperStyle">
+                        <option value="auto" selected>智能自动 · 跟随预设与曲风</option>
+                        <option value="mochineko">Mochineko · 公式标杆</option>
+                        <option value="syrion">Syrion- · 进阶放手（高协调 LN）</option>
+                        <option value="irone_osu">Irone OSU · 灵动多变（7K / 10K）</option>
+                        <option value="carpihat">Carpihat · 极致对称（高密 LN）</option>
+                      </select>
+                    </label>
+                    <div id="v32MapperCard" class="mapper-card" aria-live="polite"></div>
+                  </div>
+                    </div>
+                  </details>
 
+                  <details class="advanced-group" open>
+                    <summary>测拍与采音增强</summary>
+                    <div class="advanced-group-body">
                   <label class="field v32-native-controls">测拍来源<select id="v32TimingSource" aria-describedby="v32TimingHint">
                     <option value="local_timing" selected>本地 Timing（当前 BPM / Offset）</option>
                     <option value="v32_super">V32 超级测拍（高精度，较慢）</option>
@@ -885,15 +939,14 @@
                   </div>
 
                   <div class="batch-options v32-native-controls">
-                    <label class="field">V32 谱型<select id="v32PatternComposerMode">
-                      <option value="ranked_composer" selected>分段动态起伏 · 推荐</option>
-                      <option value="release_composer">高协调放手强化</option>
-                      <option value="sculptural_composer">构型作曲 · 7K/10K 强键型</option>
-                      <option value="v32_raw">单段统一原始 V32</option>
-                    </select></label>
                     <label class="check wide-check"><input id="v32AutoKiai" type="checkbox" checked />按副歌结构自动添加 Kiai 绿线</label>
                   </div>
+                    </div>
+                  </details>
 
+                  <details class="advanced-group" open>
+                    <summary>原生键型与后处理</summary>
+                    <div class="advanced-group-body">
                   <div class="v32-options v32-native-controls">
                     <label class="field">原生键型<select id="v32KeyStyle">
                       <option value="auto" selected>跟随预设</option>
@@ -941,6 +994,8 @@
                   <label class="check wide-check-block"><input id="leakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
                   <label class="check v32-native-controls wide-check-block"><input id="starLockEnabled" type="checkbox" />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
                   <label class="check v32-native-controls wide-check-block"><input id="paragraphGuardEnabled" type="checkbox" />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
+                    </div>
+                  </details>
 
                   <details id="singleLoraAdvanced" class="lora-advanced">
                     <summary>实验性 LoRA（默认关闭，推荐纯旗舰底座）</summary>

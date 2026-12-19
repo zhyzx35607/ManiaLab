@@ -192,7 +192,7 @@ test('single and batch live V32 routes accept default anti-leak options and expo
   const singleId = await page.locator('#recent').inputValue();
   await page.locator('#preset').selectOption('hybrid_adaptive');
   await page.locator('.v32-panel').evaluate(element => { element.open = true; });
-  await page.locator('#v32Generate').click();
+  await page.locator('#generate').click();
   await expect(page.locator('#message')).toContainText('V32 候选已保存', { timeout: 60000 });
   const singlePayload = generationPayloads.find(row => row.path.endsWith('/v32-generate'))?.payload;
   expectDefaultV32Options(singlePayload);

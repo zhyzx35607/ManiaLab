@@ -40,6 +40,7 @@ test('beginner onboarding guide, progressive disclosure, and mapper style cards 
   await page.locator('#closeHelp').click();
 
   // Select a curated mapper style and verify live characteristic card & caution notes
+  await page.locator('#v32AdvancedControls > summary').click();
   await page.locator('#v32MapperStyle').selectOption('mochineko');
   await expect(page.locator('#v32MapperCard')).toContainText('公式感');
   await expect(page.locator('#v32MapperCard')).toContainText('~30%');
@@ -76,7 +77,7 @@ test('beginner onboarding guide, progressive disclosure, and mapper style cards 
     json: { id: 'mapper-style-job', status: 'done', progress: 100, message: '完成' },
   }));
 
-  await page.locator('#v32Generate').click();
+  await page.locator('#generate').click();
   await expect.poll(() => submitted).toBeDefined();
   expect(submitted).toMatchObject({
     model_variant: 'v32',
@@ -91,6 +92,7 @@ test('beginner onboarding guide, progressive disclosure, and mapper style cards 
   await page.locator('#batchMapperStyle').evaluate(el => {
     el.closest('#batchGenerateControls').classList.remove('hidden');
   });
+  await page.locator('#batchAdvancedV32 > summary').click();
   await page.locator('#batchMapperStyle').selectOption('syrion');
   await expect(page.locator('#batchMapperCard')).toContainText('放手面');
   await expect(page.locator('#batchCfgScale')).toHaveValue('1.3');

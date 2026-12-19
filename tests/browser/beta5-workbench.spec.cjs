@@ -82,11 +82,9 @@ test('a V32 LoRA mismatch blocks generation until the matching engine is selecte
 
   await page.locator('#v32LoraSelect').selectOption('assets/lora/full-adapter');
   await expect(page.locator('#loraEffectiveStatus')).toContainText('LoRA 底座为 v32');
-  await expect(page.locator('#v32Generate')).toBeDisabled();
   await expect(page.locator('#generate')).toBeDisabled();
 
   await page.locator('#v32Model').selectOption('v32');
-  await expect(page.locator('#v32Generate')).toBeEnabled();
   await expect(page.locator('#generate')).toBeEnabled();
 });
 
@@ -103,13 +101,13 @@ test('custom LoRA paths require a manifest check and follow the selected base', 
   await page.locator('#singleLoraAdvanced > summary').click();
   await page.locator('#v32Model').selectOption('v32');
   await page.locator('#v32LoraPath').fill('custom/unlisted-adapter');
-  await expect(page.locator('#v32Generate')).toBeDisabled();
+  await expect(page.locator('#generate')).toBeDisabled();
   await page.locator('#verifySingleLora').click();
   await expect(page.locator('#loraEffectiveStatus')).toContainText('底座为 v32-mini');
-  await expect(page.locator('#v32Generate')).toBeDisabled();
+  await expect(page.locator('#generate')).toBeDisabled();
 
   await page.locator('#v32Model').selectOption('v32-mini');
-  await expect(page.locator('#v32Generate')).toBeEnabled();
+  await expect(page.locator('#generate')).toBeEnabled();
 });
 
 test('batch V32 preflights LoRA compatibility and forwards pattern controls', async ({ page }) => {

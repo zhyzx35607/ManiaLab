@@ -42,6 +42,15 @@ const KEY_LAYOUT_CHOICES={
   10:[['10k_5_5','10K · 5+5']],
 };
 const DEFAULT_KEY_LAYOUT={6:'6k_3_3',7:'7k_3_1_3',8:'8k_3_2_3',9:'9k_4_1_4',10:'10k_5_5'};
+const isV32Engine=engine=>engine==='v32'||engine==='v32-mini';
+const PRESET_DESCRIPTIONS={
+  rice_stream:'切指偏米：短键为主，保留歌曲自然出现的少量长条。',
+  rice_jack:'叠键偏米：短键与重音和弦更突出，也保留自然长条。',
+  hybrid_adaptive:'综合随歌：按歌曲配器平衡短键与长条。',
+  ln_focus:'精致 LN：提高长条比重，优先编排持续音与放手衔接。',
+  torosu_remap:'已有谱改造：对导入谱面转键，保持原谱时间。',
+  custom:'自定义：当前参数已偏离内置曲风预设。',
+};
 const GENERATION_PRESETS={
   rice_stream:{density:8,ln_ratio:.12,phrase_ln:.2,min_ln:180,max_held:3,chord_size:3,focus:'transient',layout_engine:'torosu',torosu_keep_jacks:false,torosu_density:'none',torosu_ln_mode:'keep'},
   rice_jack:{density:8,ln_ratio:.12,phrase_ln:.2,min_ln:180,max_held:4,chord_size:5,focus:'balanced',layout_engine:'torosu',torosu_keep_jacks:true,torosu_density:'none',torosu_ln_mode:'keep'},
@@ -71,6 +80,7 @@ function matchingPreset(p){
 }
 function syncPresetLabel(p=settings()){
   const preset=$('preset');if(preset)preset.value=matchingPreset(p);
+  updatePresetSummary('single');
 }
 function candidateSettingsMismatch(candidate){
   if(!candidate?.settings)return false;
@@ -136,7 +146,7 @@ function renderMapperStyleCard(prefix){
 function updateWorkflowGuide(){
   const batch=batchWorkflowSelected();
   document.body.classList.toggle('workflow-batch',batch);
-  const v32Active=!batch&&$('singleEngine')?.value!=='traditional'&&$('mode')?.value!=='remap';
+  const v32Active=!batch&&isV32Engine($('singleEngine')?.value)&&$('mode')?.value!=='remap';
   document.body.classList.toggle('engine-v32',v32Active);
   const s1=$('guideStep1'),s2=$('guideStep2'),s3=$('guideStep3'),s4=$('guideStep4'),hint=$('guideHint');
   if(!s1||!s2||!s3||!s4||!hint)return;
@@ -148,14 +158,17 @@ function updateWorkflowGuide(){
     });
   };
   if(batch){
-    setLabels(['选 2–20 首歌','批量测拍线','统一风格出谱','下载合集 .osz']);
+    const sculpturalBatch=$('batchEngine')?.value==='sculptural';
+    setLabels(['选 2–20 首歌','批量采音','统一风格出谱','下载合集 .osz']);
     const picked=$('batchFiles')?.files?.length||0;
     const ready=batchReadyItems().length;
     const generated=(batchPhase==='generation'?batchSnapshot?.items||[]:[]).filter(item=>item.status==='done'&&batchProjectId(item)&&batchCandidateIds(item).length).length;
     if(generated>0){setActive(3);hint.textContent=`已完成 ${generated} 首！可直接点「下载合集包（单个 .osz）」或逐首下载。`;}
-    else if(ready>0){setActive(2);hint.textContent=`已测好 ${ready} 首拍线！在左侧挑好键数与谱师风格，点「统一预设并生成全部」。`;}
-    else if(picked>=2){setActive(1);hint.textContent=`已选 ${picked} 首歌！点左侧「导入并开始批量极速测拍线」自动识别每首 BPM。`;}
-    else{setActive(0);hint.textContent='批量模式：一次选择 2–20 首音频，统一选好谱师风格自动串行出谱。';}
+    else if(ready>0){setActive(2);hint.textContent=`已完成 ${ready} 首采音！在左侧选择键数与${sculpturalBatch?'全曲构型风格':'V32 编排风格'}，再生成整批。`;}
+    else if(picked>=2){setActive(1);hint.textContent=sculpturalBatch
+      ?`已选 ${picked} 首歌！点击「导入并开始批量完整采音」，再选择华语放手或高难构型。`
+      :`已选 ${picked} 首歌！点击「导入并开始批量极速测拍线」自动识别每首 BPM。`;}
+    else{setActive(0);hint.textContent='批量模式：选择 2–20 首歌、生成方式与统一风格，可同时勾选多个键数。';}
     return;
   }
   setLabels(['导入歌曲','一键测拍线','选风格出谱','下载 .osz']);
@@ -168,12 +181,16 @@ function updateWorkflowGuide(){
     hint.textContent='第一步：在左侧拖入一首歌曲（MP3 / WAV / FLAC），或直接点中央「选择歌曲文件开始」。';
   }else if(!isRemap&&!hasAnalysis){
     setActive(1);
-    hint.textContent='第二步：点击左侧「V32 极速测拍线」（1–2 秒完成），或直接填好 BPM / Offset。';
+    hint.textContent=$('singleEngine').value==='sculptural'
+      ?'第二步：点击左侧「运行完整采音（全曲构型）」，完成后即可选择构型风格生成。'
+      :'第二步：点击左侧「V32 极速测拍线」（1–2 秒完成），或直接填好 BPM / Offset。';
   }else if(!hasVariant){
     setActive(2);
     hint.textContent=isRemap
       ?'第三步：在右侧选好目标键数与布局，点「严格重新定轨」即可保持原谱时间转键。'
-      :'第三步：在右侧选好键数与谱师风格（新手推荐 Mochineko），点「生成 V32 谱面」。';
+      :$('singleEngine').value==='sculptural'
+        ?'第三步：选择全曲构型风格，点击「生成全曲构型谱面」；该路线需要完整采音。'
+        :'第三步：选择曲风与 V32 编排方式，再点「生成 V32 谱面」。';
   }else{
     setActive(3);
     hint.textContent='谱面已生成！可在上方试听预览，满意后点绿色「下载 .osz」直接拖进 osu! 开打。';
@@ -220,8 +237,20 @@ async function verifyCustomLora(inputId,engineId,refresh){
 }
 function selectedSingleLora(){return $('v32LoraPath').value.trim()||$('v32LoraSelect').value||'';}
 function selectedBatchLora(){return $('batchLoraPath').value.trim()||$('batchLora').value||'';}
-function singleLoraIssue(engine=$('singleEngine').value){return loraCompatibility(selectedSingleLora(),engine);}
-function batchLoraIssue(engine=$('batchEngine').value){return loraCompatibility(selectedBatchLora(),engine);}
+function singleLoraIssue(engine=$('singleEngine').value){return isV32Engine(engine)?loraCompatibility(selectedSingleLora(),engine):null;}
+function batchLoraIssue(engine=$('batchEngine').value){return isV32Engine(engine)?loraCompatibility(selectedBatchLora(),engine):null;}
+function updatePresetSummary(prefix='single'){
+  const id=prefix==='single'?'preset':'batchPreset';
+  const output=$(prefix==='single'?'singlePresetSummary':'batchPresetSummary');
+  if(output)output.textContent=PRESET_DESCRIPTIONS[$(id)?.value]||'';
+}
+function setDifficultyRange(input, sculptural){
+  input.min=sculptural?'1.5':'0';
+  input.max=sculptural?'12':'15';
+  if(!sculptural)return;
+  const value=Number(input.value);
+  if(Number.isFinite(value))input.value=String(Math.min(12,Math.max(1.5,value)));
+}
 function syncKeysetTargets(name,active){
   const selected=checkedKeysets(name);
   if(!selected.length){const fallback=document.querySelector(`[name="${name}"][value="${active}"]`);if(fallback)fallback.checked=true;}
@@ -255,8 +284,8 @@ function v32UiOptions(prefix){
   const mapperStyle=$(`${prefix}MapperStyle`)?.value||'auto';
   const patternComposerMode=$(`${prefix}PatternComposerMode`)?.value||'ranked_composer';
   const hasSelectedLora=single
-    ?$('singleEngine').value!=='traditional'&&!!selectedSingleLora()&&!singleLoraIssue()
-    :$('batchEngine').value!=='traditional'&&!!selectedBatchLora()&&!batchLoraIssue();
+    ?isV32Engine($('singleEngine').value)&&!!selectedSingleLora()&&!singleLoraIssue()
+    :isV32Engine($('batchEngine').value)&&!!selectedBatchLora()&&!batchLoraIssue();
   return {
     timing_source:$(`${prefix}TimingSource`)?.value||'local_timing',
     timeshift_bias:Number($(`${prefix}TimeshiftBias`)?.value??0.4),
@@ -278,7 +307,7 @@ function v32UiOptions(prefix){
 }
 function renderSingleTimingSource(){
   const source=$('v32TimingSource'),confirmed=$('timingConfirmed');
-  const isV32=$('singleEngine').value!=='traditional';
+  const isV32=isV32Engine($('singleEngine').value);
   const unstable=state?.analysis?.tempo?.stable===false;
   $('v32TimingHint').classList.toggle('hidden',!isV32||source.value!=='local_timing'||!unstable);
   confirmed.closest('label')?.classList.toggle('hidden',isV32);
@@ -637,7 +666,6 @@ async function refreshRecent(){
   $('v32UseMirrors').disabled=busy||!v32CanInstall;
   $('headerV32Install').classList.toggle('hidden',!v32CanInstall);
   $('headerV32Install').disabled=busy||!v32CanInstall;
-  $('v32Generate').disabled=busy||!state||$('mode').value==='remap'||!v32GenerateAvailable;
   $('priorStatus').textContent=status.pattern_prior?.available?`通过验证的键数：${status.pattern_prior.keys.map(k=>k+'K').join(' / ')}。仅提供定轨软偏好；未通过的键数自动忽略。`:'当前未加载经过验证的键型先验。';
   const loraResponse=await api('/api/loras').catch(()=>({items:[]}));
   setLocalLoraOptions(loraResponse.items||[]);
@@ -647,21 +675,33 @@ function setMode(){const remap=$('mode').value==='remap';$('musical').classList.
 function updateGenerationButtons(){
   const blocked=busy||!state,remap=$('mode').value==='remap';
   const engine=$('singleEngine').value,issue=singleLoraIssue(engine),customPath=$('v32LoraPath').value.trim();
-  const needsFullAnalysis=engine==='traditional'&&fastTimingOnly();
+  const v32Selected=isV32Engine(engine),sculpturalSelected=engine==='sculptural';
+  const showV32Setup=v32Selected||(!remap&&engine==='traditional'&&!v32GenerateAvailable&&!!v32EngineStatus?.install_available);
+  const needsFullAnalysis=!remap&&!v32Selected&&(!state?.analysis||fastTimingOnly());
+  $('generate').firstChild.textContent=remap?'严格重新定轨 ':sculpturalSelected?'生成全曲构型谱面 ':v32Selected?'生成 V32 谱面 ':'生成候选谱面 ';
+  $('v32Panel').classList.toggle('hidden',!showV32Setup);
+  $('sculpturalControls').classList.toggle('hidden',!sculpturalSelected||remap);
+  $('another').classList.toggle('hidden',sculpturalSelected||remap);
+  $('singlePresetField').classList.toggle('hidden',sculpturalSelected);
+  $('singlePresetSummary').classList.toggle('hidden',sculpturalSelected);
+  $('singleDifficultyField').classList.toggle('hidden',!v32Selected&&!sculpturalSelected||remap);
+  updatePresetSummary('single');
+  $('v32ComposerHint').textContent=$('v32PatternComposerMode').value==='release_composer'
+    ?'该模式向 V32 强调 LN 放手与协同编排。'
+    :'V32 保留原生排键，并按音乐段落调整难度与编排。';
   renderSingleTimingSource();
   $('loraEffectiveStatus').classList.toggle('error',!!issue);
-  $('loraEffectiveStatus').textContent=issue?.message||(engine==='traditional'&&selectedSingleLora()
-    ?'当前选择传统 CPU 引擎，不会挂载 V32 LoRA。'
+  $('loraEffectiveStatus').textContent=issue?.message||(!v32Selected&&selectedSingleLora()
+    ?'当前生成方式不使用 V32 LoRA。'
     :selectedSingleLora()?`本次将挂载：${localLoras.find(item=>item.path===selectedSingleLora())?.label||selectedSingleLora()}`:'本次未使用 LoRA（base 模型）');
-  const showSingleLoraDescriptorOverride=engine!=='traditional'&&!!selectedSingleLora()&&!issue;
+  const showSingleLoraDescriptorOverride=v32Selected&&!!selectedSingleLora()&&!issue;
   $('v32ForceLoraDescriptors').closest('label')?.classList.toggle('hidden',!showSingleLoraDescriptorOverride);
   $('v32LoraDescriptorHint').classList.toggle('hidden',!showSingleLoraDescriptorOverride);
-  $('verifySingleLora').disabled=busy||!customPath||engine==='traditional'||pendingLoraChecks.has(customPath);
-  $('generate').disabled=$('another').disabled=blocked||!!issue||needsFullAnalysis||(!remap&&engine!=='traditional'&&!v32GenerateAvailable);
+  $('verifySingleLora').disabled=busy||!customPath||!v32Selected||pendingLoraChecks.has(customPath);
+  $('generate').disabled=blocked||!!issue||needsFullAnalysis||(!remap&&v32Selected&&!v32GenerateAvailable);
+  $('another').disabled=$('generate').disabled;
   $('regenerate').disabled=blocked||!!issue||needsFullAnalysis;
-  $('v32Generate').disabled=blocked||remap||!!issue||!v32GenerateAvailable;
-  if($('sculpturalGenerate'))$('sculpturalGenerate').disabled=blocked||remap||fastTimingOnly();
-  if($('sculpturalStyle'))$('sculpturalStyle').disabled=busy;
+  $('sculpturalStyle').disabled=busy;
   renderMapperStyleCard('v32');
   updateWorkflowGuide();
 }
@@ -693,7 +733,7 @@ function updateMetadataControls(){
 function setBusy(value){
   if(value)projectLoadRequest++;
   busy=value;
-  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchCompleteAnalysis','batchDivision','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchTimingSource','batchTimeshiftBias','batchVocalBoostMode','batchVocalGapFill','batchPatternComposerMode','batchAutoKiai','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32TimingSource','v32TimeshiftBias','v32VocalBoostMode','v32VocalGapFill','v32PatternComposerMode','v32AutoKiai','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32ForceLoraDescriptors','batchForceLoraDescriptors','v32Generate','sculpturalStyle','sculpturalGenerate','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine','starLockEnabled','batchStarLockEnabled','paragraphGuardEnabled','batchParagraphGuardEnabled','v32MapperStyle','batchMapperStyle','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
+  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchCompleteAnalysis','batchDivision','batchKeyLayout','batchPreset','batchSculpturalStyle','batchSelectAllKeysets','batchSelectDefaultKeyset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchTimingSource','batchTimeshiftBias','batchVocalBoostMode','batchVocalGapFill','batchPatternComposerMode','batchAutoKiai','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32TimingSource','v32TimeshiftBias','v32VocalBoostMode','v32VocalGapFill','v32PatternComposerMode','v32AutoKiai','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32ForceLoraDescriptors','batchForceLoraDescriptors','sculpturalStyle','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine','starLockEnabled','batchStarLockEnabled','paragraphGuardEnabled','batchParagraphGuardEnabled','v32MapperStyle','batchMapperStyle','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
   $('engineInstall').disabled=value||!mapperInstallAvailable;$('engineGenerate').disabled=value||!mapperGenerateAvailable;
   $('v32Install').disabled=value||!v32EngineStatus?.install_available||(
     !!v32EngineStatus?.runtime_available&&!v32EngineStatus?.runtime_needs_cuda
@@ -701,7 +741,6 @@ function setBusy(value){
   $('headerV32Install').disabled=value||!v32EngineStatus?.install_available||(
     !!v32EngineStatus?.runtime_available&&!v32EngineStatus?.runtime_needs_cuda
   );
-  $('v32Generate').disabled=value||!state||$('mode').value==='remap'||!v32GenerateAvailable;
   $('exportMultiOsz').disabled=value||singleMultiCandidateIds.length<2;
   updateGenerationButtons();
   updateMetadataControls();
@@ -742,7 +781,7 @@ async function runGlobalV32Install(){
 }
 function analysisRequestOptions({batch=false,fullAnalysis=false}={}){
   const selectedGenerator=batch?$('batchEngine').value:$('singleEngine').value;
-  const engine=!fullAnalysis&&selectedGenerator!=='traditional'?'fast_timing':$('analysisEngine').value;
+  const engine=!fullAnalysis&&isV32Engine(selectedGenerator)?'fast_timing':$('analysisEngine').value;
   const request={settings:settings(),engine,audio_shift_ms:clockShift()};
   if(engine==='fast_timing')return request;
   if(batch&&!['basic','deep','deep6','deep4piano'].includes(engine))throw Error('批量分析仅支持混音采音、四声部、主声部钢琴或完整六声部音频分析。');
@@ -750,7 +789,8 @@ function analysisRequestOptions({batch=false,fullAnalysis=false}={}){
 }
 function updateAnalysisControls(){
   const batch=batchWorkflowSelected();
-  const fast=batch?$('batchEngine').value!=='traditional':$('singleEngine').value!=='traditional';
+  const selectedGenerator=batch?$('batchEngine').value:$('singleEngine').value;
+  const fast=isV32Engine(selectedGenerator);
   const fastAnalysis=fastTimingOnly();
   document.querySelectorAll('.v32-native-controls').forEach(element=>element.classList.toggle('hidden',!fast));
   for(const id of ['v32MapperStyle','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','starLockEnabled','paragraphGuardEnabled'])
@@ -759,18 +799,24 @@ function updateAnalysisControls(){
     setV32OnlyOptionVisibility(id,fast);
   $('analysisEngine').closest('.field').classList.toggle('hidden',fast);
   $('separationStatus').classList.toggle('hidden',fast);
+  const sculptural=selectedGenerator==='sculptural';
   $('fastTimingNote').textContent=fast
     ?state?.analysis?.tempo?.stable===false
       ?'本地拍线估计有波动；仍可直接生成，也可调整 BPM / Offset 或粘贴参考 Timing。'
       :'仅估计 BPM / Offset 与波形，不运行 Basic Pitch；可按需调整 BPM / Offset 或粘贴参考 Timing。'
     :fastAnalysis
-      ?'当前项目只有极速拍线；传统 CPU 生谱已停用。请补跑完整传统采音后再生成。'
-      :'传统 CPU 将运行完整采音分析（Basic Pitch，可选分轨），耗时高于极速拍线。';
-  $('analyze').textContent=fast?'V32 极速测拍线':fastAnalysis?'补跑完整传统采音':'运行完整传统采音';
+      ?sculptural
+        ?state?.analysis?'全曲构型需要完整采音；点「补跑完整采音」后即可生成。':'全曲构型需要完整采音；点「运行完整采音（全曲构型）」后即可生成。'
+        :state?.analysis?'当前项目只有极速拍线；传统 CPU 生谱已停用，请补跑完整传统采音后再生成。':'需要先运行完整传统采音，才能使用传统 CPU 生谱。'
+      :sculptural?'全曲构型路线将使用完整采音与本机 CPU 编排。':'传统 CPU 将运行完整采音分析（Basic Pitch，可选分轨）。';
+  $('analyze').textContent=fast?'V32 极速测拍线':fastAnalysis
+    ?sculptural?'补跑完整采音':'补跑完整传统采音'
+    :sculptural?'运行完整采音（全曲构型）':'运行完整传统采音';
   $('batchFastTimingNote').textContent=fast
-    ?'V32 / V32-mini 使用本地 BPM / Offset；拍线估计有波动时仍可生成，也可在单曲项目中调整或粘贴 Timing。'
-    :'传统 CPU 将为每首歌曲运行完整采音；仅重分析极速结果时可用补跑按钮。';
+    ?'V32 只需估计每首歌的 BPM / Offset。'
+    :sculptural?'全曲构型会逐首运行完整采音，再按所选风格生成。':'本地 CPU 会为每首歌运行完整采音。';
   $('batchAnalyze').textContent=fast?'导入并开始批量极速测拍线':'导入并开始批量完整采音';
+  $('batchCompleteAnalysis').textContent=sculptural?'为这些歌曲补跑完整采音':'为这些歌曲补跑完整传统采音';
   updateBatchControls();
 }
 async function refreshBatchFastTimingProjects(snapshot){
@@ -835,17 +881,30 @@ function updateBatchKeyLayout(){
 }
 function updateBatchControls(){
   const controls=$('batchGenerateControls');if(!controls)return;
-  if(!batchDivisionTouched)$('batchDivision').value=$('batchEngine').value==='traditional'?'4':'12';
+  if(!batchDivisionTouched)$('batchDivision').value=isV32Engine($('batchEngine').value)?'12':'4';
   const ready=batchReadyItems();
   const generationItems=batchPhase==='generation'?batchSnapshot?.items||[]:[];
   const generated=generationItems.filter(item=>item.status==='done'&&batchProjectId(item)&&batchCandidateIds(item).length);
   controls.classList.toggle('hidden',!ready.length&&!generated.length);
   const fastOnlyReady=ready.some(item=>batchFastTimingProjectIds.has(batchProjectId(item)));
-  const v32Selected=$('batchEngine').value!=='traditional';
+  const engine=$('batchEngine').value;
+  const v32Selected=isV32Engine(engine);
+  const sculpturalSelected=engine==='sculptural';
   const needsCompleteAnalysis=!v32Selected&&fastOnlyReady;
   $('batchGenerate').disabled=busy||!ready.length||batchResultsOnly||!!batchLoraIssue()||needsCompleteAnalysis;
   $('batchCompleteAnalysis').classList.toggle('hidden',!needsCompleteAnalysis||batchResultsOnly);
   $('batchCompleteAnalysis').disabled=busy||!needsCompleteAnalysis||batchResultsOnly;
+  $('batchSculpturalControls').classList.toggle('hidden',!sculpturalSelected);
+  $('batchAdvancedV32').classList.toggle('hidden',!v32Selected);
+  $('batchGenerate').textContent=sculpturalSelected?'按构型风格生成全部':'统一预设并生成全部';
+  $('batchPresetField').classList.toggle('hidden',sculpturalSelected);
+  $('batchPresetSummary').classList.toggle('hidden',sculpturalSelected);
+  $('batchHoldRatioField').classList.toggle('hidden',sculpturalSelected);
+  setDifficultyRange($('batchDifficulty'),sculpturalSelected);
+  $('batchComposerHint').textContent=$('batchPatternComposerMode').value==='release_composer'
+    ?'此模式会向 V32 强调 LN 放手与协同编排。'
+    :'V32 保留原生排键，并按音乐段落调整难度与编排。';
+  $('batchComposerHint').classList.toggle('hidden',!v32Selected);
   const downloadDisabled=!generated.length;
   const items=generated.map(item=>`${item.project||item.project_id}:${batchCandidateIds(item).join('+')}`).join(',');
   for(const [id,endpoint] of [['batchDownloadPack','export-pack'],['batchDownloadAll','export-osz']]){
@@ -870,13 +929,14 @@ function updateBatchControls(){
   const timingHint=$('batchTimingConfirmHint');
   timingHint.classList.remove('hidden');
   timingHint.textContent=usesReferenceTiming
-    ?'每首歌使用自己的 BPM / Offset；勾选只代表允许未稳定拍线继续。'
+    ?sculpturalSelected?'全曲构型按每首歌的完整采音与本地 BPM / Offset 生成。':'每首歌使用自己的 BPM / Offset；勾选只代表允许未稳定拍线继续。'
     :$('batchTimingSource').value==='v32_super'
       ?'使用 V32 超级测拍；生成后仍可在单曲项目中编辑 BPM / Offset 或粘贴参考 Timing。'
       :'本地拍线如有波动仍可统一生成；可在单曲项目中编辑 BPM / Offset 或粘贴参考 Timing。';
   $('batchMetadataEnrich').disabled=busy;
   $('batchStrategy').closest('.field').classList.toggle('hidden',!v32Selected);
   $('batchCfgScale').closest('.field').classList.toggle('hidden',!v32Selected);
+  updatePresetSummary('batch');
   const batchLora=$('batchLoraPath').value.trim()||$('batchLora').value;
   const batchLoraInfo=localLoras.find(item=>item.path===batchLora);
   const loraIssue=batchLoraIssue();
@@ -884,12 +944,12 @@ function updateBatchControls(){
   $('batchForceLoraDescriptors').closest('label')?.classList.toggle('hidden',!showBatchLoraDescriptorOverride);
   $('batchLoraDescriptorHint').classList.toggle('hidden',!showBatchLoraDescriptorOverride);
   $('batchLoraStatus').classList.toggle('error',!!loraIssue);
-  $('batchLoraStatus').textContent=loraIssue?.message||(batchLora
+  $('batchLoraStatus').textContent=loraIssue?.message||(batchLora&&v32Selected
     ?`本次将挂载：${batchLoraInfo?.label||batchLora}`
-    :'本次未使用 LoRA（base 模型）');
+    :v32Selected?'本次未使用 LoRA（base 模型）':'当前生成方式不使用 V32 LoRA。');
   $('verifyBatchLora').disabled=busy||!$('batchLoraPath').value.trim()||!v32Selected||pendingLoraChecks.has($('batchLoraPath').value.trim());
   const batchMode=batchWorkflowSelected();
-  $('batchTraditionalSettings').classList.toggle('hidden',$('batchEngine').value!=='traditional'||!batchMode);
+  $('batchTraditionalSettings').classList.toggle('hidden',engine!=='traditional'||!batchMode);
   $('batchDensityOut').textContent=$('batchDensity').value;
   renderMapperStyleCard('batch');
   updateWorkflowGuide();
@@ -1094,16 +1154,18 @@ function applyGenerationPreset(id){
 }
 function updateSingleEngineControls(){
   const engine=$('singleEngine').value;
+  const v32Selected=isV32Engine(engine);
+  setDifficultyRange($('v32Difficulty'),engine==='sculptural');
   $('v32Model').value=engine==='v32'?'v32':'v32-mini';
-  $('v32PanelControls').classList.toggle('hidden',engine==='traditional');
+  $('v32PanelControls').classList.toggle('hidden',!v32Selected);
   $('singleTraditionalSettings').classList.toggle('hidden',engine!=='traditional');
-  if(!divisionTouched)$('division').value=engine==='traditional'?'4':'12';
+  if(!divisionTouched)$('division').value=v32Selected?'12':'4';
   updateAnalysisControls();
   updateLoraEffectiveStatus();
   updateGenerationButtons();
-  const isTraditional=$('singleEngine').value==='traditional',remap=$('mode').value==='remap';
-  $('structurePanel')?.classList.toggle('hidden',remap||(!state&&!isTraditional));
-  $('recommendationPanel')?.classList.toggle('hidden',remap||(!state&&!isTraditional));
+  const fullAnalysisEngine=engine==='traditional'||engine==='sculptural',remap=$('mode').value==='remap';
+  $('structurePanel')?.classList.toggle('hidden',remap||(!state&&!fullAnalysisEngine));
+  $('recommendationPanel')?.classList.toggle('hidden',remap||(!state&&!fullAnalysisEngine));
 }
 function renderBatchStatus(snapshot){
   batchSnapshot=snapshot;
@@ -1355,31 +1417,36 @@ async function runBatchGeneration(){
   const keys=keysets[0],key_layout=$('batchKeyLayout').value;
   if(!KEY_LAYOUT_CHOICES[keys]?.some(([value])=>value===key_layout))throw Error('请选择与键数匹配的键型预设。');
   const engine=$('batchEngine').value;
+  const loraPath=engine==='sculptural'
+    ?null
+    :$('batchLoraPath').value.trim()||$('batchLora').value||null;
   const payload={projects:ready.map(item=>item.project||item.project_id),preset:$('batchPreset').value,
-    engine,model_variant:engine==='traditional'?undefined:engine,keys,keysets,key_layout,
-    ...v32UiOptions('batch'),
+    engine,model_variant:isV32Engine(engine)?engine:undefined,keys,keysets,key_layout,
+    ...(engine==='sculptural'?{}:v32UiOptions('batch')),
     division:Number($('batchDivision').value),
     generation_strategy:$('batchStrategy').value,
     density:Number($('batchDensity').value),torosu_density:$('batchTorosuDensity').value,
     torosu_ln_mode:$('batchTorosuLnMode').value,
-    difficulty:Number($('batchDifficulty').value),cfg_scale:effectiveV32Cfg('batch',$('batchKeyStyle').value,$('batchMapperStyle')?.value||'auto'),hold_note_ratio:Number($('batchHoldRatio').value),
+    difficulty:Number($('batchDifficulty').value),target_difficulty:Number($('batchDifficulty').value),
+    sculptural_style:$('batchSculpturalStyle').value,
+    cfg_scale:effectiveV32Cfg('batch',$('batchKeyStyle').value,$('batchMapperStyle')?.value||'auto'),hold_note_ratio:Number($('batchHoldRatio').value),
     anti_capsule_mode:$('batchAntiCapsuleMode').value,motif_mode:$('batchMotifMode').value,
     leak_radar:$('batchLeakRadar').checked,
-    lora_path:$('batchLoraPath').value.trim()||$('batchLora').value||null,
+    lora_path:loraPath,
     scribe:$('batchScribe').value.trim(),version_suffix:$('batchVersionSuffix').value.trim(),
-    timing_confirmed:engine==='traditional'&&$('batchTimingConfirmed').checked};
+    timing_confirmed:!isV32Engine(engine)&&$('batchTimingConfirmed').checked};
   readyBatchProjectIds=new Set(payload.projects);
   batchGenerationAttemptIds=new Set(payload.projects);
   batchAttemptJobId=null;
   if(!GENERATION_PRESETS[payload.preset]||payload.preset==='torosu_remap')throw Error('请选择有效的音频风格预设。');
-  if(engine!=='traditional'&&!v32GenerateAvailable)throw Error('V32 环境尚未就绪，请先查看顶部状态并准备运行环境。');
+  if(isV32Engine(engine)&&!v32GenerateAvailable)throw Error('V32 环境尚未就绪，请先查看顶部状态并准备运行环境。');
   const loraIssue=batchLoraIssue(engine);if(loraIssue)throw Error(loraIssue.message);
   batchPhase='analysis';batchSnapshot=batchAnalysisSnapshot;
   $('batchGeneratedDownloads').replaceChildren();$('batchDownloadPack').removeAttribute('href');$('batchDownloadAll').removeAttribute('href');
   batchGenerationSubmitting=true;batchCancelRequested=false;
   setBusy(true);$('jobText').textContent='正在准备批量生成…';$('progress').value=0;
   try{
-    const unstable=engine==='traditional'&&!payload.timing_confirmed?await batchUnstableTimingTitles(ready):[];
+    const unstable=!isV32Engine(engine)&&!payload.timing_confirmed?await batchUnstableTimingTitles(ready):[];
     if(batchCancelRequested){msg('批量生成已取消，分析结果保留。');return 'cancelled';}
     if(unstable.length&&!payload.timing_confirmed)
       throw Error(`以下歌曲的自动 Timing 不稳定：${unstable.join('、')}。检查并试听后，或勾选“对拍线不稳定的歌曲也使用自动估计继续生成”再统一生成。`);
@@ -1399,6 +1466,10 @@ async function runBatchGeneration(){
 }
 async function importFiles(files){if(!files.length||busy)return;setBusy(true);$('jobText').textContent='导入素材…';try{const data=new FormData();for(const f of files)data.append('files',f);loadState(await api('/api/import',data,true),{newAudioProject:true});msg(state.mode==='remap'?'原谱已导入，可直接严格重新定轨。':'音频已导入，点击分析音频开始。');}finally{setBusy(false);$('files').value='';}}
 async function generate(region){
+  if($('singleEngine').value==='sculptural'&&$('mode').value!=='remap'){
+    if(region)throw Error('全曲构型不支持局部重写；请重新生成整谱。');
+    return generateSculptural();
+  }
   if(usePreferredPrecisionClockForGeneration())msg('本次自动采用音频分析给出的精确 BPM / Offset，避免整曲取整漂移。');
   $('offset').value=chartOffset(Number($('offset').value));
   const preset=$('preset').value,engine=$('singleEngine').value;
@@ -1409,11 +1480,11 @@ async function generate(region){
   singleMultiCandidateIds=[];$('exportMultiOsz').classList.add('hidden');$('exportMultiOsz').disabled=true;
   const beforeIds=new Set((state?.variants||[]).map(item=>item.candidate_id).filter(Boolean));
   const currentSettings=settings();
-  if(region&&engine!=='traditional')
+  if(region&&isV32Engine(engine))
     throw Error('V32 当前只支持整谱生成；局部重写请切换为传统 CPU 引擎，以保留区域外已有物件。');
   if(region&&currentSettings.layout_engine==='torosu')
     throw Error('Torosu 不支持局部重写；请在高级设置中将定轨引擎切换为 beam 或 classic 后重试。');
-  if(engine!=='traditional'&&!region){
+  if(isV32Engine(engine)&&!region){
     if($('mode').value==='remap')throw Error('V32 音频大脑不用于已有谱严格转键；请切换传统 Torosu。');
     const v32Preset=GENERATION_PRESETS[preset]&&preset!=='torosu_remap'?preset:'hybrid_adaptive';
     const result=await runJob('v32-generate',{
@@ -1491,7 +1562,10 @@ $('refreshBatchLoras').onclick=guarded(()=>refreshLocalLoras());
 $('batchTorosuDensity').onchange=updateBatchControls;
 $('batchTorosuLnMode').onchange=updateBatchControls;
 $('batchHoldRatio').oninput=()=>{$('batchHoldRatioOut').textContent=`${Math.round(Number($('batchHoldRatio').value)*100)}%`;};
-$('batchEngine').onchange=()=>{batchEngineTouched=true;updateAnalysisControls();if($('batchEngine').value!=='traditional'&&!v32GenerateAvailable)msg('顶部 V32 状态未就绪；准备环境后即可运行 V32 批量。',true);};
+$('batchEngine').onchange=()=>{batchEngineTouched=true;updateAnalysisControls();if(isV32Engine($('batchEngine').value)&&!v32GenerateAvailable)msg('顶部 V32 状态未就绪；准备环境后即可运行 V32 批量。',true);};
+$('batchSculpturalStyle').onchange=updateBatchControls;
+$('batchSelectAllKeysets').onclick=()=>{[...document.getElementsByName('batchKeyset')].forEach(input=>{input.checked=true;});updateBatchKeyLayout();updateBatchControls();};
+$('batchSelectDefaultKeyset').onclick=()=>{selectOnlyKey('batchKeyset',10);updateBatchKeyLayout();updateBatchControls();};
 $('batchTimingSource').onchange=()=>{$('batchTimingConfirmed').checked=false;updateBatchControls();};
 $('batchTimingConfirmed').onchange=updateBatchControls;
 $('batchDivision').onchange=()=>{batchDivisionTouched=true;updateBatchControls();};
@@ -1570,8 +1644,6 @@ $('batchVocalBoostMode').onchange=updateBatchControls;
 $('batchVocalGapFill').onchange=updateBatchControls;
 $('batchPatternComposerMode').onchange=updateBatchControls;
 $('batchAutoKiai').onchange=updateBatchControls;
-$('v32Generate').onclick=guarded(()=>{$('singleEngine').value=$('v32Model').value;updateSingleEngineControls();return generate();});
-$('sculpturalGenerate')?.addEventListener('click',guarded(()=>generateSculptural()));
 async function generateSculptural(){
   if(usePreferredPrecisionClockForGeneration())msg('本次自动采用音频分析给出的精确 BPM / Offset，避免整曲取整漂移。');
   $('offset').value=chartOffset(Number($('offset').value));
@@ -1596,7 +1668,7 @@ async function generateSculptural(){
   trackMultiExportCandidates(beforeIds,keysets);
   return result;
 }
-$('preset').onchange=()=>applyGenerationPreset($('preset').value);
+$('preset').onchange=()=>{applyGenerationPreset($('preset').value);updatePresetSummary('single');};
 $('singleEngine').onchange=()=>{singleEngineTouched=true;updateSingleEngineControls();};
 $('v32TimingSource').onchange=()=>{$('timingConfirmed').checked=false;updateGenerationButtons();};
 $('timingConfirmed').onchange=updateGenerationButtons;

@@ -256,6 +256,47 @@ def test_batch_generation_persists_explicit_clock_and_layout_settings(tmp_path, 
         app.extensions["task_service"].shutdown()
 
 
+def test_batch_sculptural_generation_forwards_selected_style(tmp_path, monkeypatch):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    calls = []
+    _install_fake_generator(monkeypatch, calls)
+    song, _audio = _import_song(client, headers, "sculptural-batch.wav")
+    _set_analysis(app.extensions["projects"], song)
+
+    try:
+        submitted = client.post(
+            "/api/batch/generate",
+            headers=headers,
+            json={
+                "projects": [song["id"]],
+                "preset": "hybrid_adaptive",
+                "engine": "sculptural",
+                "keys": 7,
+                "key_layout": "7k_3_1_3",
+                "difficulty": 6.7,
+                "target_difficulty": 6.7,
+                "sculptural_style": "legato_release",
+                "timing_confirmed": True,
+            },
+        )
+        assert submitted.status_code == 200, submitted.json
+        result = _wait_job(client, submitted.json["id"])
+        assert result["status"] == "done", result
+        assert len(calls) == 1
+        assert calls[0]["payload"]["mode"] == "sculptural"
+        assert calls[0]["payload"]["sculptural_style"] == "legato_release"
+        assert calls[0]["payload"]["target_difficulty"] == 6.7
+
+        spec = app.extensions["task_service"].batch_resume_spec(submitted.json["id"])
+        assert spec["payload"]["engine"] == "sculptural"
+        assert spec["payload"]["sculptural_style"] == "legato_release"
+        assert spec["settings"]["generation_mode"] == "sculptural"
+    finally:
+        app.extensions["task_service"].shutdown()
+
+
 def test_batch_generation_emits_multiple_keysets_with_legacy_primary_key(tmp_path, monkeypatch):
     app = create_app(ROOT, tmp_path)
     client = app.test_client()

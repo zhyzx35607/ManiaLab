@@ -512,6 +512,25 @@ summary span {
   padding-top: 6px;
 }
 
+.advanced-group {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid #e1e8ef;
+  border-radius: 9px;
+  background: #ffffff;
+  box-shadow: none;
+}
+
+.advanced-group > summary {
+  color: #44586d;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.advanced-group-body {
+  padding-top: 6px;
+}
+
 /* Left Panel: Import, Batch & Timing */
 .work-mode {
   display: grid;
@@ -1159,6 +1178,43 @@ summary span {
   margin: 0;
 }
 
+.keyset-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  margin-top: 2px;
+}
+
+.keyset-actions button {
+  padding: 3px 6px;
+  font-size: 10px;
+}
+
+.preset-summary {
+  margin: -2px 0 8px;
+  color: #526a7b;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.sculptural-controls {
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid #d3c9eb;
+  border-radius: 10px;
+  background: #f8f6fc;
+}
+
+.sculptural-controls h3 {
+  margin: 0 0 4px;
+  color: #493b68;
+  font-size: 13px;
+}
+
+.sculptural-controls p {
+  margin: 0 0 8px;
+}
+
 .compact-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1290,8 +1346,13 @@ summary span {
 }
 
 body.engine-v32 .right #generate {
-  font-size: 12px;
-  padding: 7px 11px;
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+  font-weight: 650;
+  padding: 11px 14px;
+  font-size: 14px;
+  box-shadow: 0 2px 6px rgba(8, 127, 104, 0.22);
 }
 
 body:not(.engine-v32) .right #generate {

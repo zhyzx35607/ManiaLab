@@ -10,6 +10,7 @@ test('five music-aware presets set real traditional and Torosu preferences', asy
   await page.locator('#singleTraditionalSettings').evaluate(node => { node.open = true; });
 
   await page.locator('#preset').selectOption('rice_stream');
+  await expect(page.locator('#singlePresetSummary')).toContainText('切指偏米');
   await expect(page.locator('#ln_ratio')).toHaveValue('0.12');
   await expect(page.locator('#phrase_ln')).toHaveValue('0.2');
   await expect(page.locator('#layoutEngine')).toHaveValue('torosu');
@@ -29,6 +30,7 @@ test('five music-aware presets set real traditional and Torosu preferences', asy
     control.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await expect(page.locator('#preset')).toHaveValue('custom');
+  await expect(page.locator('#singlePresetSummary')).toContainText('自定义');
   await expect(page.locator('#densityOut')).toHaveText('50');
   await page.locator('#timingConfirmed').check();
   let submitted;

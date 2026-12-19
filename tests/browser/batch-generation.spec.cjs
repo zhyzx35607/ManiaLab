@@ -172,6 +172,90 @@ test('batch-wide rice preset requires timing acknowledgement and downloads succe
   expect(bundleItems).toBe(`${ids[0]}:${'a'.repeat(32)},${ids[1]}:${'b'.repeat(32)}`);
 });
 
+test('batch full-song style selects the CPU analysis route and forwards legato style', async ({ page }) => {
+  const ids = ['sculptural-batch-one', 'sculptural-batch-two'];
+  const titles = ['Sculptural Song One', 'Sculptural Song Two'];
+  const projects = new Map(ids.map((id, index) => [
+    id, project(id, titles[index], true),
+  ]));
+  let analysisRequest;
+  let generationRequest;
+
+  await page.route('**/api/import', async route => {
+    const body = route.request().postDataBuffer()?.toString('latin1') || '';
+    const index = body.includes('sculptural-song-2.wav') ? 1 : 0;
+    await route.fulfill({ json: projects.get(ids[index]) });
+  });
+  await page.route('**/api/batch/analyze', async route => {
+    analysisRequest = route.request().postDataJSON();
+    await route.fulfill({ json: {
+      id: 'sculptural-batch-analysis', status: 'queued', batch: true, progress: 0,
+      items: ids.map((id, index) => ({
+        project: id, title: titles[index], status: 'queued', progress: 0,
+      })),
+    } });
+  });
+  await page.route('**/api/jobs/sculptural-batch-analysis', route => route.fulfill({ json: {
+    id: 'sculptural-batch-analysis', status: 'done', batch: true, progress: 100,
+    items: ids.map((id, index) => ({
+      project: id, title: titles[index], status: 'done', progress: 100,
+      result: { fast_timing_only: false },
+    })),
+  } }));
+  await page.route('**/api/projects/sculptural-batch-*', async route => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-1);
+    await route.fulfill({ json: projects.get(id) });
+  });
+  await page.route('**/api/batch/generate', async route => {
+    generationRequest = route.request().postDataJSON();
+    await route.fulfill({ json: {
+      id: 'sculptural-batch-generation', status: 'queued', batch: true, progress: 0,
+      items: ids.map((id, index) => ({
+        project: id, title: titles[index], status: 'queued', progress: 0,
+      })),
+    } });
+  });
+  await page.route('**/api/jobs/sculptural-batch-generation', route => route.fulfill({ json: {
+    id: 'sculptural-batch-generation', status: 'done', batch: true, progress: 100,
+    generation_total: ids.length,
+    items: ids.map((id, index) => ({
+      project: id, title: titles[index], status: 'done', progress: 100,
+      result: { candidate_id: (index + 1).toString(16).padStart(32, '0') },
+    })),
+  } }));
+
+  await page.goto('/');
+  await page.locator('[data-work-mode="batch"]').click();
+  await page.locator('#batchEngine').selectOption('sculptural');
+  await expect(page.locator('#batchSculpturalControls')).toBeVisible();
+  await expect(page.locator('#batchPresetField')).toBeHidden();
+  await page.locator('#batchSculpturalStyle').selectOption('legato_release');
+  await page.locator('#batchFiles').setInputFiles(ids.map((_, index) => ({
+    name: `sculptural-song-${index + 1}.wav`,
+    mimeType: 'audio/wav',
+    buffer: Buffer.from(`fixture ${index}`),
+  })));
+  await page.locator('#batchAnalyze').click();
+  await expect(page.locator('#batchStatus')).toContainText('批次完成：2/2 首成功');
+  expect(analysisRequest.engine).not.toBe('fast_timing');
+
+  await page.locator('#batchSelectAllKeysets').click();
+  await expect(page.locator('[name="batchKeyset"]:checked')).toHaveCount(5);
+  await page.locator('#batchSelectDefaultKeyset').click();
+  await expect(page.locator('[name="batchKeyset"]:checked')).toHaveCount(1);
+  await expect(page.locator('[name="batchKeyset"][value="10"]')).toBeChecked();
+  await page.locator('[name="batchKeyset"][value="7"]').check();
+  await page.locator('#batchGenerate').click();
+  await expect(page.locator('#batchStatus')).toContainText('统一生成结束：2/2 首成功');
+  expect(generationRequest).toMatchObject({
+    engine: 'sculptural',
+    sculptural_style: 'legato_release',
+    target_difficulty: 5.5,
+    projects: ids,
+    keysets: [7, 10],
+  });
+});
+
 test('changing to a different rice preset shows the existing candidate as stale and blocks chart export', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('#recent option')).toContainText(['UI onset stale']);

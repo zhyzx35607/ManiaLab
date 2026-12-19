@@ -43,7 +43,7 @@ async function openV32Project(page, { canInstall = false, separationAvailable = 
   if (canInstall) {
     await expect(page.locator('#v32Install')).toBeVisible();
   } else {
-    await expect(page.locator('#v32Generate')).toBeEnabled();
+    await expect(page.locator('#generate')).toBeEnabled();
   }
   return page.locator('#recent').inputValue();
 }
@@ -80,9 +80,9 @@ test('V32 controls submit the selected model and generation settings through the
   await expect(page.locator('#v32ForceLoraDescriptors')).toBeVisible();
   await expect(page.locator('#v32ForceLoraDescriptors')).not.toBeChecked();
   await expect(page.locator('#v32LoraDescriptorHint')).toContainText('默认不注入已选标签或年份');
-  await expect(page.locator('#v32Generate')).toBeEnabled();
+  await expect(page.locator('#generate')).toBeEnabled();
 
-  await page.locator('#v32Generate').click();
+  await page.locator('#generate').click();
 
   await expect.poll(() => submitted).toBeDefined();
   await expect.poll(() => submitted).toEqual({
@@ -126,6 +126,51 @@ test('V32 controls submit the selected model and generation settings through the
     timing_confirmed: false,
   });
   await expect(page.locator('#job')).toHaveClass(/hidden/);
+});
+
+test('the visible full-song style controls the primary generation action', async ({ page }) => {
+  const projectId = await openV32Project(page);
+  await page.locator('#singleEngine').selectOption('sculptural');
+  await expect(page.locator('#sculpturalControls')).toBeVisible();
+  await expect(page.locator('#v32Panel')).toBeHidden();
+  await expect(page.locator('#generate')).toHaveText(/生成全曲构型谱面/);
+  await expect(page.locator('#generate')).toBeEnabled();
+
+  let submitted;
+  await page.route(`**/api/projects/${projectId}/generate`, async route => {
+    submitted = route.request().postDataJSON();
+    await route.fulfill({ json: { id: 'sculptural-ui-job' } });
+  });
+  await page.route('**/api/jobs/sculptural-ui-job', route => route.fulfill({
+    json: { id: 'sculptural-ui-job', status: 'done', progress: 100, message: '完成' },
+  }));
+  await page.locator('#sculpturalStyle').selectOption('legato_release');
+  await page.locator('#generate').click();
+
+  await expect.poll(() => submitted).toMatchObject({
+    mode: 'sculptural',
+    sculptural_style: 'legato_release',
+    target_difficulty: 5.5,
+  });
+});
+
+test('V32 release-focused composition submits through the main style control', async ({ page }) => {
+  const projectId = await openV32Project(page);
+  let submitted;
+  await page.route(`**/api/projects/${projectId}/v32-generate`, async route => {
+    submitted = route.request().postDataJSON();
+    await route.fulfill({ json: { id: 'v32-release-style-job' } });
+  });
+  await page.route('**/api/jobs/v32-release-style-job', route => route.fulfill({
+    json: { id: 'v32-release-style-job', status: 'done', progress: 100, message: '完成' },
+  }));
+
+  await page.locator('#v32PatternComposerMode').selectOption('release_composer');
+  await page.locator('#generate').click();
+  await expect.poll(() => submitted).toMatchObject({
+    pattern_composer_mode: 'release_composer',
+    ranked_polish_mode: 'release_focus',
+  });
 });
 
 test('multi-key V32 candidates export together as one mapset', async ({ page }) => {
@@ -188,7 +233,7 @@ test('multi-key V32 candidates export together as one mapset', async ({ page }) 
     });
   });
   await page.locator('[name="singleKeyset"][value="7"]').check();
-  await page.locator('#v32Generate').click();
+  await page.locator('#generate').click();
   await expect(page.locator('#exportMultiOsz')).toBeVisible();
   await expect(page.locator('#candidateLora')).toContainText('未使用 LoRA');
   const downloadPromise = page.waitForEvent('download');
@@ -199,7 +244,7 @@ test('multi-key V32 candidates export together as one mapset', async ({ page }) 
 
 test('lightweight workbench keeps V32 available through the mixed-audio RMS fallback', async ({ page }) => {
   const projectId = await openV32Project(page, { separationAvailable: false });
-  await expect(page.locator('#v32Generate')).toBeEnabled();
+  await expect(page.locator('#generate')).toBeEnabled();
   await expect(page.locator('#v32Status')).toContainText('原混音 RMS fallback');
   await expect(page.locator('#v32ReadyStatus')).toContainText('混音 RMS fallback');
 
@@ -211,7 +256,7 @@ test('lightweight workbench keeps V32 available through the mixed-audio RMS fall
   await page.route('**/api/jobs/v32-rms-fallback-job', route => route.fulfill({
     json: { id: 'v32-rms-fallback-job', status: 'done', progress: 100, message: '完成' },
   }));
-  await page.locator('#v32Generate').click();
+  await page.locator('#generate').click();
   await expect.poll(() => submitted).toBeDefined();
   expect(submitted).toMatchObject({
     model_variant: 'v32-mini',
@@ -237,7 +282,7 @@ test('V32 queued jobs use the shared cancellation endpoint', async ({ page }) =>
       message: cancelled ? '已取消，原有候选已保留' : '正在 V32 推理',
     },
   }));
-  await page.locator('#v32Generate').click();
+  await page.locator('#generate').click();
   await expect(page.locator('#cancel')).toBeVisible();
   await page.locator('#cancel').click();
   await expect.poll(() => cancelled).toBe(true);

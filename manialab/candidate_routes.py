@@ -367,17 +367,31 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             settings_by_key[keycount] = key_settings
         shared_settings = settings_by_key[keys]
         mode = payload.get("engine", "traditional")
-        if mode not in ("traditional", "v32", "v32-mini"):
+        if mode not in ("traditional", "sculptural", "v32", "v32-mini"):
             raise ValueError("批量生成引擎无效")
         if preset_definition["id"] == "torosu_remap" and mode != "traditional":
             raise ValueError("已有谱 Torosu 改造必须使用传统 Torosu 引擎")
         generation_payload = {
-            "mode": "audio",
+            "mode": "sculptural" if mode == "sculptural" else "audio",
             "settings": shared_settings,
             "snap": snap,
             "timing_confirmed": timing_confirmed,
             "metadata": {"creator": scribe.strip(), "version_suffix": suffix.strip()},
         }
+        if mode == "sculptural":
+            sculptural_style = payload.get("sculptural_style", "auto")
+            target_difficulty = payload.get("target_difficulty", difficulty)
+            if sculptural_style not in ("auto", "legato_release", "ranked_peak"):
+                raise ValueError("全曲构型风格无效")
+            if (isinstance(target_difficulty, bool)
+                    or not isinstance(target_difficulty, (int, float))
+                    or not math.isfinite(target_difficulty)
+                    or not 1.5 <= target_difficulty <= 12.0):
+                raise ValueError("全曲构型目标难度必须在 1.5–12.0 星之间")
+            generation_payload.update(
+                sculptural_style=sculptural_style,
+                target_difficulty=float(target_difficulty),
+            )
         timing_payload = {
             field: payload[field]
             for field in ("bpm", "offset", "division", "audio_shift_ms")
@@ -397,8 +411,11 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 "keysets": keysets,
                 "key_layout": key_layout,
                 "engine": mode,
+                "generation_mode": generation_payload["mode"],
                 "preset": preset_definition["id"],
                 "difficulty": difficulty,
+                "target_difficulty": generation_payload.get("target_difficulty"),
+                "sculptural_style": generation_payload.get("sculptural_style"),
                 "cfg_scale": cfg_scale,
                 "generation_strategy": strategy,
                 "hold_note_ratio": payload.get(
