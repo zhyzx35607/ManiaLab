@@ -733,15 +733,15 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 keyed_settings["key_layout"] = DEFAULT_KEY_LAYOUTS[keys]
             prefs_by_key[keys] = parameters(keyed_settings)
         prefs = prefs_by_key[keysets[0]]
-        if mode not in ("audio", "remap"):
+        if mode not in ("audio", "remap", "sculptural"):
             raise ValueError("生成模式无效")
         payload = {**payload, "mode": mode, "keys": keysets[0], "keysets": keysets}
 
         def operation(state, progress, cancelled):
             analysis = state.get("analysis")
-            if mode == "audio" and isinstance(analysis, dict) \
+            if mode in ("audio", "sculptural") and isinstance(analysis, dict) \
                     and analysis.get("fast_timing_only"):
-                raise ValueError("当前只有极速拍线结果；传统 CPU 生谱前请先补跑完整采音分析")
+                raise ValueError("当前只有极速拍线结果；CPU 生谱前请先补跑完整采音分析")
             candidate_ids = []
             reports = []
             for index, keys in enumerate(keysets):
@@ -797,7 +797,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             points = state.get("input_timing", []) if old["mode"] == "remap" else []
             beat = 60000 / old["bpm"]
             report = validate(notes, prefs["keys"])
-            if old["mode"] == "audio":
+            if old["mode"] in ("audio", "sculptural"):
                 report["clock"] = old["report"].get("clock", {})
                 report["grid"] = grid_report(notes, old)
                 if report["grid"]["off_grid"]:

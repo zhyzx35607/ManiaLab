@@ -263,7 +263,7 @@ function v32UiOptions(prefix){
     vocal_boost_mode:$(`${prefix}VocalBoostMode`)?.value||'demucs',
     vocal_gap_fill:$(`${prefix}VocalGapFill`)?.checked??true,
     pattern_composer_mode:patternComposerMode,
-    ranked_polish_mode:{ranked_composer:'balanced',release_composer:'release_focus',v32_raw:'off'}[patternComposerMode]||'balanced',
+    ranked_polish_mode:{ranked_composer:'balanced',release_composer:'release_focus',sculptural_composer:'release_focus',v32_raw:'off'}[patternComposerMode]||'balanced',
     auto_kiai:$(`${prefix}AutoKiai`)?.checked??true,
     mapper_style:mapperStyle,
     key_style:keyStyle,
@@ -660,6 +660,8 @@ function updateGenerationButtons(){
   $('generate').disabled=$('another').disabled=blocked||!!issue||needsFullAnalysis||(!remap&&engine!=='traditional'&&!v32GenerateAvailable);
   $('regenerate').disabled=blocked||!!issue||needsFullAnalysis;
   $('v32Generate').disabled=blocked||remap||!!issue||!v32GenerateAvailable;
+  if($('sculpturalGenerate'))$('sculpturalGenerate').disabled=blocked||remap||fastTimingOnly();
+  if($('sculpturalStyle'))$('sculpturalStyle').disabled=busy;
   renderMapperStyleCard('v32');
   updateWorkflowGuide();
 }
@@ -691,7 +693,7 @@ function updateMetadataControls(){
 function setBusy(value){
   if(value)projectLoadRequest++;
   busy=value;
-  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchCompleteAnalysis','batchDivision','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchTimingSource','batchTimeshiftBias','batchVocalBoostMode','batchVocalGapFill','batchPatternComposerMode','batchAutoKiai','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32TimingSource','v32TimeshiftBias','v32VocalBoostMode','v32VocalGapFill','v32PatternComposerMode','v32AutoKiai','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32ForceLoraDescriptors','batchForceLoraDescriptors','v32Generate','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine','starLockEnabled','batchStarLockEnabled','paragraphGuardEnabled','batchParagraphGuardEnabled','v32MapperStyle','batchMapperStyle','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
+  ['analyze','generate','another','regenerate','plan','charts','variants','recent','files','batchFiles','batchAnalyze','batchCompleteAnalysis','batchDivision','batchKeyLayout','batchPreset','batchTorosuDensity','batchTorosuLnMode','batchStrategy','batchTimingSource','batchTimeshiftBias','batchVocalBoostMode','batchVocalGapFill','batchPatternComposerMode','batchAutoKiai','batchDensity','batchEngine','batchDifficulty','batchCfgScale','batchHoldRatio','batchAntiCapsuleMode','batchMotifMode','batchLeakRadar','batchTimingConfirmed','batchGenerate','batchDownloadAll','refreshBatchLoras','verifyBatchLora','clearPlan','engineInstall','engineGenerate','v32Install','v32UseMirrors','v32Model','v32Strategy','v32TimingSource','v32TimeshiftBias','v32VocalBoostMode','v32VocalGapFill','v32PatternComposerMode','v32AutoKiai','v32Density','v32Difficulty','v32CfgScale','v32HoldRatio','v32Temperature','v32LnMode','antiCapsuleMode','motifMode','leakRadar','v32LoraSelect','v32LoraPath','v32ForceLoraDescriptors','batchForceLoraDescriptors','v32Generate','sculpturalStyle','sculpturalGenerate','refreshLoras','verifySingleLora','headerV32Install','singleEngine','singleScribe','singleVersionSuffix','referenceStyleFile','mode','preset','lnPreset','focus','layoutEngine','analysisEngine','starLockEnabled','batchStarLockEnabled','paragraphGuardEnabled','batchParagraphGuardEnabled','v32MapperStyle','batchMapperStyle','v32KeyStyle','v32PositiveRepetition','v32PositiveClean','v32PositiveProgression','v32Symmetrical','v32SafetyFilters','batchKeyStyle','batchPositiveRepetition','batchPositiveClean','batchPositiveProgression','batchSymmetrical','batchSafetyFilters',...numbers].forEach(id=>{const control=$(id);if(control)control.disabled=value;});
   $('engineInstall').disabled=value||!mapperInstallAvailable;$('engineGenerate').disabled=value||!mapperGenerateAvailable;
   $('v32Install').disabled=value||!v32EngineStatus?.install_available||(
     !!v32EngineStatus?.runtime_available&&!v32EngineStatus?.runtime_needs_cuda
@@ -1569,6 +1571,31 @@ $('batchVocalGapFill').onchange=updateBatchControls;
 $('batchPatternComposerMode').onchange=updateBatchControls;
 $('batchAutoKiai').onchange=updateBatchControls;
 $('v32Generate').onclick=guarded(()=>{$('singleEngine').value=$('v32Model').value;updateSingleEngineControls();return generate();});
+$('sculpturalGenerate')?.addEventListener('click',guarded(()=>generateSculptural()));
+async function generateSculptural(){
+  if(usePreferredPrecisionClockForGeneration())msg('本次自动采用音频分析给出的精确 BPM / Offset，避免整曲取整漂移。');
+  $('offset').value=chartOffset(Number($('offset').value));
+  const keysets=syncKeysetTargets('singleKeyset',keys);
+  const primaryKeys=keysets[0],primaryLayout=keysets.length===1?$('keyLayout').value:DEFAULT_KEY_LAYOUT[primaryKeys];
+  singleMultiCandidateIds=[];$('exportMultiOsz').classList.add('hidden');$('exportMultiOsz').disabled=true;
+  const beforeIds=new Set((state?.variants||[]).map(item=>item.candidate_id).filter(Boolean));
+  const result=await runJob('generate',{
+    keysets,
+    settings:{...settings(),keys:primaryKeys,key_layout:primaryLayout},
+    mode:'sculptural',
+    sculptural_style:$('sculpturalStyle')?.value||'auto',
+    target_difficulty:Number($('v32Difficulty')?.value)||null,
+    bpm:Number($('bpm').value),
+    offset:Number($('offset').value),
+    division:Number($('division').value),
+    audio_shift_ms:clockShift(),
+    snap:true,
+    timing_confirmed:true,
+    metadata:{creator:$('singleScribe').value.trim()||'zhyzx35607',version_suffix:$('singleVersionSuffix').value.trim()},
+  });
+  trackMultiExportCandidates(beforeIds,keysets);
+  return result;
+}
 $('preset').onchange=()=>applyGenerationPreset($('preset').value);
 $('singleEngine').onchange=()=>{singleEngineTouched=true;updateSingleEngineControls();};
 $('v32TimingSource').onchange=()=>{$('timingConfirmed').checked=false;updateGenerationButtons();};

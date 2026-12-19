@@ -474,9 +474,8 @@ def compose_ranked_phrases(
     preserve_fln: bool = False,
     anti_capsule_mode: str = "off",
 ) -> tuple[list[Note], dict]:
-    """Preserve V32/Torosu layout; only perform surgical LN collision handovers."""
-    del structure_report
-    if mode not in ("ranked_composer", "release_composer", "v32_raw"):
+    """Preserve V32/Torosu layout; perform surgical LN collision handovers or sculptural refinement."""
+    if mode not in ("ranked_composer", "release_composer", "sculptural_composer", "v32_raw"):
         raise ValueError("pattern_composer_mode 无效")
     original = list(notes)
     if keys not in range(6, 11) or not original:
@@ -492,10 +491,30 @@ def compose_ranked_phrases(
     composed, moves, shortened, aligned, timing_repairs = _repair_release_handovers(
         original, keys=keys, redlines=redlines, division=division,
         preserve_fln=preserve_fln, anti_capsule_mode=anti_capsule_mode,
-        align_releases=mode == "release_composer",
+        align_releases=mode in ("release_composer", "sculptural_composer"),
         audio=audio, stems=stems, sample_rate=sample_rate,
         audio_offset_ms=audio_offset_ms,
     )
+    sculpt_report = None
+    if mode == "sculptural_composer":
+        from .sculptural_composer import sculpt_v32_chart
+
+        composed, sculpt_report = sculpt_v32_chart(
+            composed,
+            keys=keys,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            division=division,
+            structure_report=structure_report,
+            stems=stems,
+            audio=audio,
+            sample_rate=sample_rate,
+            timing_points=timing_points,
+            preserve_fln=preserve_fln,
+        )
+        moves += sculpt_report.get("minijack_repairs", 0)
+        aligned += sculpt_report.get("legato_extensions", 0)
+
     handover_report = {
         "lane_handover_repairs": moves,
         "shortened_lns": shortened,
@@ -509,9 +528,11 @@ def compose_ranked_phrases(
     }
     report = _base_report(
         composed, keys=keys, mode=mode,
-        status="applied" if moves else "surgical_passthrough",
+        status="applied" if (moves or aligned) else "surgical_passthrough",
         handover_report=handover_report,
     )
+    if sculpt_report is not None:
+        report["sculptural"] = sculpt_report
     report["objects_before"] = len(original)
     report["surgical_health"] = _surgical_health(original, composed, keys)
     return composed, report

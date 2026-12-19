@@ -168,7 +168,7 @@ def _verify_osz_audio(archive, base, folder, audio_name, expected_sha256,
 def _candidate_osu_content(projects, resources, project_id, state, variant):
     if not isinstance(variant, dict):
         raise ValueError("请先为歌曲生成候选谱面")
-    if variant["mode"] == "audio" and variant.get("timing_revision", 0) < 3:
+    if variant["mode"] in ("audio", "sculptural") and variant.get("timing_revision", 0) < 3:
         raise ValueError("该候选来自旧版，未通过完整落线检查；请重新分析并生成整谱后导出")
     notes = [note_from(note) for note in variant["notes"]]
     base = projects.path(project_id) / "files"
@@ -250,7 +250,7 @@ def _candidate_osu_content(projects, resources, project_id, state, variant):
         meter=variant.get("meter", 4),
         grid_division=(
             variant["division"]
-            if variant["mode"] == "audio" and native_timing_points is None else None
+            if variant["mode"] in ("audio", "sculptural") and native_timing_points is None else None
         ),
         version=version,
         creator=metadata.get("creator") if isinstance(metadata.get("creator"), str) else "ManiaLab",
@@ -285,7 +285,7 @@ def _build_osz_file(projects, current_audio, project_id, state, variant, content
     allowed_audio_extensions = AUDIO if variant["mode"] == "remap" else None
     _validate_osz_audio_name(audio_name, allowed_audio_extensions)
     source = current_audio(state)
-    expected_audio_sha256 = _audio_export_sha256(variant) if variant["mode"] == "audio" else None
+    expected_audio_sha256 = _audio_export_sha256(variant) if variant["mode"] in ("audio", "sculptural") else None
     buffer = tempfile.TemporaryFile(mode="w+b", dir=temp_dir)
     try:
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -296,7 +296,7 @@ def _build_osz_file(projects, current_audio, project_id, state, variant, content
                     raise ValueError("多难度谱面必须引用同一份音频")
                 chart_name = _unique_chart_name(_export_names(chart_content)[1], chart_used)
                 archive.writestr((folder / chart_name).as_posix(), chart_content)
-            renamed_audio = (variant["mode"] == "audio"
+            renamed_audio = (variant["mode"] in ("audio", "sculptural")
                              and source.relative_to(base).as_posix() != audio_name)
             for file in base.rglob("*"):
                 if file.is_symlink():
