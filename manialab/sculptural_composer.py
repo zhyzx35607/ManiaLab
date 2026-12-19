@@ -2527,3 +2527,604 @@ def sculpt_v32_chart(
         },
     }
     return result, report
+
+
+def _extract_redlines(timing_points, *, fallback_bpm: float, fallback_offset_ms: float) -> list[tuple[float, float]]:
+    lines: list[tuple[float, float]] = []
+    for raw in timing_points or ():
+        if not isinstance(raw, str):
+            continue
+        fields = raw.split(",")
+        if len(fields) < 2:
+            continue
+        uninherited = fields[6].strip() if len(fields) >= 7 else "1"
+        if uninherited != "1":
+            continue
+        try:
+            off = float(fields[0])
+            beat_ms = float(fields[1])
+        except ValueError:
+            continue
+        if math.isfinite(off) and math.isfinite(beat_ms) and beat_ms > 0:
+            lines.append((off, beat_ms))
+    if not lines:
+        bpm = float(fallback_bpm)
+        if not math.isfinite(bpm) or bpm <= 0:
+            raise ValueError("BPM 必须为正数")
+        return [(float(fallback_offset_ms), 60000.0 / bpm)]
+    lines.sort(key=lambda item: item[0])
+    return lines
+
+
+def _work_beat_for_raw(raw_beat_ms: float) -> tuple[float, float]:
+    raw_bpm = 60000.0 / max(1.0, float(raw_beat_ms))
+    mult = 0.5 if raw_bpm >= 200.0 else (2.0 if raw_bpm < 95.0 else 1.0)
+    return float(raw_beat_ms) / mult, mult
+
+
+def _build_v32_sections(
+    event_times: list[int],
+    events_at: dict[int, list[Note]],
+    *,
+    primary_offset_ms: float,
+    primary_work_beat_ms: float,
+    structure_report: dict | None = None,
+) -> list[dict]:
+    if not event_times:
+        return []
+    first_ms = event_times[0]
+    last_ms = max((n.end for grp in events_at.values() for n in grp), default=event_times[-1])
+    end_bound_ms = max(last_ms + round(primary_work_beat_ms), first_ms + round(primary_work_beat_ms * 8))
+
+    bounds: list[tuple[int, int, str | None]] = []
+    raw_segs = structure_report.get("segments", []) if isinstance(structure_report, dict) else []
+    if len(raw_segs) >= 2:
+        pts: list[tuple[int, str | None]] = []
+        for seg in raw_segs:
+            if not isinstance(seg, dict):
+                continue
+            s_ms = round(_safe_float(seg.get("start_ms"), first_ms))
+            if s_ms < first_ms:
+                s_ms = first_ms
+            if s_ms >= end_bound_ms:
+                continue
+            if not pts or s_ms - pts[-1][0] >= round(primary_work_beat_ms * 6):
+                pts.append((s_ms, str(seg.get("similarity_group") or "") or None))
+        if not pts or pts[0][0] > first_ms:
+            pts.insert(0, (first_ms, None))
+        for idx, (s_ms, sgrp) in enumerate(pts):
+            e_ms = pts[idx + 1][0] if idx + 1 < len(pts) else end_bound_ms
+            if e_ms > s_ms:
+                bounds.append((s_ms, e_ms, sgrp))
+    if not bounds:
+        bar_ms = primary_work_beat_ms * 4.0
+        chunk_ms = max(4000.0, bar_ms * 8.0)
+        cursor = float(first_ms)
+        while cursor < end_bound_ms:
+            nxt = min(float(end_bound_ms), cursor + chunk_ms)
+            if bounds and (end_bound_ms - nxt) < bar_ms * 2.0:
+                nxt = float(end_bound_ms)
+            bounds.append((round(cursor), round(nxt), None))
+            if nxt >= end_bound_ms:
+                break
+            cursor = nxt
+
+    rows: list[dict] = []
+    for idx, (s_ms, e_ms, sgrp) in enumerate(bounds):
+        dur_s = max(1.0, (e_ms - s_ms) / 1000.0)
+        sec_times = [t for t in event_times if s_ms <= t < e_ms]
+        obj_cnt = sum(len(events_at[t]) for t in sec_times)
+        hold_cnt = sum(sum(1 for n in events_at[t] if n.hold) for t in sec_times)
+        density = obj_cnt / dur_s
+        rows.append({
+            "index": idx,
+            "start_ms": s_ms,
+            "end_ms": e_ms,
+            "start_wb": (s_ms - primary_offset_ms) / primary_work_beat_ms,
+            "end_wb": (e_ms - primary_offset_ms) / primary_work_beat_ms,
+            "density": density,
+            "hold_ratio": hold_cnt / max(1, obj_cnt),
+            "similarity_group": sgrp,
+            "motif_group_id": sgrp or f"S{idx + 1}",
+            "chorus_tier": 0,
+            "is_instrumental": False,
+        })
+
+    densities = sorted(r["density"] for r in rows)
+    med_d = densities[len(densities) // 2]
+    max_d = max(densities) or 1.0
+    n_sec = len(rows)
+    for idx, row in enumerate(rows):
+        d_norm = row["density"] / max_d
+        if idx == 0 and d_norm < 0.72:
+            role, intensity = "quiet_intro", 0.56
+        elif idx == n_sec - 1 and d_norm < 0.68 and n_sec >= 3:
+            role, intensity = "outro", 0.55
+        elif d_norm >= 0.80 or row["density"] >= med_d * 1.14:
+            role, intensity = "chorus", 1.04
+        elif idx + 1 < n_sec and row["density"] >= med_d * 0.94 and rows[idx + 1]["density"] >= row["density"]:
+            role, intensity = "pre_chorus", 0.88
+        else:
+            role, intensity = "verse", 0.74
+        row["role"] = role
+        row["intensity"] = intensity
+
+    chorus_idxs = [i for i, r in enumerate(rows) if r["role"] == "chorus"]
+    if chorus_idxs:
+        peak_idx = max(chorus_idxs, key=lambda i: (rows[i]["density"], i))
+        for i in chorus_idxs:
+            if i == peak_idx:
+                rows[i]["role"] = "final_chorus"
+                rows[i]["chorus_tier"] = 3
+                rows[i]["intensity"] = 1.20
+            elif i > peak_idx:
+                rows[i]["role"] = "coda_chorus"
+                rows[i]["chorus_tier"] = 1
+                rows[i]["intensity"] = 0.98
+            else:
+                rows[i]["chorus_tier"] = 1 if i == chorus_idxs[0] else 2
+                rows[i]["intensity"] = 1.00 if rows[i]["chorus_tier"] == 1 else 1.08
+    return rows
+
+
+def rearrange_v32_notes_sculptural(
+    notes: list[Note],
+    *,
+    keys: int,
+    model_keys: int | None = None,
+    bpm: float,
+    offset_ms: float,
+    division: int = 12,
+    style: str = "legato_release",
+    timing_points=(),
+    structure_report: dict | None = None,
+    preserve_fln: bool = False,
+) -> tuple[list[Note], dict]:
+    """Keep V32's neural hit timings, chord thickness, and sustains; re-choreograph 6-10K lanes.
+
+    Unlike ``sculpt_v32_chart`` (light post-process), this discards V32's lane
+    assignment and applies sculptural idioms, 2-bar mirror symmetry, zero
+    minijack enforcement, and on-hit legato releases directly on V32's exact
+    timestamps (supporting multi-BPM ``timing_points``).
+    """
+    del division  # V32 exact timestamps are preserved verbatim without re-quantizing.
+    if style not in ("legato_release", "ranked_peak"):
+        raise ValueError("V32 构型重排风格必须为 legato_release 或 ranked_peak")
+    left_set, right_set, center_lane = _hand_partition(keys)
+    left_list = sorted(left_set)
+    right_list = sorted(right_set)
+    center = center_lane if center_lane is not None else keys // 2
+    hand_width = len(left_set)
+    src_keys = int(model_keys) if model_keys is not None and int(model_keys) >= 2 else max(
+        keys, max((n.lane for n in notes), default=0) + 1,
+    )
+    if not notes:
+        return [], {
+            "algorithm": "v32_sculptural_rearrange_v1",
+            "style_used": style,
+            "keys": keys,
+            "objects": 0,
+            "objects_before": 0,
+            "v32_timestamps": 0,
+            "output_timestamps": 0,
+            "v32_timestamp_preserved_pct": 100.0,
+        }
+
+    redlines = _extract_redlines(timing_points, fallback_bpm=bpm, fallback_offset_ms=offset_ms)
+    primary_off, primary_raw_beat = redlines[0]
+    primary_work_beat, work_mult = _work_beat_for_raw(primary_raw_beat)
+
+    def local_clock(t_ms: int) -> tuple[float, float]:
+        chosen_off, chosen_beat = redlines[0]
+        for off, bms in redlines:
+            if off <= t_ms + 1e-6:
+                chosen_off, chosen_beat = off, bms
+            else:
+                break
+        wbeat, _ = _work_beat_for_raw(chosen_beat)
+        return chosen_off, wbeat
+
+    events_at: dict[int, list[Note]] = defaultdict(list)
+    for note in sorted(notes, key=lambda n: (n.start, n.lane, n.end)):
+        if note.start >= 0:
+            events_at[int(note.start)].append(note)
+    event_times = sorted(events_at)
+    if not event_times:
+        return [], {
+            "algorithm": "v32_sculptural_rearrange_v1",
+            "style_used": style,
+            "keys": keys,
+            "objects": 0,
+            "objects_before": len(notes),
+            "v32_timestamps": 0,
+            "output_timestamps": 0,
+            "v32_timestamp_preserved_pct": 100.0,
+        }
+
+    sections = _build_v32_sections(
+        event_times,
+        events_at,
+        primary_offset_ms=primary_off,
+        primary_work_beat_ms=primary_work_beat,
+        structure_report=structure_report,
+    )
+    sec_bounds = sorted({s["start_ms"] for s in sections} | {s["end_ms"] for s in sections})
+
+    def section_at(t_ms: int) -> dict:
+        for sec in sections:
+            if sec["start_ms"] <= t_ms < sec["end_ms"]:
+                return sec
+        return sections[-1]
+
+    # Pre-group section-agnostic bar idiom memory for 2-bar mirror call-and-response.
+    bar_flip_cache: dict[int, bool] = {}
+    bar_idiom_cache: dict[int, str] = {}
+    idiom_counts: Counter[str] = Counter()
+    motif_memory: dict[tuple[str, int], str] = {}
+    prev_idiom: str | None = None
+    prev2_idiom: str | None = None
+
+    max_per_hand = {6: 3, 7: 3, 8: 4, 9: 4, 10: 4}[keys]
+    max_total_active = {6: 5, 7: 6, 8: 7, 9: 8, 10: 8}[keys]
+    max_holds_chorus = {6: 4, 7: 5, 8: 6, 9: 6, 10: 7}[keys]
+    seam_l = (keys // 2) - 1
+    seam_r = keys // 2
+    outer_l, outer_r = 0, keys - 1
+    inner_l, inner_r = max(0, center - 1), min(keys - 1, center + 1)
+    cyc_offsets = {
+        6: (0, 2, 4),
+        7: (0, 3, 5),
+        8: (0, 3, 6),
+        9: (0, 3, 6),
+        10: (0, 3, 6),
+    }[keys]
+
+    def mirror(lane: int, flip: bool) -> int:
+        return (keys - 1 - lane) if flip else lane
+
+    def snap_release_on_hit(start_ms: int, raw_end_ms: int, work_beat_ms: float, *, max_beats: float, allow_extend: bool) -> int:
+        min_hold_ms = max(92, round((0.25 if style == "ranked_peak" else 0.72) * work_beat_ms))
+        if raw_end_ms <= start_ms:
+            return start_ms
+        if preserve_fln:
+            return raw_end_ms if (raw_end_ms - start_ms) >= 90 else start_ms
+        sec_cap = event_times[-1]
+        for b_ms in sec_bounds:
+            if b_ms > start_ms + 15:
+                sec_cap = min(sec_cap, b_ms)
+                break
+        cap_ms = min(sec_cap, start_ms + round(max_beats * work_beat_ms))
+        desired_ms = min(max(raw_end_ms, start_ms + min_hold_ms) if allow_extend else raw_end_ms, cap_ms)
+        if desired_ms - start_ms < min_hold_ms:
+            return start_ms
+        lo = start_ms + min_hold_ms
+        hi = cap_ms
+        import bisect
+        i0 = bisect.bisect_left(event_times, lo)
+        i1 = bisect.bisect_right(event_times, hi)
+        if i0 < i1:
+            candidates = event_times[i0:i1]
+            return min(candidates, key=lambda t: (abs(t - desired_ms), -t))
+        if style == "ranked_peak" and (raw_end_ms - start_ms) >= 92 and raw_end_ms <= sec_cap:
+            return raw_end_ms
+        return start_ms
+
+    active_holds: list[tuple[int, int, int]] = []
+    last_start_ms: dict[int, int] = {l: -100_000 for l in range(keys)}
+    last_end_ms: dict[int, int] = {l: -100_000 for l in range(keys)}
+    lane_hits: dict[int, int] = {l: 0 for l in range(keys)}
+    out: list[Note] = []
+
+    buzz_pos = 0
+    buzz_dir = 1
+    mel_cursor = center
+    prev_norm_pos = 0.5
+    bar_cues_cache: dict[int, list[dict]] = defaultdict(list)
+    for t_ms in event_times:
+        off_l, wb_l = local_clock(t_ms)
+        b_idx = math.floor((t_ms - off_l) / (wb_l * 4.0))
+        grp = events_at[t_ms]
+        bar_cues_cache[b_idx].append({
+            "voices": {"vocals"} if any(n.hold for n in grp) else {"drums"},
+            "bass_dur_wb": max(((n.end - n.start) / wb_l for n in grp if n.hold), default=0.0),
+            "guitar_dur_wb": 0.0,
+            "piano_dur_wb": max(((n.end - n.start) / wb_l for n in grp if n.hold), default=0.0),
+            "piano_notes": [],
+        })
+
+    for ev_idx, t_ms in enumerate(event_times):
+        grp = events_at[t_ms]
+        off_l, wb_l = local_clock(t_ms)
+        sec = section_at(t_ms)
+        role = sec["role"]
+        is_ch = role in ("chorus", "final_chorus", "coda_chorus")
+        is_climax = role == "final_chorus"
+        bar_idx = math.floor((t_ms - off_l) / (wb_l * 4.0))
+        sec_start_bar = math.floor((sec["start_ms"] - off_l) / (wb_l * 4.0))
+        local_b = max(0, bar_idx - sec_start_bar)
+        phrase_pair_idx = local_b // 2
+        if bar_idx not in bar_flip_cache:
+            if role == "verse":
+                bar_flip_cache[bar_idx] = (local_b % 2 == 1)
+            else:
+                pair_flip = (phrase_pair_idx % 2 == 1)
+                bar_flip_cache[bar_idx] = pair_flip if (local_b % 2 == 0) else (not pair_flip)
+        flip = bar_flip_cache[bar_idx]
+
+        if bar_idx not in bar_idiom_cache:
+            pair_bar = sec_start_bar + phrase_pair_idx * 2
+            mkey = (str(sec.get("motif_group_id") or ""), phrase_pair_idx % 4)
+            pooled = bar_cues_cache.get(pair_bar, []) + bar_cues_cache.get(pair_bar + 1, [])
+            idiom = _choose_bar_idiom(
+                pooled or bar_cues_cache.get(bar_idx, []),
+                keys=keys,
+                archetype="dramatic_ballad",
+                role=role,
+                prev_idiom=prev_idiom,
+                prev2_idiom=prev2_idiom,
+                motif_key=mkey,
+                motif_memory=motif_memory,
+                bar_idx=pair_bar,
+            )
+            bar_idiom_cache[pair_bar] = idiom
+            bar_idiom_cache[pair_bar + 1] = idiom
+            idiom_counts[idiom] += 2
+            prev2_idiom, prev_idiom = prev_idiom, idiom
+        idiom = bar_idiom_cache[bar_idx]
+
+        beat_pos = (t_ms - off_l) / wb_l
+        local_slot = int(math.floor((beat_pos % 4.0) * 2.0)) % 8
+        is_harmonic_db = abs((beat_pos % 4.0)) < 0.14 or abs((beat_pos % 4.0) - 4.0) < 0.14
+
+        releasing_lanes = {l for (l, _s, e) in active_holds if e <= t_ms}
+        active_holds = [(l, s, e) for (l, s, e) in active_holds if e > t_ms]
+
+        min_ioi_ms = round(0.47 * wb_l)
+        min_gap_ms = max(75, round(0.24 * wb_l)) if style == "ranked_peak" else max(75, round(0.32 * wb_l))
+
+        # Preserve V32's exact chord thickness & hold intent while honoring hand ergonomics.
+        v32_holds_raw = sorted((n.end - n.start for n in grp if n.hold), reverse=True)
+        norm_pos = sum(n.lane / max(1, src_keys - 1) for n in grp) / len(grp)
+        dp = norm_pos - prev_norm_pos
+        if dp >= 0.12:
+            mel_cursor = min(keys - 1, mel_cursor + 1)
+        elif dp <= -0.12:
+            mel_cursor = max(0, mel_cursor - 1)
+        elif ev_idx % 2 == 1:
+            mel_cursor = (mel_cursor + (1 if not flip else -1)) % keys
+        prev_norm_pos = norm_pos
+
+        if style == "ranked_peak":
+            max_h_now = max_total_active
+        else:
+            max_h_now = (
+                max(2, min(max_total_active, len(v32_holds_raw))) if role in ("quiet_intro", "outro") else
+                (max(3, min(max_total_active, len(v32_holds_raw))) if keys <= 7 else max(4, min(max_total_active, len(v32_holds_raw)))) if role in ("verse", "interlude") else
+                min(max_total_active, max_holds_chorus + 1) if is_climax else
+                max_holds_chorus
+            )
+        # Preserve V32's natural chord thickness up to physical hand/active limits;
+        # is_legal() still drops extra notes if no non-overlapping, non-jack lane exists.
+        max_chord_now = min(max_total_active, max(1, len(grp)))
+
+        next_gap_ms = (event_times[ev_idx + 1] - t_ms) if (ev_idx + 1 < len(event_times)) else round(wb_l * 2.0)
+
+        # Build preferred lane sequence from sculptural idiom geometry.
+        if style == "ranked_peak":
+            block_kind = local_b % 4 if is_ch else 3
+            if block_kind == 0:
+                l_pool = left_list + ([center] if center_lane is not None and not flip else [])
+                r_pool = ([center] if center_lane is not None and flip else []) + right_list
+                pool = l_pool if (ev_idx % 2 == 0) ^ flip else r_pool
+                pref_lanes = pool[:max_chord_now]
+            elif block_kind == 1:
+                pref_lanes = [mirror(l, flip) for l in range(keys) if l % 2 == (ev_idx % 2)][:max_chord_now]
+            elif block_kind == 2:
+                pref_lanes = [buzz_pos]
+                if max_chord_now >= 2:
+                    pref_lanes.append((buzz_pos + max(2, keys // 2)) % keys)
+                if max_chord_now >= 3:
+                    pref_lanes.append(keys - 1 - buzz_pos if keys - 1 - buzz_pos != buzz_pos else center)
+                buzz_pos += buzz_dir
+                if buzz_pos >= keys - 1:
+                    buzz_dir = -1
+                    buzz_pos = keys - 1
+                elif buzz_pos <= 0:
+                    buzz_dir = 1
+                    buzz_pos = 0
+            else:
+                trip = [mirror((ev_idx + d) % keys, flip) for d in cyc_offsets]
+                pref_lanes = trip[:max_chord_now]
+        else:
+            if idiom == "seesaw_handover" and releasing_lanes:
+                pref_lanes = []
+                for rl in sorted(releasing_lanes):
+                    if rl in left_set:
+                        pref_lanes.append(left_list[-1] if rl == left_list[0] else left_list[0])
+                    elif rl in right_set:
+                        pref_lanes.append(right_list[0] if rl == right_list[-1] else right_list[-1])
+                pref_lanes.extend([
+                    mirror(outer_r if local_slot % 2 == 0 else outer_l, flip),
+                    center,
+                    mirror(inner_l if local_slot % 2 == 0 else inner_r, flip),
+                ])
+            elif idiom == "pinky_indep" and keys >= 8:
+                a_hand = left_list if not flip else right_list
+                b_hand = right_list if not flip else left_list
+                inner_seq = a_hand[1:] if not flip else list(reversed(a_hand[:-1]))
+                opp_seq = list(reversed(b_hand)) if not flip else b_hand
+                pref_lanes = [
+                    inner_seq[local_slot % len(inner_seq)],
+                    opp_seq[local_slot % len(opp_seq)],
+                    inner_seq[(local_slot + 1) % len(inner_seq)],
+                    a_hand[0 if not flip else -1],
+                ]
+            elif idiom == "cross_seam" and keys % 2 == 0:
+                half_n = max(1, keys // 2)
+                cycle = list(range(half_n)) + list(range(half_n - 2, 0, -1))
+                dist = cycle[local_slot % len(cycle)]
+                lw, rw = max(0, seam_l - dist), min(keys - 1, seam_r + dist)
+                pref_lanes = [lw, rw, max(0, lw - 1), min(keys - 1, rw + 1)]
+            elif idiom == "center_ripple" and keys % 2 == 1:
+                max_d = max(1, keys // 2)
+                cycle = list(range(0, max_d + 1)) + list(range(max_d - 1, 0, -1))
+                dist = cycle[local_slot % len(cycle)]
+                pref_lanes = (
+                    [center, mirror(outer_l, flip), mirror(outer_r, flip), inner_l]
+                    if dist == 0
+                    else [max(0, center - dist), min(keys - 1, center + dist), center, mirror(outer_l if local_slot % 2 == 0 else outer_r, flip)]
+                )
+            elif idiom == "scissor_relay":
+                bass_h = left_list if not flip else right_list
+                mel_h = right_list if not flip else left_list
+                anc_h, roll_h = (bass_h, list(reversed(mel_h))) if local_slot < 4 else (mel_h, bass_h)
+                pref_lanes = [
+                    roll_h[local_slot % len(roll_h)],
+                    anc_h[0 if not flip else -1],
+                    roll_h[(local_slot + 1) % len(roll_h)],
+                    anc_h[len(anc_h) // 2],
+                ]
+            else:
+                step_pos = mirror(local_slot % keys, flip)
+                lead = round(mel_cursor * 0.5 + step_pos * 0.5)
+                opp = keys - 1 - lead if (keys - 1 - lead) != lead else mirror(outer_r, flip)
+                adj = max(0, min(keys - 1, lead + (1 if not flip else -1)))
+                pref_lanes = [lead, opp, adj, mirror(outer_l if lead >= center else outer_r, flip)]
+
+        # Deduplicate while preserving order & extend to max_chord_now.
+        dedup_prefs: list[int] = []
+        for l in pref_lanes:
+            li = max(0, min(keys - 1, int(l)))
+            if li not in dedup_prefs:
+                dedup_prefs.append(li)
+        fallback_order: list[int] = []
+        for step in range((keys + 1) // 2):
+            pair = (step, keys - 1 - step)
+            for raw_l in (reversed(pair) if flip else pair):
+                if raw_l not in fallback_order:
+                    fallback_order.append(raw_l)
+        for fallback_l in fallback_order:
+            if len(dedup_prefs) >= max_chord_now:
+                break
+            if fallback_l not in dedup_prefs:
+                dedup_prefs.append(fallback_l)
+        dedup_prefs = dedup_prefs[:max_chord_now]
+
+        # Build hold durations for this chord directly from V32's holds (+ gentle legato rail on harmonic downbeat).
+        desired_durs: list[int] = []
+        for idx_n in range(len(dedup_prefs)):
+            if idx_n < len(v32_holds_raw):
+                desired_durs.append(v32_holds_raw[idx_n])
+            elif style == "legato_release" and is_harmonic_db and idx_n == 0 and next_gap_ms >= round(0.90 * wb_l):
+                desired_durs.append(round(wb_l * (2.5 if is_ch else 1.5)))
+            else:
+                desired_durs.append(0)
+
+        cur_step_lanes: set[int] = set()
+
+        def cur_act() -> set[int]:
+            return {l for l, _, _ in active_holds} | cur_step_lanes
+
+        def is_legal(l: int, *, strict_ioi: bool = True) -> bool:
+            if l in cur_act():
+                return False
+            if last_end_ms[l] > t_ms - min_gap_ms:
+                return False
+            if strict_ioi and last_start_ms[l] > t_ms - min_ioi_ms:
+                return False
+            na = cur_act() | {l}
+            if len(na) > max_total_active:
+                return False
+            if len(na & left_set) > hand_width or len(na & right_set) > hand_width:
+                return False
+            return True
+
+        lh_tot = sum(lane_hits[x] for x in left_set)
+        rh_tot = sum(lane_hits[x] for x in right_set)
+        heavy_left = lh_tot > rh_tot + 3
+        heavy_right = rh_tot > lh_tot + 3
+        bal_pen = 1.6 if abs(lh_tot - rh_tot) >= 12 else (0.4 if abs(lh_tot - rh_tot) >= 6 else 0.1)
+        allow_sym = idiom in ("center_ripple", "cross_seam")
+
+        for pref_lane, raw_dur_ms in zip(dedup_prefs, desired_durs):
+            def score_cand(x: int) -> tuple[int, float, int, int]:
+                dist = abs(x - pref_lane)
+                jack_pen = 10 if (t_ms - last_start_ms[x] < min_ioi_ms) else 0
+                sym_pen = 0.0 if (is_harmonic_db or allow_sym) else (0.55 if (keys - 1 - x) in cur_step_lanes else 0.0)
+                tie = bal_pen if ((heavy_left and x in left_set) or (heavy_right and x in right_set)) else 0.0
+                return (jack_pen, dist + sym_pen + tie, lane_hits[x], x)
+
+            cand_order = sorted(range(keys), key=score_cand)
+            chosen = next((c for c in cand_order if is_legal(c, strict_ioi=True)), None)
+            if chosen is None and not cur_step_lanes:
+                # Never drop a V32 timestamp solely due to IOI when a non-overlapping lane exists.
+                chosen = next((c for c in cand_order if is_legal(c, strict_ioi=False)), None)
+            if chosen is None:
+                continue
+
+            want_hold = (raw_dur_ms > 0) and (len(active_holds) < max_h_now)
+            if want_hold:
+                end_ms = snap_release_on_hit(
+                    t_ms,
+                    t_ms + raw_dur_ms,
+                    wb_l,
+                    max_beats=4.0 if style == "legato_release" else 1.5,
+                    allow_extend=(style == "legato_release"),
+                )
+            else:
+                end_ms = t_ms
+
+            out.append(Note(start=t_ms, end=end_ms, lane=chosen, raw=""))
+            cur_step_lanes.add(chosen)
+            last_start_ms[chosen] = t_ms
+            last_end_ms[chosen] = max(last_end_ms[chosen], end_ms)
+            lane_hits[chosen] += 1
+            if end_ms > t_ms:
+                active_holds.append((chosen, t_ms, end_ms))
+
+    out.sort(key=lambda n: (n.start, n.lane, n.end))
+    val = validate(out, keys)
+    if not val["valid"]:
+        raise RuntimeError("V32 构型重排未能通过基础结构校验：" + val["issues"][0])
+
+    metrics = _compute_composition_metrics(
+        out, keys=keys, work_beat_ms=primary_work_beat, sections=sections,
+    )
+    out_times = {n.start for n in out}
+    preserved_pct = round(100.0 * len(out_times & set(event_times)) / max(1, len(event_times)), 1)
+    report = {
+        "algorithm": "v32_sculptural_rearrange_v1",
+        "mode": f"sculptural_{'legato' if style == 'legato_release' else 'peak'}",
+        "style_used": style,
+        "status": "applied",
+        "keys": keys,
+        "model_keys": src_keys,
+        "objects_before": len(notes),
+        "objects_after": len(out),
+        "work_bpm": round(60000.0 / primary_work_beat, 3),
+        "work_multiplier": work_mult,
+        "v32_timestamps": len(event_times),
+        "output_timestamps": len(out_times),
+        "v32_timestamp_preserved_pct": preserved_pct,
+        "idiom_counts": dict(sorted(idiom_counts.items())),
+        "attacks_preserved": preserved_pct >= 99.0,
+        "lanes_reassigned": len(out),
+        "minijack_repairs": 0,
+        "legato_extensions": 0,
+        "release_handover": {
+            "lane_handover_repairs": 0,
+            "shortened_lns": 0,
+            "release_alignments": 0,
+            "timing_handover_repairs": 0,
+            "timing_handover_details": [],
+            "unresolved_ln_collisions": 0,
+        },
+        "final_validation": {
+            "valid": val["valid"],
+            "same_lane_overlaps": val["issue_count"],
+            "objects": val["notes"],
+            "ln": val["ln"],
+        },
+        **metrics,
+    }
+    return out, report

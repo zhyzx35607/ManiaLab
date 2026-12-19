@@ -292,7 +292,7 @@ function v32UiOptions(prefix){
     vocal_boost_mode:$(`${prefix}VocalBoostMode`)?.value||'demucs',
     vocal_gap_fill:$(`${prefix}VocalGapFill`)?.checked??true,
     pattern_composer_mode:patternComposerMode,
-    ranked_polish_mode:{ranked_composer:'balanced',release_composer:'release_focus',sculptural_composer:'release_focus',v32_raw:'off'}[patternComposerMode]||'balanced',
+    ranked_polish_mode:{ranked_composer:'balanced',release_composer:'release_focus',sculptural_composer:'release_focus',sculptural_legato:'release_focus',sculptural_peak:'balanced',v32_raw:'off'}[patternComposerMode]||'balanced',
     auto_kiai:$(`${prefix}AutoKiai`)?.checked??true,
     mapper_style:mapperStyle,
     key_style:keyStyle,
@@ -686,9 +686,12 @@ function updateGenerationButtons(){
   $('singlePresetSummary').classList.toggle('hidden',sculpturalSelected);
   $('singleDifficultyField').classList.toggle('hidden',!v32Selected&&!sculpturalSelected||remap);
   updatePresetSummary('single');
-  $('v32ComposerHint').textContent=$('v32PatternComposerMode').value==='release_composer'
-    ?'该模式向 V32 强调 LN 放手与协同编排。'
-    :'V32 保留原生排键，并按音乐段落调整难度与编排。';
+  const composerHints={
+    release_composer:'该模式向 V32 强调 LN 放手与协同编排。',
+    sculptural_legato:'保留 V32 听音与准确打击时间，丢弃原轨道，按华语连绵放手构型重排整曲。',
+    sculptural_peak:'保留 V32 听音与准确打击时间，丢弃原轨道，按高难对称构型重排整曲。',
+  };
+  $('v32ComposerHint').textContent=composerHints[$('v32PatternComposerMode').value]||'V32 保留原生排键，并按音乐段落调整难度与编排。';
   renderSingleTimingSource();
   $('loraEffectiveStatus').classList.toggle('error',!!issue);
   $('loraEffectiveStatus').textContent=issue?.message||(!v32Selected&&selectedSingleLora()
@@ -901,9 +904,12 @@ function updateBatchControls(){
   $('batchPresetSummary').classList.toggle('hidden',sculpturalSelected);
   $('batchHoldRatioField').classList.toggle('hidden',sculpturalSelected);
   setDifficultyRange($('batchDifficulty'),sculpturalSelected);
-  $('batchComposerHint').textContent=$('batchPatternComposerMode').value==='release_composer'
-    ?'此模式会向 V32 强调 LN 放手与协同编排。'
-    :'V32 保留原生排键，并按音乐段落调整难度与编排。';
+  const batchComposerHints={
+    release_composer:'此模式会向 V32 强调 LN 放手与协同编排。',
+    sculptural_legato:'保留 V32 听音与准确打击时间，丢弃原轨道，按华语连绵放手构型重排整曲。',
+    sculptural_peak:'保留 V32 听音与准确打击时间，丢弃原轨道，按高难对称构型重排整曲。',
+  };
+  $('batchComposerHint').textContent=batchComposerHints[$('batchPatternComposerMode').value]||'V32 保留原生排键，并按音乐段落调整难度与编排。';
   $('batchComposerHint').classList.toggle('hidden',!v32Selected);
   const downloadDisabled=!generated.length;
   const items=generated.map(item=>`${item.project||item.project_id}:${batchCandidateIds(item).join('+')}`).join(',');
@@ -1252,6 +1258,9 @@ function restoreBatchSettingsFromSnapshot(snapshot){
   }
   if(saved.sculptural_style&&$('batchSculpturalStyle')&&[...$('batchSculpturalStyle').options].some(option=>option.value===saved.sculptural_style)){
     $('batchSculpturalStyle').value=saved.sculptural_style;
+  }
+  if(saved.pattern_composer_mode&&$('batchPatternComposerMode')&&[...$('batchPatternComposerMode').options].some(option=>option.value===saved.pattern_composer_mode)){
+    $('batchPatternComposerMode').value=saved.pattern_composer_mode;
   }
   const difficulty=saved.target_difficulty??saved.difficulty;
   if(difficulty!==undefined&&difficulty!==null&&Number.isFinite(Number(difficulty))&&$('batchDifficulty')){

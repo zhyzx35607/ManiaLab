@@ -475,7 +475,14 @@ def compose_ranked_phrases(
     anti_capsule_mode: str = "off",
 ) -> tuple[list[Note], dict]:
     """Preserve V32/Torosu layout; perform surgical LN collision handovers or sculptural refinement."""
-    if mode not in ("ranked_composer", "release_composer", "sculptural_composer", "v32_raw"):
+    if mode not in (
+        "ranked_composer",
+        "release_composer",
+        "sculptural_composer",
+        "sculptural_legato",
+        "sculptural_peak",
+        "v32_raw",
+    ):
         raise ValueError("pattern_composer_mode 无效")
     original = list(notes)
     if keys not in range(6, 11) or not original:
@@ -486,6 +493,31 @@ def compose_ranked_phrases(
         )
         report["surgical_health"] = _surgical_health(original, original, keys)
         return original, report
+
+    if mode in ("sculptural_legato", "sculptural_peak"):
+        from .sculptural_composer import rearrange_v32_notes_sculptural
+
+        style = "legato_release" if mode == "sculptural_legato" else "ranked_peak"
+        composed, sculpt_report = rearrange_v32_notes_sculptural(
+            original,
+            keys=keys,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            division=division,
+            style=style,
+            timing_points=timing_points,
+            structure_report=structure_report,
+            preserve_fln=preserve_fln,
+        )
+        report = _base_report(
+            composed, keys=keys, mode=mode,
+            status="applied",
+            handover_report=sculpt_report["release_handover"],
+        )
+        report["sculptural"] = sculpt_report
+        report["objects_before"] = len(original)
+        report["surgical_health"] = _surgical_health(original, composed, keys)
+        return composed, report
 
     redlines = _redlines(timing_points, bpm=bpm, offset_ms=offset_ms)
     composed, moves, shortened, aligned, timing_repairs = _repair_release_handovers(

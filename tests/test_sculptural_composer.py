@@ -12,7 +12,11 @@ import zipfile
 import pytest
 
 from manialab.domain import Note, parse_osu, validate
-from manialab.sculptural_composer import compose_full_song_from_analysis, compute_coordination_load_profile
+from manialab.sculptural_composer import (
+    compose_full_song_from_analysis,
+    compute_coordination_load_profile,
+    rearrange_v32_notes_sculptural,
+)
 from manialab.server import create_app
 from manialab.timing import grid_report
 from manialab.v32_phrase_composer import compose_ranked_phrases
@@ -773,3 +777,89 @@ def test_flask_sculptural_batch_export_pack_and_zip(tmp_path: Path):
                     assert validate(parsed["notes"], 7)["valid"] is True
     finally:
         app.extensions["executor"].shutdown()
+
+
+@pytest.mark.parametrize("keys", [6, 7, 8, 9, 10])
+@pytest.mark.parametrize("style", ["legato_release", "ranked_peak"])
+def test_rearrange_v32_notes_sculptural_multi_key_and_style(keys: int, style: str):
+    # Multi-BPM timing map: 120 BPM (500ms) -> 150 BPM (400ms) at 8000ms
+    timing_points = [
+        "0,500,4,2,0,70,1,0",
+        "8000,400,4,2,0,70,1,0",
+    ]
+    structure_report = {
+        "segments": [
+            {"start_ms": 0, "end_ms": 7999, "similarity_group": "A"},
+            {"start_ms": 7999, "end_ms": 16000, "similarity_group": "B"},
+        ],
+    }
+    raw_notes: list[Note] = []
+    # Messy V32 chart crammed into lane 0 with repeated minijacks and holds
+    for idx in range(16):
+        t = idx * 500
+        end = t + 1000 if idx % 4 == 0 else t
+        raw_notes.append(Note(t, end, 0))
+        if idx % 2 == 1:
+            raw_notes.append(Note(t, t, 1))
+    # Hold crossing non-grid section boundary (7999ms) must never snap off-grid.
+    raw_notes.append(Note(7500, 8400, 2))
+    for idx in range(16):
+        t = 8000 + idx * 400
+        end = t + 800 if idx % 3 == 0 else t
+        raw_notes.append(Note(t, end, 0))
+        raw_notes.append(Note(t, t, 0 if idx % 4 == 0 else 2))
+        if idx % 4 == 0:
+            raw_notes.append(Note(t, t, 3))
+
+    out, report = rearrange_v32_notes_sculptural(
+        raw_notes,
+        keys=keys,
+        model_keys=7,
+        bpm=120.0,
+        offset_ms=0.0,
+        division=4,
+        style=style,
+        timing_points=timing_points,
+        structure_report=structure_report,
+    )
+    assert out
+    assert validate(out, keys)["valid"] is True
+    assert grid_report(
+        out,
+        {"bpm": 120.0, "offset": 0.0, "division": 4},
+        timing_points=timing_points,
+    )["off_grid"] == 0
+    assert report["algorithm"] == "v32_sculptural_rearrange_v1"
+    assert report["style_used"] == style
+    assert report["keys"] == keys
+    assert report["v32_timestamp_preserved_pct"] == 100.0
+    assert report["minijacks_lt_half_beat"] == 0
+    assert report["short_holds_lt_90ms"] == 0
+    assert report["release_handover"]["unresolved_ln_collisions"] == 0
+    assert {n.start for n in out} == {n.start for n in raw_notes}
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_style"),
+    [("sculptural_legato", "legato_release"), ("sculptural_peak", "ranked_peak")],
+)
+def test_compose_ranked_phrases_delegates_to_sculptural_rearrange(mode: str, expected_style: str):
+    notes = [
+        Note(idx * 400, idx * 400 + (800 if idx % 4 == 0 else 0), 0)
+        for idx in range(12)
+    ]
+    out, report = compose_ranked_phrases(
+        notes,
+        keys=8,
+        bpm=150.0,
+        offset_ms=0.0,
+        division=4,
+        mode=mode,
+        timing_points=["0,400,4,2,0,70,1,0"],
+    )
+    assert validate(out, 8)["valid"] is True
+    assert report["mode"] == mode
+    assert report["status"] == "applied"
+    assert report["sculptural"]["style_used"] == expected_style
+    assert report["sculptural"]["v32_timestamp_preserved_pct"] == 100.0
+

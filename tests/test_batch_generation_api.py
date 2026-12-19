@@ -980,6 +980,14 @@ def test_batch_v32_route_accepts_frontend_timing_and_lora_contract(
             {"pattern_composer_mode": "release_composer", "ranked_polish_mode": "release_focus"},
         ),
         (
+            {"pattern_composer_mode": "sculptural_legato"},
+            {"pattern_composer_mode": "sculptural_legato", "ranked_polish_mode": "release_focus"},
+        ),
+        (
+            {"pattern_composer_mode": "sculptural_peak"},
+            {"pattern_composer_mode": "sculptural_peak", "ranked_polish_mode": "balanced"},
+        ),
+        (
             {"pattern_composer_mode": "v32_raw"},
             {"pattern_composer_mode": "v32_raw", "ranked_polish_mode": "off"},
         ),

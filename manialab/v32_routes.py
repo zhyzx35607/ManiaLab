@@ -381,15 +381,24 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     }
     if pattern_composer_mode is None:
         pattern_composer_mode = composer_legacy_modes[ranked_polish_mode]
-    if pattern_composer_mode not in ("ranked_composer", "release_composer", "sculptural_composer", "v32_raw"):
+    if pattern_composer_mode not in (
+        "ranked_composer",
+        "release_composer",
+        "sculptural_composer",
+        "sculptural_legato",
+        "sculptural_peak",
+        "v32_raw",
+    ):
         raise ValueError(
-            "pattern_composer_mode 必须为 ranked_composer、release_composer、sculptural_composer 或 v32_raw"
+            "pattern_composer_mode 必须为 ranked_composer、release_composer、sculptural_composer、sculptural_legato、sculptural_peak 或 v32_raw"
         )
     composer_reverse = {
         "v32_raw": "off",
         "ranked_composer": "balanced",
         "release_composer": "release_focus",
         "sculptural_composer": "release_focus",
+        "sculptural_legato": "release_focus",
+        "sculptural_peak": "balanced",
     }
     ranked_polish_mode = composer_reverse[pattern_composer_mode]
     auto_kiai = payload.get("auto_kiai", True)
@@ -866,7 +875,13 @@ def _dynamic_v32_sections(
     year: int | None = None,
 ) -> list[dict]:
     """Turn detected texture arcs into conservative, neural section conditions."""
-    if pattern_composer_mode not in ("ranked_composer", "release_composer", "sculptural_composer"):
+    if pattern_composer_mode not in (
+        "ranked_composer",
+        "release_composer",
+        "sculptural_composer",
+        "sculptural_legato",
+        "sculptural_peak",
+    ):
         return []
     rows = structure_arc.get("segments", []) if isinstance(structure_arc, dict) else []
     normalized = []
@@ -2184,9 +2199,18 @@ def build_v32_operation(
             original=model_mother_chart,
             version=f"V32 {options['model_variant']} · {strategy} mother chart",
         )
+        is_sculptural_rearrange = options["pattern_composer_mode"] in (
+            "sculptural_legato",
+            "sculptural_peak",
+        )
+        mother_composer_options = (
+            {**options, "pattern_composer_mode": "ranked_composer"}
+            if is_sculptural_rearrange
+            else options
+        )
         pre_conversion_notes, pre_conversion_ranked_report = _compose_ranked_phrase_chart(
             pre_conversion_notes,
-            options=options,
+            options=mother_composer_options,
             stems=vocal_boost.stems,
             sample_rate=vocal_boost.sample_rate,
             tempo=tempo,
@@ -2209,63 +2233,106 @@ def build_v32_operation(
                 and strategy in ("native_10k", "native")):
             torosu_density = "none"
         retain_model_7k = (
-            len(requested_keysets) > 1
+            not is_sculptural_rearrange
+            and len(requested_keysets) > 1
             and strategy == "7k_to_torosu"
             and target_keys == model_keys == 7
         )
-        if retain_model_7k:
-            converted = model_mother_chart
+        if is_sculptural_rearrange:
+            from .sculptural_composer import rearrange_v32_notes_sculptural
+
+            rearrange_style = (
+                "legato_release"
+                if options["pattern_composer_mode"] == "sculptural_legato"
+                else "ranked_peak"
+            )
+            converted_notes, sculpt_rearrange_report = rearrange_v32_notes_sculptural(
+                pre_conversion_notes,
+                keys=target_keys,
+                model_keys=model_keys,
+                bpm=tempo["bpm"],
+                offset_ms=tempo["offset"],
+                division=tempo["division"],
+                style=rearrange_style,
+                timing_points=red_timing_points,
+                structure_report=structure_arc,
+                preserve_fln=options["torosu_ln_mode"] == "fln",
+            )
             repair_report = {
-                "reassigned": False,
-                "objects_before": len(parse_osu(model_mother_chart)["notes"]),
-                "objects_after": len(parse_osu(model_mother_chart)["notes"]),
-                "preserved_model_7k": True,
+                "reassigned": True,
+                "objects_before": len(pre_conversion_notes),
+                "objects_after": len(converted_notes),
+                "sculptural_rearrange": True,
             }
             layout_repair_report = None
-            torosu_density = "none"
-        else:
-            repaired_chart, repair_report = _repair_native_collisions(
-                model_mother_chart, model_keys, cancelled=cancelled,
-            )
-            converted = convert_osu_text(
-                repaired_chart,
+            post_torosu_handover = sculpt_rearrange_report["release_handover"]
+            pre_conversion_ranked_report = {
+                **pre_conversion_ranked_report,
+                "mode": options["pattern_composer_mode"],
+                "status": "applied",
+                "sculptural": sculpt_rearrange_report,
+            }
+            converted = export_osu(
+                converted_notes,
                 target_keys,
-                playstyle=TOROSU_PLAYSTYLES[torosu_key_layout],
-                density=torosu_density,
-                keep_jacks=options["torosu_keep_jacks"],
-                strict=True,
-                cancelled=cancelled,
+                None,
+                original=model_mother_chart,
+                version=f"V32 {options['model_variant']} · {options['pattern_composer_mode']}",
             )
-            layout_repair_report = None
-        if cancelled():
-            raise InterruptedError("已取消，原有候选已保留")
+        else:
+            if retain_model_7k:
+                converted = model_mother_chart
+                repair_report = {
+                    "reassigned": False,
+                    "objects_before": len(parse_osu(model_mother_chart)["notes"]),
+                    "objects_after": len(parse_osu(model_mother_chart)["notes"]),
+                    "preserved_model_7k": True,
+                }
+                layout_repair_report = None
+                torosu_density = "none"
+            else:
+                repaired_chart, repair_report = _repair_native_collisions(
+                    model_mother_chart, model_keys, cancelled=cancelled,
+                )
+                converted = convert_osu_text(
+                    repaired_chart,
+                    target_keys,
+                    playstyle=TOROSU_PLAYSTYLES[torosu_key_layout],
+                    density=torosu_density,
+                    keep_jacks=options["torosu_keep_jacks"],
+                    strict=True,
+                    cancelled=cancelled,
+                )
+                layout_repair_report = None
+            if cancelled():
+                raise InterruptedError("已取消，原有候选已保留")
 
-        converted_notes = parse_osu(converted)["notes"]
-        converted_notes, post_torosu_handover = _surgical_release_handover(
-            converted_notes,
-            keycount=target_keys,
-            options=options,
-            tempo=tempo,
-            timing_points=red_timing_points,
-        )
-        converted_notes, post_torosu_fallback = _resolve_lane_overlaps_on_grid(
-            converted_notes,
-            keycount=target_keys,
-            tempo=tempo,
-            timing_points=red_timing_points,
-        )
-        if post_torosu_fallback["applied"]:
-            post_torosu_handover["fallback_overlap_cleanup"] = post_torosu_fallback
-        post_torosu_validation = validate(converted_notes, target_keys)
-        if not post_torosu_validation["valid"]:
-            raise ValueError(
-                "Torosu 键型转换后的放手碰撞无法安全接力："
-                + post_torosu_validation["issues"][0]
+            converted_notes = parse_osu(converted)["notes"]
+            converted_notes, post_torosu_handover = _surgical_release_handover(
+                converted_notes,
+                keycount=target_keys,
+                options=options,
+                tempo=tempo,
+                timing_points=red_timing_points,
             )
-        converted = export_osu(
-            converted_notes, target_keys, None, original=converted,
-            version=f"V32 {options['model_variant']} · {strategy} surgical handover",
-        )
+            converted_notes, post_torosu_fallback = _resolve_lane_overlaps_on_grid(
+                converted_notes,
+                keycount=target_keys,
+                tempo=tempo,
+                timing_points=red_timing_points,
+            )
+            if post_torosu_fallback["applied"]:
+                post_torosu_handover["fallback_overlap_cleanup"] = post_torosu_fallback
+            post_torosu_validation = validate(converted_notes, target_keys)
+            if not post_torosu_validation["valid"]:
+                raise ValueError(
+                    "Torosu 键型转换后的放手碰撞无法安全接力："
+                    + post_torosu_validation["issues"][0]
+                )
+            converted = export_osu(
+                converted_notes, target_keys, None, original=converted,
+                version=f"V32 {options['model_variant']} · {strategy} surgical handover",
+            )
         initial_torosu = analyze_osu_text(
             converted,
             keys=target_keys,
@@ -2513,8 +2580,16 @@ def build_v32_operation(
             "report": report,
             "selection": {
                 "message": (
-                    f"由 Mapperatorinator {options['model_variant']} 生成并经 Torosu "
-                    f"{target_keys}K 校验；分轨 RMS 只用于裁切持续近静音的 LN 尾端。"
+                    (
+                        f"由 Mapperatorinator {options['model_variant']} 听音分析，并经"
+                        f"构型重排（{options['pattern_composer_mode']}）生成 {target_keys}K；"
+                        "未经过 Torosu 键型转换，分轨 RMS 只用于裁切持续近静音的 LN 尾端。"
+                    )
+                    if is_sculptural_rearrange
+                    else (
+                        f"由 Mapperatorinator {options['model_variant']} 生成并经 Torosu "
+                        f"{target_keys}K 校验；分轨 RMS 只用于裁切持续近静音的 LN 尾端。"
+                    )
                 ),
                 "layout_origin": "mapperatorinator_v32",
                 "generation_strategy": strategy,
@@ -2565,44 +2640,83 @@ def build_v32_operation(
                     raise InterruptedError("已取消，原有候选已保留")
                 target_layout = DEFAULT_KEY_LAYOUTS[target_keys]
                 target_playstyle = TOROSU_PLAYSTYLES[target_layout]
-                repaired_chart, repair = _repair_native_collisions(
-                    model_mother_chart, model_keys, cancelled=cancelled,
-                )
-                converted = convert_osu_text(
-                    repaired_chart,
-                    target_keys,
-                    playstyle=target_playstyle,
-                    density=torosu_density,
-                    keep_jacks=options["torosu_keep_jacks"],
-                    strict=True,
-                    cancelled=cancelled,
-                )
-                target_notes = parse_osu(converted)["notes"]
-                target_notes, target_post_torosu_handover = _surgical_release_handover(
-                    target_notes,
-                    keycount=target_keys,
-                    options=options,
-                    tempo=tempo,
-                    timing_points=red_timing_points,
-                )
-                target_notes, target_post_torosu_fallback = _resolve_lane_overlaps_on_grid(
-                    target_notes,
-                    keycount=target_keys,
-                    tempo=tempo,
-                    timing_points=red_timing_points,
-                )
-                if target_post_torosu_fallback["applied"]:
-                    target_post_torosu_handover["fallback_overlap_cleanup"] = target_post_torosu_fallback
-                target_post_torosu_validation = validate(target_notes, target_keys)
-                if not target_post_torosu_validation["valid"]:
-                    raise ValueError(
-                        f"Torosu {target_keys}K 放手碰撞无法安全接力："
-                        + target_post_torosu_validation["issues"][0]
+                target_sculpt_report = None
+                if is_sculptural_rearrange:
+                    from .sculptural_composer import rearrange_v32_notes_sculptural
+
+                    rearrange_style = (
+                        "legato_release"
+                        if options["pattern_composer_mode"] == "sculptural_legato"
+                        else "ranked_peak"
                     )
-                converted = export_osu(
-                    target_notes, target_keys, None, original=converted,
-                    version=f"V32 {options['model_variant']} · {target_keys}K surgical handover",
-                )
+                    target_notes, target_sculpt_report = rearrange_v32_notes_sculptural(
+                        pre_conversion_notes,
+                        keys=target_keys,
+                        model_keys=model_keys,
+                        bpm=tempo["bpm"],
+                        offset_ms=tempo["offset"],
+                        division=tempo["division"],
+                        style=rearrange_style,
+                        timing_points=red_timing_points,
+                        structure_report=structure_arc,
+                        preserve_fln=options["torosu_ln_mode"] == "fln",
+                    )
+                    repair = {
+                        "reassigned": True,
+                        "objects_before": len(pre_conversion_notes),
+                        "objects_after": len(target_notes),
+                        "sculptural_rearrange": True,
+                    }
+                    target_post_torosu_handover = target_sculpt_report["release_handover"]
+                    converted = export_osu(
+                        target_notes,
+                        target_keys,
+                        None,
+                        original=model_mother_chart,
+                        version=(
+                            f"V32 {options['model_variant']} · "
+                            f"{options['pattern_composer_mode']} · {target_keys}K"
+                        ),
+                    )
+                else:
+                    repaired_chart, repair = _repair_native_collisions(
+                        model_mother_chart, model_keys, cancelled=cancelled,
+                    )
+                    converted = convert_osu_text(
+                        repaired_chart,
+                        target_keys,
+                        playstyle=target_playstyle,
+                        density=torosu_density,
+                        keep_jacks=options["torosu_keep_jacks"],
+                        strict=True,
+                        cancelled=cancelled,
+                    )
+                    target_notes = parse_osu(converted)["notes"]
+                    target_notes, target_post_torosu_handover = _surgical_release_handover(
+                        target_notes,
+                        keycount=target_keys,
+                        options=options,
+                        tempo=tempo,
+                        timing_points=red_timing_points,
+                    )
+                    target_notes, target_post_torosu_fallback = _resolve_lane_overlaps_on_grid(
+                        target_notes,
+                        keycount=target_keys,
+                        tempo=tempo,
+                        timing_points=red_timing_points,
+                    )
+                    if target_post_torosu_fallback["applied"]:
+                        target_post_torosu_handover["fallback_overlap_cleanup"] = target_post_torosu_fallback
+                    target_post_torosu_validation = validate(target_notes, target_keys)
+                    if not target_post_torosu_validation["valid"]:
+                        raise ValueError(
+                            f"Torosu {target_keys}K 放手碰撞无法安全接力："
+                            + target_post_torosu_validation["issues"][0]
+                        )
+                    converted = export_osu(
+                        target_notes, target_keys, None, original=converted,
+                        version=f"V32 {options['model_variant']} · {target_keys}K surgical handover",
+                    )
                 target_initial_torosu = analyze_osu_text(
                     converted,
                     keys=target_keys,
@@ -2612,6 +2726,20 @@ def build_v32_operation(
                 target_postprocess_report["post_torosu_surgical_handover"] = (
                     target_post_torosu_handover
                 )
+                if target_sculpt_report is not None:
+                    target_ranked_composer_report = {
+                        **copy.deepcopy(pre_conversion_ranked_report),
+                        "mode": options["pattern_composer_mode"],
+                        "status": "applied",
+                        "sculptural": target_sculpt_report,
+                    }
+                    target_postprocess_report["mother_chart_composer"] = (
+                        target_ranked_composer_report
+                    )
+                else:
+                    target_ranked_composer_report = copy.deepcopy(
+                        pre_conversion_ranked_report,
+                    )
                 target_structure_motifs = copy.deepcopy(
                     pre_conversion_report.get("ranked_structure_motifs", {}),
                 )
@@ -2665,7 +2793,9 @@ def build_v32_operation(
                     tempo,
                     timing_points=red_timing_points,
                 )
-                target_ranked_polish_report = copy.deepcopy(pre_conversion_ranked_report)
+                target_ranked_polish_report = copy.deepcopy(
+                    target_ranked_composer_report,
+                )
                 target_final_handover = target_ranked_polish_report.setdefault(
                     "final_handover", {},
                 )
@@ -2751,8 +2881,16 @@ def build_v32_operation(
                     selection={
                         **candidate["selection"],
                         "message": (
-                            f"复用同一次 Mapperatorinator 7K 推理，经 Torosu "
-                            f"转换并校验为 {target_keys}K。"
+                            (
+                                f"复用同一次 Mapperatorinator {model_keys}K 听音推理，并经"
+                                f"构型重排（{options['pattern_composer_mode']}）生成 "
+                                f"{target_keys}K；未经过 Torosu 键型转换。"
+                            )
+                            if is_sculptural_rearrange
+                            else (
+                                f"复用同一次 Mapperatorinator 7K 推理，经 Torosu "
+                                f"转换并校验为 {target_keys}K。"
+                            )
                         ),
                         "torosu": target_torosu,
                     },

@@ -1201,6 +1201,8 @@ def test_legacy_ranked_polish_off_maps_to_raw_composer_mode(route_app):
     ("mode", "legacy"),
     [("ranked_composer", "balanced"),
      ("release_composer", "release_focus"),
+     ("sculptural_legato", "release_focus"),
+     ("sculptural_peak", "balanced"),
      ("v32_raw", "off")],
 )
 def test_explicit_phrase_mode_keeps_legacy_report_alias(route_app, mode, legacy):
@@ -1603,6 +1605,85 @@ def test_v32_7k_inference_is_reused_for_multiple_target_keysets(route_app):
         assert len(charts) == 2
         assert sum(name.endswith("song.wav") for name in archive.namelist()) == 1
         assert {parse_osu(archive.read(name).decode("utf-8"))["keys"] for name in charts} == {7, 10}
+
+
+@pytest.mark.parametrize("mode", ["sculptural_legato", "sculptural_peak"])
+def test_v32_sculptural_rearrange_bypasses_torosu_single_and_multi_keyset(route_app, mode):
+    client = route_app["client"]
+    project_id = route_app["project_id"]
+    _FAKE_TOROSU_CALLS.clear()
+    response = client.post(
+        f"/api/projects/{project_id}/v32-generate",
+        json={
+            "preset": "hybrid_adaptive",
+            "model_variant": "v32-mini",
+            "generation_strategy": "7k_to_torosu",
+            "pattern_composer_mode": mode,
+            "keys": 7,
+            "keysets": [7, 10],
+            "key_layout": "7k_3_1_3",
+            "difficulty": 5.5,
+            "cfg_scale": 1.0,
+            "hold_note_ratio": 0.3,
+            "mania_column_temperature": 1.0,
+            "torosu_density": "dense",
+            "torosu_keep_jacks": True,
+            "torosu_ln_mode": "keep",
+        },
+    )
+    assert response.status_code == 200, response.json
+    job = _wait_job(client, response.json["id"])
+    assert job["status"] == "done", job
+    assert len(route_app["engine"].calls) == 1
+    assert _FAKE_TOROSU_CALLS == []
+
+    saved = route_app["projects"].load(project_id)
+    generated = [
+        item for item in saved["variants"]
+        if item.get("candidate_id") != "a" * 32
+    ]
+    assert [item["settings"]["keys"] for item in generated] == [7, 10]
+    for item, expected_keys in zip(generated, (7, 10)):
+        assert item["report"]["valid"] is True
+        assert item["report"]["v32"]["pattern_composer_mode"] == mode
+        assert item["report"]["v32"]["torosu"]["sculptural_rearrange"] is True
+        assert item["report"]["v32"]["torosu"].get("retained_model_7k") is None
+        sculpt = item["report"]["v32"]["ranked_polish"]["sculptural"]
+        assert sculpt["keys"] == expected_keys
+        assert sculpt["algorithm"] == "v32_sculptural_rearrange_v1"
+        assert "未经过 Torosu" in item["selection"]["message"]
+
+    # Single non-7K target keyset also bypasses Torosu directly.
+    _FAKE_TOROSU_CALLS.clear()
+    single_resp = client.post(
+        f"/api/projects/{project_id}/v32-generate",
+        json={
+            "preset": "hybrid_adaptive",
+            "model_variant": "v32-mini",
+            "generation_strategy": "7k_to_torosu",
+            "pattern_composer_mode": mode,
+            "keys": 8,
+            "keysets": [8],
+            "key_layout": "8k_4_4",
+            "difficulty": 5.5,
+            "cfg_scale": 1.0,
+            "hold_note_ratio": 0.3,
+            "mania_column_temperature": 1.0,
+            "torosu_density": "dense",
+            "torosu_keep_jacks": True,
+            "torosu_ln_mode": "keep",
+        },
+    )
+    assert single_resp.status_code == 200, single_resp.json
+    single_job = _wait_job(client, single_resp.json["id"])
+    assert single_job["status"] == "done", single_job
+    assert _FAKE_TOROSU_CALLS == []
+    saved_after = route_app["projects"].load(project_id)
+    single_item = saved_after["variants"][-1]
+    assert single_item["settings"]["keys"] == 8
+    assert single_item["report"]["v32"]["ranked_polish"]["sculptural"]["keys"] == 8
+    assert single_item["report"]["v32"]["torosu"]["sculptural_rearrange"] is True
+    assert "未经过 Torosu" in single_item["selection"]["message"]
 
 
 def test_v32_native_route_generates_each_selected_keyset_in_order(route_app):
