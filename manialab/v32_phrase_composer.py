@@ -473,6 +473,7 @@ def compose_ranked_phrases(
     structure_report=None,
     preserve_fln: bool = False,
     anti_capsule_mode: str = "off",
+    target_ln_ratio: float | None = None,
 ) -> tuple[list[Note], dict]:
     """Preserve V32/Torosu layout; perform surgical LN collision handovers or sculptural refinement."""
     if mode not in (
@@ -508,6 +509,7 @@ def compose_ranked_phrases(
             timing_points=timing_points,
             structure_report=structure_report,
             preserve_fln=preserve_fln,
+            target_ln_ratio=target_ln_ratio,
         )
         report = _base_report(
             composed, keys=keys, mode=mode,

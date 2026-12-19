@@ -863,3 +863,51 @@ def test_compose_ranked_phrases_delegates_to_sculptural_rearrange(mode: str, exp
     assert report["sculptural"]["style_used"] == expected_style
     assert report["sculptural"]["v32_timestamp_preserved_pct"] == 100.0
 
+
+def test_rearrange_v32_sculpts_ln_ratio_and_stretches_holds():
+    # Start with a mostly-tap chart (only 2 short 1-beat holds out of 24 notes = 8.3% LN).
+    notes = [
+        Note(idx * 400, idx * 400 + (400 if idx in (0, 8) else 0), idx % 7)
+        for idx in range(24)
+    ]
+    out_high, rep_high = rearrange_v32_notes_sculptural(
+        notes,
+        keys=7,
+        model_keys=7,
+        bpm=150.0,
+        offset_ms=0.0,
+        division=4,
+        style="legato_release",
+        timing_points=["0,400,4,2,0,70,1,0"],
+        target_ln_ratio=0.60,
+    )
+    assert validate(out_high, 7)["valid"] is True
+    assert grid_report(
+        out_high,
+        {"bpm": 150.0, "offset": 0.0, "division": 4},
+        timing_points=["0,400,4,2,0,70,1,0"],
+    )["off_grid"] == 0
+    assert rep_high["taps_promoted_to_ln"] > 0
+    assert rep_high["holds_extended"] > 0
+    assert rep_high["avg_ln_beats"] >= 1.5
+    ln_ratio_high = sum(1 for n in out_high if n.hold) / len(out_high)
+    assert ln_ratio_high >= 0.50, ln_ratio_high
+
+    # Explicit low slider (0.10) trims holds back down cleanly.
+    out_low, rep_low = rearrange_v32_notes_sculptural(
+        out_high,
+        keys=7,
+        model_keys=7,
+        bpm=150.0,
+        offset_ms=0.0,
+        division=4,
+        style="legato_release",
+        timing_points=["0,400,4,2,0,70,1,0"],
+        target_ln_ratio=0.10,
+    )
+    assert validate(out_low, 7)["valid"] is True
+    assert rep_low["holds_trimmed_to_tap"] > 0
+    ln_ratio_low = sum(1 for n in out_low if n.hold) / len(out_low)
+    assert ln_ratio_low <= 0.15, ln_ratio_low
+
+

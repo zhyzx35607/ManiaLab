@@ -2257,6 +2257,7 @@ def build_v32_operation(
                 timing_points=red_timing_points,
                 structure_report=structure_arc,
                 preserve_fln=options["torosu_ln_mode"] == "fln",
+                target_ln_ratio=options["hold_note_ratio"],
             )
             repair_report = {
                 "reassigned": True,
@@ -2660,6 +2661,7 @@ def build_v32_operation(
                         timing_points=red_timing_points,
                         structure_report=structure_arc,
                         preserve_fln=options["torosu_ln_mode"] == "fln",
+                        target_ln_ratio=options["hold_note_ratio"],
                     )
                     repair = {
                         "reassigned": True,

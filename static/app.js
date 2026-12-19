@@ -688,8 +688,8 @@ function updateGenerationButtons(){
   updatePresetSummary('single');
   const composerHints={
     release_composer:'该模式向 V32 强调 LN 放手与协同编排。',
-    sculptural_legato:'保留 V32 听音与准确打击时间，丢弃原轨道，按华语连绵放手构型重排整曲。',
-    sculptural_peak:'保留 V32 听音与准确打击时间，丢弃原轨道，按高难对称构型重排整曲。',
+    sculptural_legato:'保留 V32 听音与打击时间，丢弃原轨道并按 LN 比例滑块拉长/重塑连绵放手长条。',
+    sculptural_peak:'保留 V32 听音与打击时间，丢弃原轨道并按 LN 比例与高难对称构型重排整曲。',
   };
   $('v32ComposerHint').textContent=composerHints[$('v32PatternComposerMode').value]||'V32 保留原生排键，并按音乐段落调整难度与编排。';
   renderSingleTimingSource();
@@ -906,8 +906,8 @@ function updateBatchControls(){
   setDifficultyRange($('batchDifficulty'),sculpturalSelected);
   const batchComposerHints={
     release_composer:'此模式会向 V32 强调 LN 放手与协同编排。',
-    sculptural_legato:'保留 V32 听音与准确打击时间，丢弃原轨道，按华语连绵放手构型重排整曲。',
-    sculptural_peak:'保留 V32 听音与准确打击时间，丢弃原轨道，按高难对称构型重排整曲。',
+    sculptural_legato:'保留 V32 听音与打击时间，丢弃原轨道并按 LN 比例滑块拉长/重塑连绵放手长条。',
+    sculptural_peak:'保留 V32 听音与打击时间，丢弃原轨道并按 LN 比例与高难对称构型重排整曲。',
   };
   $('batchComposerHint').textContent=batchComposerHints[$('batchPatternComposerMode').value]||'V32 保留原生排键，并按音乐段落调整难度与编排。';
   $('batchComposerHint').classList.toggle('hidden',!v32Selected);

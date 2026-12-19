@@ -2679,17 +2679,26 @@ def rearrange_v32_notes_sculptural(
     timing_points=(),
     structure_report: dict | None = None,
     preserve_fln: bool = False,
+    target_ln_ratio: float | None = None,
 ) -> tuple[list[Note], dict]:
     """Keep V32's neural hit timings, chord thickness, and sustains; re-choreograph 6-10K lanes.
 
     Unlike ``sculpt_v32_chart`` (light post-process), this discards V32's lane
-    assignment and applies sculptural idioms, 2-bar mirror symmetry, zero
-    minijack enforcement, and on-hit legato releases directly on V32's exact
-    timestamps (supporting multi-BPM ``timing_points``).
+    assignment, preserves exact V32 timestamps (supporting multi-BPM
+    ``timing_points``), stretches existing holds onto future onsets, and
+    promotes/trims holds toward ``target_ln_ratio`` when ``preserve_fln`` is False.
     """
     del division  # V32 exact timestamps are preserved verbatim without re-quantizing.
+    import bisect
+
     if style not in ("legato_release", "ranked_peak"):
         raise ValueError("V32 构型重排风格必须为 legato_release 或 ranked_peak")
+    clamped_ln_target: float | None = None
+    if target_ln_ratio is not None:
+        val_r = float(target_ln_ratio)
+        if not math.isfinite(val_r):
+            raise ValueError("target_ln_ratio 必须是有限数字")
+        clamped_ln_target = max(0.0, min(0.85, val_r))
     left_set, right_set, center_lane = _hand_partition(keys)
     left_list = sorted(left_set)
     right_list = sorted(right_set)
@@ -2782,24 +2791,27 @@ def rearrange_v32_notes_sculptural(
     def mirror(lane: int, flip: bool) -> int:
         return (keys - 1 - lane) if flip else lane
 
-    def snap_release_on_hit(start_ms: int, raw_end_ms: int, work_beat_ms: float, *, max_beats: float, allow_extend: bool) -> int:
-        min_hold_ms = max(92, round((0.25 if style == "ranked_peak" else 0.72) * work_beat_ms))
-        if raw_end_ms <= start_ms:
-            return start_ms
-        if preserve_fln:
-            return raw_end_ms if (raw_end_ms - start_ms) >= 90 else start_ms
+    def sec_cap_for(start_ms: int) -> int:
         sec_cap = event_times[-1]
         for b_ms in sec_bounds:
             if b_ms > start_ms + 15:
                 sec_cap = min(sec_cap, b_ms)
                 break
+        return sec_cap
+
+    def snap_release_on_hit(start_ms: int, raw_end_ms: int, work_beat_ms: float, *, max_beats: float, allow_extend: bool) -> int:
+        min_hold_ms = max(92, round((0.25 if style == "ranked_peak" else 0.45) * work_beat_ms))
+        if raw_end_ms <= start_ms:
+            return start_ms
+        if preserve_fln:
+            return raw_end_ms if (raw_end_ms - start_ms) >= 90 else start_ms
+        sec_cap = sec_cap_for(start_ms)
         cap_ms = min(sec_cap, start_ms + round(max_beats * work_beat_ms))
         desired_ms = min(max(raw_end_ms, start_ms + min_hold_ms) if allow_extend else raw_end_ms, cap_ms)
         if desired_ms - start_ms < min_hold_ms:
             return start_ms
         lo = start_ms + min_hold_ms
         hi = cap_ms
-        import bisect
         i0 = bisect.bisect_left(event_times, lo)
         i1 = bisect.bisect_right(event_times, hi)
         if i0 < i1:
@@ -3064,12 +3076,18 @@ def rearrange_v32_notes_sculptural(
 
             want_hold = (raw_dur_ms > 0) and (len(active_holds) < max_h_now)
             if want_hold:
+                # Keep Pass-1 holds concise when Pass-2 sculpting is enabled so lanes stay
+                # open for all V32 attacks/chords; Pass-2 stretches across free runways.
+                pass1_max_beats = (
+                    4.0 if preserve_fln else
+                    (1.5 if style == "legato_release" else 1.25)
+                )
                 end_ms = snap_release_on_hit(
                     t_ms,
                     t_ms + raw_dur_ms,
                     wb_l,
-                    max_beats=4.0 if style == "legato_release" else 1.5,
-                    allow_extend=(style == "legato_release"),
+                    max_beats=pass1_max_beats,
+                    allow_extend=(style == "legato_release" and not preserve_fln),
                 )
             else:
                 end_ms = t_ms
@@ -3083,6 +3101,178 @@ def rearrange_v32_notes_sculptural(
                 active_holds.append((chosen, t_ms, end_ms))
 
     out.sort(key=lambda n: (n.start, n.lane, n.end))
+
+    # Pass 2: Sculpt LN lengths across exact free same-lane runways & match target_ln_ratio.
+    holds_extended = 0
+    taps_promoted_to_ln = 0
+    holds_trimmed_to_tap = 0
+    if not preserve_fln and out:
+        def gap_ms_for(t_ms: int) -> int:
+            _, wb_g = local_clock(t_ms)
+            return max(75, round((0.24 if style == "ranked_peak" else 0.32) * wb_g))
+
+        def hold_targets_for(t_ms: int) -> tuple[int, float, float]:
+            _, wb_g = local_clock(t_ms)
+            role_g = section_at(t_ms)["role"]
+            min_h = max(92, round((0.25 if style == "ranked_peak" else 0.65) * wb_g))
+            if style == "legato_release":
+                tgt_b = 4.0 if role_g == "final_chorus" else (3.0 if role_g in ("chorus", "coda_chorus") else 2.0)
+                max_b = 6.0
+            else:
+                tgt_b = 1.5 if role_g in ("chorus", "final_chorus", "coda_chorus") else 1.25
+                max_b = 2.5
+            return min_h, tgt_b, max_b
+
+        by_lane: dict[int, list[int]] = defaultdict(list)
+        for idx_o, n_o in enumerate(out):
+            by_lane[n_o.lane].append(idx_o)
+        next_same_start: list[int | None] = [None] * len(out)
+        for lane_indices in by_lane.values():
+            for pos in range(len(lane_indices) - 1):
+                next_same_start[lane_indices[pos]] = out[lane_indices[pos + 1]].start
+
+        active_at: dict[int, set[int]] = {t: set() for t in event_times}
+        for n_o in out:
+            active_at[n_o.start].add(n_o.lane)
+            if n_o.hold:
+                u0 = bisect.bisect_right(event_times, n_o.start)
+                u1 = bisect.bisect_left(event_times, n_o.end)
+                for u in event_times[u0:u1]:
+                    active_at[u].add(n_o.lane)
+
+        def can_occupy_span(lane: int, from_ms: int, to_ms: int) -> bool:
+            u0 = bisect.bisect_left(event_times, from_ms)
+            u1 = bisect.bisect_left(event_times, to_ms)
+            for u in event_times[u0:u1]:
+                if lane in active_at[u]:
+                    return False
+                na = active_at[u] | {lane}
+                if len(na) > max_total_active:
+                    return False
+                if len(na & left_set) > hand_width or len(na & right_set) > hand_width:
+                    return False
+            return True
+
+        def mark_span(lane: int, from_ms: int, to_ms: int, *, add: bool) -> None:
+            u0 = bisect.bisect_left(event_times, from_ms)
+            u1 = bisect.bisect_left(event_times, to_ms)
+            for u in event_times[u0:u1]:
+                if add:
+                    active_at[u].add(lane)
+                else:
+                    active_at[u].discard(lane)
+
+        def runway_onsets(idx_o: int, *, after_ms: int) -> tuple[list[int], int, float, float]:
+            n_o = out[idx_o]
+            _, wb_g = local_clock(n_o.start)
+            min_h, tgt_b, max_b = hold_targets_for(n_o.start)
+            cap = min(sec_cap_for(n_o.start), n_o.start + round(max_b * wb_g))
+            nxt_s = next_same_start[idx_o]
+            if nxt_s is not None:
+                cap = min(cap, nxt_s - gap_ms_for(nxt_s))
+            lo = max(after_ms, n_o.start + min_h)
+            if lo > cap:
+                return [], round(tgt_b * wb_g), wb_g, tgt_b
+            i0 = bisect.bisect_left(event_times, lo)
+            i1 = bisect.bisect_right(event_times, cap)
+            return event_times[i0:i1], round(tgt_b * wb_g), wb_g, tgt_b
+
+        hold_count = sum(1 for n_o in out if n_o.hold)
+        target_holds = (
+            round(len(out) * clamped_ln_target)
+            if clamped_ln_target is not None
+            else None
+        )
+
+        # 2a) If user explicitly set LN slider lower than current holds, trim shortest holds first.
+        if target_holds is not None and hold_count > target_holds:
+            trim_order = sorted(
+                (idx_o for idx_o, n_o in enumerate(out) if n_o.hold),
+                key=lambda i: (out[i].end - out[i].start, out[i].start, out[i].lane),
+            )
+            for idx_o in trim_order:
+                if hold_count <= target_holds:
+                    break
+                n_o = out[idx_o]
+                u0 = bisect.bisect_right(event_times, n_o.start)
+                mark_span(n_o.lane, event_times[u0] if u0 < len(event_times) else n_o.end, n_o.end, add=False)
+                out[idx_o] = Note(start=n_o.start, end=n_o.start, lane=n_o.lane, raw="")
+                hold_count -= 1
+                holds_trimmed_to_tap += 1
+
+        # 2b) Stretch existing holds forward onto future V32 onsets within free lane runway.
+        if target_holds is None or target_holds > 0:
+            for idx_o, n_o in enumerate(out):
+                if not n_o.hold:
+                    continue
+                _, wb_g = local_clock(n_o.start)
+                _, tgt_b, _ = hold_targets_for(n_o.start)
+                if (n_o.end - n_o.start) >= round(tgt_b * wb_g):
+                    continue
+                cands, tgt_ms, _, _ = runway_onsets(idx_o, after_ms=n_o.end + 1)
+                if not cands:
+                    continue
+                ranked_cands = sorted(
+                    cands,
+                    key=lambda t: (abs((t - n_o.start) - tgt_ms), -t),
+                )
+                for cand_end in ranked_cands:
+                    if can_occupy_span(n_o.lane, n_o.end, cand_end):
+                        mark_span(n_o.lane, n_o.end, cand_end, add=True)
+                        out[idx_o] = Note(start=n_o.start, end=cand_end, lane=n_o.lane, raw="")
+                        holds_extended += 1
+                        break
+
+        # 2c) Promote highest-priority taps into sculpted on-hit holds up to target_ln_ratio.
+        if target_holds is not None and hold_count < target_holds:
+            lh_ln = sum(1 for n_o in out if n_o.hold and n_o.lane in left_set)
+            rh_ln = sum(1 for n_o in out if n_o.hold and n_o.lane in right_set)
+            scored_taps: list[tuple[float, int, list[int]]] = []
+            for idx_o, n_o in enumerate(out):
+                if n_o.hold:
+                    continue
+                cands, tgt_ms, wb_g, _ = runway_onsets(idx_o, after_ms=n_o.start + 1)
+                if not cands:
+                    continue
+                ranked_cands = sorted(
+                    cands,
+                    key=lambda t: (abs((t - n_o.start) - tgt_ms), -t),
+                )
+                best_dur_wb = (ranked_cands[0] - n_o.start) / wb_g
+                off_g, _ = local_clock(n_o.start)
+                bp = (n_o.start - off_g) / wb_g
+                is_db = abs(bp % 4.0) < 0.14 or abs((bp % 4.0) - 4.0) < 0.14
+                is_bt = abs(bp % 1.0) < 0.14 or abs((bp % 1.0) - 1.0) < 0.14
+                role_g = section_at(n_o.start)["role"]
+                is_ch_g = role_g in ("chorus", "final_chorus", "coda_chorus")
+                score = (
+                    min(best_dur_wb, 4.0) * 1.4
+                    + (2.0 if is_db else 0.0)
+                    + (0.9 if is_bt else 0.0)
+                    + (0.7 if is_ch_g else 0.0)
+                )
+                scored_taps.append((score, idx_o, ranked_cands))
+            scored_taps.sort(key=lambda item: (-item[0], out[item[1]].start, out[item[1]].lane))
+            for _score, idx_o, ranked_cands in scored_taps:
+                if hold_count >= target_holds:
+                    break
+                n_o = out[idx_o]
+                # Gentle hand-LN balancing bonus when choosing whether to keep waiting isn't needed;
+                # prefer longest-scoring free onset starting right after n_o.start.
+                u0 = bisect.bisect_right(event_times, n_o.start)
+                span_from = event_times[u0] if u0 < len(event_times) else ranked_cands[0]
+                for cand_end in ranked_cands:
+                    if can_occupy_span(n_o.lane, span_from, cand_end):
+                        mark_span(n_o.lane, span_from, cand_end, add=True)
+                        out[idx_o] = Note(start=n_o.start, end=cand_end, lane=n_o.lane, raw="")
+                        hold_count += 1
+                        taps_promoted_to_ln += 1
+                        if n_o.lane in left_set:
+                            lh_ln += 1
+                        elif n_o.lane in right_set:
+                            rh_ln += 1
+                        break
+
     val = validate(out, keys)
     if not val["valid"]:
         raise RuntimeError("V32 构型重排未能通过基础结构校验：" + val["issues"][0])
@@ -3092,6 +3282,11 @@ def rearrange_v32_notes_sculptural(
     )
     out_times = {n.start for n in out}
     preserved_pct = round(100.0 * len(out_times & set(event_times)) / max(1, len(event_times)), 1)
+    hold_lens_wb = [
+        (n.end - n.start) / local_clock(n.start)[1]
+        for n in out if n.hold
+    ]
+    avg_ln_beats = round(sum(hold_lens_wb) / len(hold_lens_wb), 2) if hold_lens_wb else 0.0
     report = {
         "algorithm": "v32_sculptural_rearrange_v1",
         "mode": f"sculptural_{'legato' if style == 'legato_release' else 'peak'}",
@@ -3106,15 +3301,20 @@ def rearrange_v32_notes_sculptural(
         "v32_timestamps": len(event_times),
         "output_timestamps": len(out_times),
         "v32_timestamp_preserved_pct": preserved_pct,
+        "target_ln_ratio": clamped_ln_target,
+        "holds_extended": holds_extended,
+        "taps_promoted_to_ln": taps_promoted_to_ln,
+        "holds_trimmed_to_tap": holds_trimmed_to_tap,
+        "avg_ln_beats": avg_ln_beats,
         "idiom_counts": dict(sorted(idiom_counts.items())),
         "attacks_preserved": preserved_pct >= 99.0,
         "lanes_reassigned": len(out),
         "minijack_repairs": 0,
-        "legato_extensions": 0,
+        "legato_extensions": holds_extended + taps_promoted_to_ln,
         "release_handover": {
             "lane_handover_repairs": 0,
-            "shortened_lns": 0,
-            "release_alignments": 0,
+            "shortened_lns": holds_trimmed_to_tap,
+            "release_alignments": holds_extended + taps_promoted_to_ln,
             "timing_handover_repairs": 0,
             "timing_handover_details": [],
             "unresolved_ln_collisions": 0,
