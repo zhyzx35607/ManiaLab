@@ -51,4 +51,4 @@ jobs:
           fi
           gh release upload "$TAG" "dist_assets/$ZIP_NAME" "dist_assets/SHA256SUMS.txt" --repo "$REPO" --clobber
           gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease
-          gh release view "$TAG" --repo "$REPO" --json htmlUrl,assets
+          gh release view "$TAG" --repo "$REPO" --json url,assets
