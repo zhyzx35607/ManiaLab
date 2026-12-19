@@ -1,0 +1,54 @@
+name: Publish workbench release asset
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.2.0-rc.16)
+        required: true
+        type: string
+      run_id:
+        description: Successful windows.yml run ID containing ManiaLab-windows-x64
+        required: true
+        type: string
+      release_id:
+        description: Optional existing draft release ID to upload into and publish
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download verified artifact and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist_assets
+          gh run download "$RUN_ID" --repo "$REPO" --name ManiaLab-windows-x64 --dir dist_assets
+          ls -lh dist_assets
+          (cd dist_assets && sha256sum -c SHA256SUMS.txt)
+          ZIP_NAME="$(awk '{print $2}' dist_assets/SHA256SUMS.txt)"
+          python3 -c "import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None, 'ZIP CRC failed'; print('ZIP CRC OK:', sys.argv[1])" "dist_assets/$ZIP_NAME"
+          if [ -n "$RELEASE_ID" ]; then
+            EXISTING_JSON="$(gh api "repos/$REPO/releases/$RELEASE_ID")"
+            IS_DRAFT="$(printf '%s' "$EXISTING_JSON" | python3 -c "import json,sys; print(str(json.load(sys.stdin)['draft']).lower())")"
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "Release $RELEASE_ID is already published." >&2
+              exit 1
+            fi
+          fi
+          gh release upload "$TAG" "dist_assets/$ZIP_NAME" "dist_assets/SHA256SUMS.txt" --repo "$REPO" --clobber
+          gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease
+          gh release view "$TAG" --repo "$REPO" --json htmlUrl,assets
