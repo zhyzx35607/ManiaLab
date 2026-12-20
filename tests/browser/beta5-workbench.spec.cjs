@@ -77,6 +77,7 @@ test('a V32 LoRA mismatch blocks generation until the matching engine is selecte
   await expect(page.locator('#projectTitle')).toHaveText('UI synthetic');
   await page.locator('.v32-panel').evaluate(node => { node.open = true; });
   await page.locator('#v32AdvancedControls > summary').click();
+  await page.locator('#v32ModelGroup > summary').click();
   await page.locator('#singleLoraAdvanced > summary').click();
   await expect(page.locator('#v32LoraSelect option[value="assets/lora/full-adapter"]')).toHaveCount(1);
 
@@ -98,6 +99,7 @@ test('custom LoRA paths require a manifest check and follow the selected base', 
   await page.locator('#recent').selectOption({ label: 'UI synthetic' });
   await page.locator('.v32-panel').evaluate(node => { node.open = true; });
   await page.locator('#v32AdvancedControls > summary').click();
+  await page.locator('#v32ModelGroup > summary').click();
   await page.locator('#singleLoraAdvanced > summary').click();
   await page.locator('#v32Model').selectOption('v32');
   await page.locator('#v32LoraPath').fill('custom/unlisted-adapter');
@@ -179,6 +181,7 @@ test('batch V32 preflights LoRA compatibility and forwards pattern controls', as
 
   await page.locator('#batchEngine').selectOption('v32');
   await page.locator('#batchAdvancedV32 > summary').click();
+  await page.locator('#batchPatternGroup > summary').click();
   await page.locator('#batchLoraAdvanced > summary').click();
   await page.locator('#batchLora').selectOption('assets/lora/mini-adapter');
   await expect(page.locator('#batchLoraStatus')).toContainText('LoRA 底座为 v32-mini');

@@ -21,9 +21,16 @@ test('beginner onboarding guide, progressive disclosure, and mapper style cards 
   await mockV32WithMappers(page);
   await page.goto('/');
 
-  // Advanced engineering drawers start collapsed for beginners
+  // Advanced engineering drawers and multi-key picker start collapsed for beginners
+  await expect(page.locator('#singleMultiKeysetDrawer')).toHaveJSProperty('open', false);
   await expect(page.locator('#v32AdvancedControls')).toHaveJSProperty('open', false);
+  await expect(page.locator('#v32ModelGroup')).toHaveJSProperty('open', false);
+  await expect(page.locator('#v32TimingGroup')).toHaveJSProperty('open', false);
+  await expect(page.locator('#v32PatternGroup')).toHaveJSProperty('open', false);
   await expect(page.locator('#batchAdvancedV32')).toHaveJSProperty('open', false);
+  await expect(page.locator('#batchGridGroup')).toHaveJSProperty('open', false);
+  await expect(page.locator('#batchTimingGroup')).toHaveJSProperty('open', false);
+  await expect(page.locator('#batchPatternGroup')).toHaveJSProperty('open', false);
 
   // Step 1 active before importing any song
   await expect(page.locator('#guideStep1')).toHaveClass(/active/);
@@ -39,13 +46,22 @@ test('beginner onboarding guide, progressive disclosure, and mapper style cards 
   await expect(page.locator('#help')).toContainText('Carpihat');
   await page.locator('#closeHelp').click();
 
-  // Select a curated mapper style and verify live characteristic card & caution notes
-  await page.locator('#v32AdvancedControls > summary').click();
+  // Mapper style is visible right on the main card without opening advanced controls
+  await expect(page.locator('#v32MapperStyle')).toBeVisible();
   await page.locator('#v32MapperStyle').selectOption('mochineko');
   await expect(page.locator('#v32MapperCard')).toContainText('公式感');
   await expect(page.locator('#v32MapperCard')).toContainText('~30%');
   await expect(page.locator('#v32MapperCard .mapper-caution')).toContainText('默认平衡');
+  await page.locator('#v32AdvancedControls > summary').click();
+  await page.locator('#v32ModelGroup > summary').click();
   await expect(page.locator('#v32CfgScale')).toHaveValue('1.3');
+  await expect(page.locator('#v32CfgConflictHint')).toBeHidden();
+  await page.locator('#v32PatternGroup > summary').click();
+  await page.locator('#v32KeyStyle').selectOption('ln_release');
+  await expect(page.locator('#v32CfgConflictHint')).toBeVisible();
+  await expect(page.locator('#v32CfgConflictHint')).toContainText('跟随预设');
+  await page.locator('#v32KeyStyle').selectOption('auto');
+  await expect(page.locator('#v32CfgConflictHint')).toBeHidden();
 
   // One-click Flagship switch hint appears on v32-mini and works
   await expect(page.locator('#v32MapperCard .mapper-tip-row button')).toBeVisible();
@@ -92,8 +108,18 @@ test('beginner onboarding guide, progressive disclosure, and mapper style cards 
   await page.locator('#batchMapperStyle').evaluate(el => {
     el.closest('#batchGenerateControls').classList.remove('hidden');
   });
+  await expect(page.locator('#batchMapperStyle')).toBeVisible();
   await page.locator('#batchAdvancedV32 > summary').click();
+  await page.locator('#batchPatternGroup > summary').click();
   await page.locator('#batchMapperStyle').selectOption('syrion');
+  await page.locator('#batchGenerateControls').evaluate(el => el.classList.remove('hidden'));
   await expect(page.locator('#batchMapperCard')).toContainText('放手面');
   await expect(page.locator('#batchCfgScale')).toHaveValue('1.3');
+  await expect(page.locator('#batchCfgConflictHint')).toBeHidden();
+  await page.locator('#batchKeyStyle').selectOption('ln_release');
+  await page.locator('#batchGenerateControls').evaluate(el => el.classList.remove('hidden'));
+  await expect(page.locator('#batchCfgConflictHint')).toBeVisible();
+  await page.locator('#batchKeyStyle').selectOption('auto');
+  await page.locator('#batchGenerateControls').evaluate(el => el.classList.remove('hidden'));
+  await expect(page.locator('#batchCfgConflictHint')).toBeHidden();
 });

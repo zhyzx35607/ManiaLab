@@ -143,6 +143,21 @@ function renderMapperStyleCard(prefix){
   }
   card.replaceChildren(...nodes);
 }
+function updateCfgConflictHint(prefix){
+  const hint=$(`${prefix}CfgConflictHint`);if(!hint)return;
+  const engine=$(prefix==='v32'?'singleEngine':'batchEngine')?.value||'v32-mini';
+  const mapper=$(`${prefix}MapperStyle`)?.value||'auto';
+  const keyStyle=$(`${prefix}KeyStyle`)?.value||'auto';
+  const show=isV32Engine(engine)&&mapper!=='auto'&&keyStyle!=='auto';
+  hint.classList.toggle('hidden',!show);
+  if(show){
+    hint.textContent='提示：同时选了「谱师风格」与「原生键型」时，底层 V32 会让 CFG 优先贴合「原生键型」，不会叠加放大所选谱师。想纯测这位谱师手感，建议把「高级参数 → 原生键型」改回「跟随预设」。';
+    hint.title='upstream osuT5/osuT5/inference/processor.py:975 retains mapper_id in negative_class when descriptors are set';
+  }else{
+    hint.textContent='';
+    hint.removeAttribute('title');
+  }
+}
 function updateWorkflowGuide(){
   const batch=batchWorkflowSelected();
   document.body.classList.toggle('workflow-batch',batch);
@@ -584,6 +599,19 @@ function updateChartPreview(){
     bpm:v?.bpm||120,offset:v?.offset||0,division:v?.division||4,meter:v?.meter||4,stats,
   });
 }
+function v32StatusSummaryText(engine){
+  if(!engine)return 'V32 引擎状态尚未报告';
+  if(typeof engine==='string')return engine;
+  const device=engine.device||{},deviceType=typeof device==='string'?device:device.type||'未知';
+  const parts=[deviceType.toUpperCase()];
+  if(device.name)parts.push(device.name);
+  if(device.memory_gib!==undefined&&device.memory_gib!==null&&Number.isFinite(Number(device.memory_gib)))parts.push(`${Number(device.memory_gib)} GiB`);
+  if(device.precision)parts.push(device.precision);
+  parts.push(engine.available?'就绪':'不可用');
+  if(engine.separation_available===false)parts.push('原混音 RMS fallback');
+  if(engine.lora?.loaded)parts.push('LoRA 已挂载');
+  return parts.filter(Boolean).join(' · ');
+}
 function v32StatusText(engine){
   if(!engine)return 'V32 引擎状态尚未报告。';
   if(typeof engine==='string')return engine;
@@ -654,7 +682,8 @@ async function refreshRecent(){
   if(!batchEngineTouched)$('batchEngine').value=v32GenerateAvailable?'v32-mini':'traditional';
   updateAnalysisControls();
   updateBatchControls();
-  $('v32Status').textContent=v32StatusText(v32EngineStatus);
+  $('v32Status').textContent=v32StatusSummaryText(v32EngineStatus);
+  if($('v32StatusDetail'))$('v32StatusDetail').textContent=v32StatusText(v32EngineStatus);
   const device=v32EngineStatus?.device||{},deviceType=typeof device==='string'?device:device.type;
   $('hardwareStatus').textContent=deviceType==='cuda'?`CUDA GPU 加速 · ${device.name||'NVIDIA'}`:'纯 CPU 模式';
   $('v32ReadyStatus').textContent=v32EngineStatus?.available
@@ -674,7 +703,7 @@ async function refreshRecent(){
   setLocalLoraOptions(loraResponse.items||[]);
   await refreshBatchHistory();
 }
-function setMode(){const remap=$('mode').value==='remap';$('musical').classList.toggle('hidden',remap);$('strictHint').classList.toggle('hidden',!remap);$('singleKeysetPicker').classList.toggle('hidden',remap);if(remap){$('exportMultiOsz').classList.add('hidden');$('exportMultiOsz').disabled=true;}$('bpm').disabled=remap||busy;$('offset').disabled=remap||busy;['tempoCandidates','halfBpm','doubleBpm','division','timingConfirmed','checkTiming','refitTiming','referenceTiming','applyTiming','audioShift','waveAlign','auditionOffset','auditionB','auditionApply'].forEach(id=>$(id).disabled=remap||busy);$('auditionA').textContent=remap?'试听原谱拍线':'试听当前拍线 A';$('generate').firstChild.textContent=remap?'严格重新定轨 ':'生成候选谱面 ';updateGenerationButtons();}
+function setMode(){const remap=$('mode').value==='remap';$('musical').classList.toggle('hidden',remap);$('strictHint').classList.toggle('hidden',!remap);$('singleMultiKeysetDrawer')?.classList.toggle('hidden',remap);$('singleKeysetPicker').classList.toggle('hidden',remap);if(remap){$('exportMultiOsz').classList.add('hidden');$('exportMultiOsz').disabled=true;}$('bpm').disabled=remap||busy;$('offset').disabled=remap||busy;['tempoCandidates','halfBpm','doubleBpm','division','timingConfirmed','checkTiming','refitTiming','referenceTiming','applyTiming','audioShift','waveAlign','auditionOffset','auditionB','auditionApply'].forEach(id=>$(id).disabled=remap||busy);$('auditionA').textContent=remap?'试听原谱拍线':'试听当前拍线 A';$('generate').firstChild.textContent=remap?'严格重新定轨 ':'生成谱面 ';updateGenerationButtons();}
 function updateGenerationButtons(){
   const blocked=busy||!state,remap=$('mode').value==='remap';
   const engine=$('singleEngine').value,issue=singleLoraIssue(engine),customPath=$('v32LoraPath').value.trim();
@@ -683,7 +712,7 @@ function updateGenerationButtons(){
   const needsFullAnalysis=!remap&&!v32Selected&&(!state?.analysis||fastTimingOnly());
   const needsV32TimingConfirmation=v32Selected&&$('v32TimingSource').value==='local_timing'
     &&state?.analysis?.tempo?.stable===false&&!$('timingConfirmed').checked;
-  $('generate').firstChild.textContent=remap?'严格重新定轨 ':sculpturalSelected?'生成全曲构型谱面 ':v32Selected?'生成 V32 谱面 ':'生成候选谱面 ';
+  $('generate').firstChild.textContent=remap?'严格重新定轨 ':sculpturalSelected?'生成全曲构型谱面 ':v32Selected?'生成 V32 谱面 ':'生成谱面 ';
   $('v32Panel').classList.toggle('hidden',!showV32Setup);
   $('sculpturalControls').classList.toggle('hidden',!sculpturalSelected||remap);
   $('another').classList.toggle('hidden',sculpturalSelected||remap);
@@ -712,6 +741,7 @@ function updateGenerationButtons(){
   $('regenerate').disabled=blocked||!!issue||needsFullAnalysis;
   $('sculpturalStyle').disabled=busy;
   renderMapperStyleCard('v32');
+  updateCfgConflictHint('v32');
   updateWorkflowGuide();
 }
 function setLocalLoraOptions(items){
@@ -966,6 +996,7 @@ function updateBatchControls(){
   $('batchTraditionalSettings').classList.toggle('hidden',engine!=='traditional'||!batchMode);
   $('batchDensityOut').textContent=$('batchDensity').value;
   renderMapperStyleCard('batch');
+  updateCfgConflictHint('batch');
   updateWorkflowGuide();
 }
 async function batchUnstableTimingTitles(items){

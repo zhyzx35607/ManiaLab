@@ -51,6 +51,9 @@ async function openV32Project(page, { canInstall = false, separationAvailable = 
 test('V32 controls submit the selected model and generation settings through the task queue', async ({ page }) => {
   const projectId = await openV32Project(page);
   await page.locator('#v32AdvancedControls > summary').click();
+  await page.locator('#v32ModelGroup > summary').click();
+  await page.locator('#v32TimingGroup > summary').click();
+  await page.locator('#v32PatternGroup > summary').click();
   await page.locator('#v32TimingSource').selectOption('local_timing');
   await expect(page.locator('#timingConfirmed')).not.toBeChecked();
   await expect(page.locator('#v32SafetyFilters')).not.toBeChecked();
@@ -67,6 +70,7 @@ test('V32 controls submit the selected model and generation settings through the
   await page.locator('#v32Density').selectOption('more-dense');
   await page.locator('#v32Difficulty').fill('6.2');
   await page.locator('#v32CfgScale').fill('1.4');
+  await page.locator('#singleMultiKeysetDrawer > summary').click();
   await page.locator('[name="singleKeyset"][value="7"]').check();
   await page.locator('#v32HoldRatio').fill('0.65');
   await page.locator('#v32Temperature').fill('1.3');
@@ -248,6 +252,7 @@ test('multi-key V32 candidates export together as one mapset', async ({ page }) 
       body: Buffer.from('PK\x03\x04'),
     });
   });
+  await page.locator('#singleMultiKeysetDrawer > summary').click();
   await page.locator('[name="singleKeyset"][value="7"]').check();
   await page.locator('#generate').click();
   await expect(page.locator('#exportMultiOsz')).toBeVisible();

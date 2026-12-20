@@ -183,6 +183,20 @@
                 <input id="batchHoldRatio" type="range" min="0" max=".85" step=".05" value=".3" />
               </label>
 
+              <div class="v32-native-controls mapper-style-block">
+                <label class="field">谱师风格（可选）
+                  <select id="batchMapperStyle">
+                    <option value="auto" selected>智能自动 · 跟随预设与曲风</option>
+                    <option value="mochineko">Mochineko · 公式标杆</option>
+                    <option value="syrion">Syrion- · 进阶放手（高协调 LN）</option>
+                    <option value="irone_osu">Irone OSU · 灵动多变（7K / 10K）</option>
+                    <option value="carpihat">Carpihat · 极致对称（高密 LN）</option>
+                  </select>
+                </label>
+                <div id="batchMapperCard" class="mapper-card" aria-live="polite"></div>
+                <p id="batchCfgConflictHint" class="muted compact warning-hint hidden" role="status"></p>
+              </div>
+
               <div class="batch-options">
                 <label class="field">统一谱师名<input id="batchScribe" type="text" maxlength="64" value="zhyzx35607" /></label>
                 <label class="field">版本后缀（可选）<input id="batchVersionSuffix" type="text" maxlength="48" placeholder="例如 stream-v1" /></label>
@@ -191,7 +205,7 @@
               <details id="batchAdvancedV32" class="pro-drawer">
                 <summary>高级参数与微调 <span>默认已调优，一般无需修改</span></summary>
                 <div class="details-body">
-                  <details class="advanced-group" open>
+                  <details id="batchGridGroup" class="advanced-group">
                     <summary>目标键型与拍内网格</summary>
                     <div class="advanced-group-body">
                   <div class="batch-options">
@@ -215,26 +229,14 @@
                     </div>
                   </details>
 
-                  <details class="advanced-group" open>
-                    <summary>V32 谱师与采音</summary>
+                  <details id="batchTimingGroup" class="advanced-group">
+                    <summary>测拍与采音增强</summary>
                     <div class="advanced-group-body">
-                      <div class="v32-native-controls mapper-style-block">
-                        <label class="field">谱师风格（可选）
-                          <select id="batchMapperStyle">
-                            <option value="auto" selected>智能自动 · 跟随预设与曲风</option>
-                            <option value="mochineko">Mochineko · 公式标杆</option>
-                            <option value="syrion">Syrion- · 进阶放手（高协调 LN）</option>
-                            <option value="irone_osu">Irone OSU · 灵动多变（7K / 10K）</option>
-                            <option value="carpihat">Carpihat · 极致对称（高密 LN）</option>
-                          </select>
-                        </label>
-                        <div id="batchMapperCard" class="mapper-card" aria-live="polite"></div>
-                      </div>
                   <div class="batch-options v32-native-controls">
-                    <label class="range-field">防漏音积极度 <output id="batchTimeshiftBiasOut">+0.4</output>
+                    <label class="range-field">采音灵敏度 <output id="batchTimeshiftBiasOut">+0.4</output>
                       <input id="batchTimeshiftBias" type="range" min="-0.5" max="1.5" step="0.1" value="0.4" />
                     </label>
-                    <label class="field">人声凸显喂耳<select id="batchVocalBoostMode">
+                    <label class="field">人声分离增强<select id="batchVocalBoostMode">
                       <option value="off">关闭</option>
                       <option value="dsp">轻量 DSP</option>
                       <option value="demucs" selected>Demucs 分离重混 · 推荐</option>
@@ -248,11 +250,11 @@
                     </div>
                   </details>
 
-                  <details class="advanced-group" open>
+                  <details id="batchPatternGroup" class="advanced-group">
                     <summary>键型与后处理</summary>
                     <div class="advanced-group-body">
                   <div class="batch-options">
-                    <label class="field">Torosu 密度<select id="batchTorosuDensity">
+                    <label class="field">转键密度<select id="batchTorosuDensity">
                       <option value="none">保持原密度</option>
                       <option value="dense" selected>dense</option>
                       <option value="more-dense">more-dense</option>
@@ -263,13 +265,13 @@
                       <option value="fln">FLN</option>
                       <option value="short_ln">Short-LN</option>
                     </select></label>
-                    <label class="field">CFG 引导强度<input id="batchCfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
-                    <label class="field">减胶囊<select id="batchAntiCapsuleMode">
+                    <label class="field">风格贴合度（CFG）<input id="batchCfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
+                    <label class="field">分散拥挤长条<select id="batchAntiCapsuleMode">
                       <option value="off" selected>关闭</option>
                       <option value="moderate">适度分散</option>
                       <option value="strong">强力分散</option>
                     </select></label>
-                    <label class="field">全曲记忆点<select id="batchMotifMode">
+                    <label class="field">副歌重复与镜像<select id="batchMotifMode">
                       <option value="off" selected>关闭</option>
                       <option value="mirror">复用与镜像 · 推荐</option>
                       <option value="repeat">严格复用</option>
@@ -298,8 +300,8 @@
                     <label class="check wide-check"><input id="batchSafetyFilters" type="checkbox" />屏蔽杂乱、混乱与非 FLN 反键</label>
                   </div>
 
-                  <label class="check v32-native-controls wide-check-block"><input id="batchStarLockEnabled" type="checkbox" />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
-                  <label class="check v32-native-controls wide-check-block"><input id="batchParagraphGuardEnabled" type="checkbox" />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
+                  <label class="check v32-native-controls wide-check-block"><input id="batchStarLockEnabled" type="checkbox" />自动补跑锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
+                  <label class="check v32-native-controls wide-check-block"><input id="batchParagraphGuardEnabled" type="checkbox" />前奏密度保护：检测前奏密度倒挂，微调不超过 ±0.5★</label>
                   <label class="check batch-timing-confirm"><input id="batchLeakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
                     </div>
                   </details>
@@ -781,14 +783,17 @@
               <button type="button" data-key="9">9K</button>
               <button type="button" data-key="10" class="active">10K</button>
             </div>
-            <fieldset id="singleKeysetPicker" class="keyset-picker">
-              <legend>多键数同时导出（可多选，例如同时出 7K + 10K）</legend>
-              <label><input type="checkbox" name="singleKeyset" value="6" />6K</label>
-              <label><input type="checkbox" name="singleKeyset" value="7" />7K</label>
-              <label><input type="checkbox" name="singleKeyset" value="8" />8K</label>
-              <label><input type="checkbox" name="singleKeyset" value="9" />9K</label>
-              <label><input type="checkbox" name="singleKeyset" value="10" checked />10K</label>
-            </fieldset>
+            <details id="singleMultiKeysetDrawer" class="inline-multi-keys">
+              <summary>同时导出多个键数（可选）</summary>
+              <fieldset id="singleKeysetPicker" class="keyset-picker">
+                <legend>勾选要一起导出的键数（例如 7K + 10K）</legend>
+                <label><input type="checkbox" name="singleKeyset" value="6" />6K</label>
+                <label><input type="checkbox" name="singleKeyset" value="7" />7K</label>
+                <label><input type="checkbox" name="singleKeyset" value="8" />8K</label>
+                <label><input type="checkbox" name="singleKeyset" value="9" />9K</label>
+                <label><input type="checkbox" name="singleKeyset" value="10" checked />10K</label>
+              </fieldset>
+            </details>
             <button id="exportMultiOsz" class="secondary full hidden" type="button" disabled>导出本次多难度谱集（.osz）</button>
           </div>
 
@@ -884,12 +889,26 @@
               </label>
               <p id="v32ComposerHint" class="muted compact v32-native-controls">V32 保留原生排键，并按音乐段落调整难度与编排。</p>
 
+              <div class="v32-native-controls mapper-style-block">
+                <label class="field">谱师风格（可选）
+                  <select id="v32MapperStyle">
+                    <option value="auto" selected>智能自动 · 跟随预设与曲风</option>
+                    <option value="mochineko">Mochineko · 公式标杆</option>
+                    <option value="syrion">Syrion- · 进阶放手（高协调 LN）</option>
+                    <option value="irone_osu">Irone OSU · 灵动多变（7K / 10K）</option>
+                    <option value="carpihat">Carpihat · 极致对称（高密 LN）</option>
+                  </select>
+                </label>
+                <div id="v32MapperCard" class="mapper-card" aria-live="polite"></div>
+                <p id="v32CfgConflictHint" class="muted compact warning-hint hidden" role="status"></p>
+              </div>
+
               <p id="v32TimingHint" class="muted compact hidden" role="status">自动 Timing 未通过稳定性检查；校准 BPM / Offset，或勾选下方确认后再生成。</p>
 
               <details id="v32AdvancedControls" class="pro-drawer">
-                <summary>高级参数与微调 <span>默认已调优防漏音与放手</span></summary>
+                <summary>高级参数与微调 <span>默认已调优，一般无需修改</span></summary>
                 <div class="details-body">
-                  <details class="advanced-group" open>
+                  <details id="v32ModelGroup" class="advanced-group">
                     <summary>模型与转键</summary>
                     <div class="advanced-group-body">
                   <div class="v32-options">
@@ -901,29 +920,17 @@
                       <option value="7k_to_torosu" selected>7K → 目标键数</option>
                       <option value="native">原生目标键数</option>
                     </select></label>
-                    <label class="field">Torosu 密度<select id="v32Density">
+                    <label class="field">转键密度<select id="v32Density">
                       <option value="dense" selected>dense</option>
                       <option value="none">不调整</option>
                       <option value="more-dense">more-dense</option>
                     </select></label>
-                    <label class="field">CFG 引导强度<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
-                  </div>
-                  <div class="v32-native-controls mapper-style-block">
-                    <label class="field">谱师风格（可选）
-                      <select id="v32MapperStyle">
-                        <option value="auto" selected>智能自动 · 跟随预设与曲风</option>
-                        <option value="mochineko">Mochineko · 公式标杆</option>
-                        <option value="syrion">Syrion- · 进阶放手（高协调 LN）</option>
-                        <option value="irone_osu">Irone OSU · 灵动多变（7K / 10K）</option>
-                        <option value="carpihat">Carpihat · 极致对称（高密 LN）</option>
-                      </select>
-                    </label>
-                    <div id="v32MapperCard" class="mapper-card" aria-live="polite"></div>
+                    <label class="field">风格贴合度（CFG）<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
                   </div>
                     </div>
                   </details>
 
-                  <details class="advanced-group" open>
+                  <details id="v32TimingGroup" class="advanced-group">
                     <summary>测拍与采音增强</summary>
                     <div class="advanced-group-body">
                   <label class="field v32-native-controls">测拍来源<select id="v32TimingSource" aria-describedby="v32TimingHint">
@@ -932,10 +939,10 @@
                   </select></label>
 
                   <div class="batch-options v32-native-controls">
-                    <label class="range-field">防漏音积极度 <output id="v32TimeshiftBiasOut">+0.4</output>
+                    <label class="range-field">采音灵敏度 <output id="v32TimeshiftBiasOut">+0.4</output>
                       <input id="v32TimeshiftBias" type="range" min="-0.5" max="1.5" step="0.1" value="0.4" />
                     </label>
-                    <label class="field">人声凸显喂耳<select id="v32VocalBoostMode">
+                    <label class="field">人声分离增强<select id="v32VocalBoostMode">
                       <option value="off">关闭</option>
                       <option value="dsp">轻量 DSP</option>
                       <option value="demucs" selected>Demucs 分离重混 · 推荐</option>
@@ -949,7 +956,7 @@
                     </div>
                   </details>
 
-                  <details class="advanced-group" open>
+                  <details id="v32PatternGroup" class="advanced-group">
                     <summary>原生键型与后处理</summary>
                     <div class="advanced-group-body">
                   <div class="v32-options v32-native-controls">
@@ -974,7 +981,7 @@
                     <label class="check wide-check"><input id="v32SafetyFilters" type="checkbox" />屏蔽杂乱、混乱与非 FLN 反键</label>
                   </div>
 
-                  <label class="range-field">轨道温度 <output id="v32TemperatureOut">1.0</output>
+                  <label class="range-field">轨道随机度 <output id="v32TemperatureOut">1.0</output>
                     <input id="v32Temperature" type="range" min=".1" max="2" step=".1" value="1" />
                   </label>
                   <label class="field">LN 形态<select id="v32LnMode">
@@ -984,12 +991,12 @@
                   </select></label>
 
                   <div class="batch-options v32-post-options">
-                    <label class="field">减胶囊<select id="antiCapsuleMode">
+                    <label class="field">分散拥挤长条<select id="antiCapsuleMode">
                       <option value="off" selected>关闭</option>
                       <option value="moderate">适度分散</option>
                       <option value="strong">强力分散</option>
                     </select></label>
-                    <label class="field">全曲记忆点<select id="motifMode">
+                    <label class="field">副歌重复与镜像<select id="motifMode">
                       <option value="off" selected>关闭</option>
                       <option value="mirror">复用与镜像 · 推荐</option>
                       <option value="repeat">严格复用</option>
@@ -997,8 +1004,8 @@
                   </div>
 
                   <label class="check wide-check-block"><input id="leakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
-                  <label class="check v32-native-controls wide-check-block"><input id="starLockEnabled" type="checkbox" />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
-                  <label class="check v32-native-controls wide-check-block"><input id="paragraphGuardEnabled" type="checkbox" />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
+                  <label class="check v32-native-controls wide-check-block"><input id="starLockEnabled" type="checkbox" />自动补跑锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
+                  <label class="check v32-native-controls wide-check-block"><input id="paragraphGuardEnabled" type="checkbox" />前奏密度保护：检测前奏密度倒挂，微调不超过 ±0.5★</label>
                     </div>
                   </details>
 
@@ -1016,11 +1023,14 @@
                 </div>
               </details>
             </div>
-            <p id="v32Status" class="v32-status" role="status">检查 V32 引擎状态…</p>
+            <details id="v32StatusDrawer" class="v32-status-drawer">
+              <summary><span id="v32Status" class="v32-status" role="status">检查 V32 引擎状态…</span></summary>
+              <p id="v32StatusDetail" class="v32-status-detail"></p>
+            </details>
           </details>
 
-          <button id="generate" class="secondary full" type="button" disabled>
-            生成候选谱面 <span>↗</span>
+          <button id="generate" class="primary full" type="button" disabled>
+            生成谱面 <span>↗</span>
           </button>
           <button id="another" class="quiet full" type="button" disabled>换一个随机布局 · 新种子</button>
 
@@ -1033,7 +1043,7 @@
               <option value="classic">alpha.3 多次逐排分配</option>
             </select></label>
             <label class="check"><input id="torosuKeepJacks" type="checkbox" checked />保留重复叠键</label>
-            <label class="field">Torosu 密度<select id="torosuLegacyDensity">
+            <label class="field">转键密度<select id="torosuLegacyDensity">
               <option value="none">保持原密度</option>
               <option value="dense">dense</option>
               <option value="more-dense">more-dense</option>

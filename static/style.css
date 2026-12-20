@@ -1133,6 +1133,36 @@ summary span {
   background: var(--accent);
 }
 
+.inline-multi-keys {
+  margin-top: 8px;
+  padding: 5px 8px;
+  border: 1px dashed #d3dfe9;
+  border-radius: 7px;
+  background: #ffffff;
+}
+
+.inline-multi-keys > summary {
+  font-size: 11px;
+  font-weight: 550;
+  color: #4b6175;
+  cursor: pointer;
+}
+
+.inline-multi-keys .keyset-picker {
+  margin: 7px 0 2px;
+}
+
+.warning-hint {
+  margin: 7px 0 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-text);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .keyset-picker {
   display: flex;
   flex-wrap: wrap;
@@ -1282,12 +1312,67 @@ summary span {
   margin-top: 3px;
 }
 
-.v32-status {
+.v32-status-drawer {
   margin: 10px 0 0;
-  padding: 7px 9px;
   border: 1px solid #d9e7e3;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.85);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.v32-status-drawer > summary {
+  padding: 6px 9px;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.v32-status-drawer > summary:before,
+.v32-status-drawer[open] > summary:before {
+  content: none;
+  margin-right: 0;
+}
+
+.v32-status-drawer > summary::-webkit-details-marker {
+  display: none;
+}
+
+.v32-status-drawer > summary::after {
+  content: '详情';
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: #5b756f;
+}
+
+.v32-status-drawer[open] > summary::after {
+  content: '收起';
+}
+
+.v32-status-drawer > summary .v32-status {
+  float: none;
+  flex: 1 1 0;
+  width: 0;
+  margin: 0;
+  padding: 0;
+  color: #4b615d;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.v32-status-detail {
+  margin: 0;
+  padding: 6px 9px 8px;
+  border-top: 1px solid #e4efeb;
   color: #4b615d;
   font-size: 10px;
   line-height: 1.55;

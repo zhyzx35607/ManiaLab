@@ -31,6 +31,7 @@ test('V32 custom tuning remains generatable and legacy controls are isolated', a
   await expect(page.locator('#singleTraditionalSettings')).toBeHidden();
   await page.locator('.v32-panel').evaluate(element => { element.open = true; });
   await page.locator('#v32AdvancedControls > summary').click();
+  await page.locator('#v32ModelGroup > summary').click();
   await page.locator('#v32Density').selectOption('more-dense');
   await page.locator('#v32Difficulty').fill('6.2');
   let submitted;
