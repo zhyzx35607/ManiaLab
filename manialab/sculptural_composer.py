@@ -3522,7 +3522,7 @@ def rearrange_v32_notes_sculptural(
     exact-percentage quota), while ``0.0`` produces clean rice when
     ``preserve_fln`` is False.
     """
-    del division  # V32 exact timestamps are preserved verbatim without re-quantizing.
+    grid_div = max(1, int(division)) if isinstance(division, int) and division > 0 else 12
     import bisect
 
     if style not in ("legato_release", "ranked_peak"):
@@ -3699,6 +3699,33 @@ def rearrange_v32_notes_sculptural(
                 break
         return sec_cap
 
+    def _grid_error(t_ms: int) -> float:
+        chosen_off, chosen_raw = redlines[0]
+        for off, bms in redlines:
+            if off <= t_ms + 1e-6:
+                chosen_off, chosen_raw = off, bms
+            else:
+                break
+        tick = chosen_raw / float(grid_div)
+        return abs((t_ms - chosen_off + tick / 2.0) % tick - tick / 2.0)
+
+    def _snap_to_local_grid(t_ms: int, *, min_ms: int, max_ms: int, fallback: int) -> int:
+        if max_ms < min_ms:
+            return fallback
+        chosen_off, chosen_raw = redlines[0]
+        for off, bms in redlines:
+            if off <= t_ms + 1e-6:
+                chosen_off, chosen_raw = off, bms
+            else:
+                break
+        tick = chosen_raw / float(grid_div)
+        base_k = round((t_ms - chosen_off) / tick)
+        for delta in (0, -1, 1, -2, 2, -3, 3):
+            cand = round(chosen_off + (base_k + delta) * tick)
+            if min_ms <= cand <= max_ms and _grid_error(cand) <= 0.501:
+                return cand
+        return fallback
+
     def breathe_elastic_end(
         start_ms: int,
         raw_dur_ms: int,
@@ -3709,14 +3736,22 @@ def rearrange_v32_notes_sculptural(
         is_first_in_chord: bool,
         slot_mod_4: int,
     ) -> int:
-        """Preserve V32's crisp 0.25b-0.5b elastic snaps & airy 1b-2.5b anchors without walls."""
+        """Preserve V32's crisp 0.25b-0.5b elastic snaps & airy 1b-2.5b anchors strictly on-grid."""
         if raw_dur_ms < 90:
             return start_ms
         sec_cap = sec_cap_for(start_ms)
         raw_dur_b = raw_dur_ms / work_beat_ms
         if raw_dur_b < 0.48:
-            snapped = max(92, round(raw_dur_b * 4.0) * round(work_beat_ms * 0.25))
-            return min(sec_cap, start_ms + snapped)
+            raw_end = start_ms + raw_dur_ms
+            if raw_end <= sec_cap and _grid_error(raw_end) <= 0.501:
+                return raw_end
+            snapped = round(raw_dur_b * 4.0) * (work_beat_ms * 0.25)
+            return _snap_to_local_grid(
+                round(start_ms + snapped),
+                min_ms=start_ms + 90,
+                max_ms=sec_cap,
+                fallback=start_ms,
+            )
         if role in ("quiet_intro", "outro", "verse", "pre_chorus"):
             cap_b = 2.0
         elif role == "interlude":
@@ -3739,9 +3774,15 @@ def rearrange_v32_notes_sculptural(
             i0 = bisect.bisect_left(event_times, lo)
             i1 = bisect.bisect_right(event_times, hi)
             if i0 < i1:
-                candidates = event_times[i0:i1]
-                return min(candidates, key=lambda t: (abs(t - desired_end), -t))
-        return desired_end if (desired_end - start_ms) >= 92 else start_ms
+                candidates = [t for t in event_times[i0:i1] if _grid_error(t) <= 0.501]
+                if candidates:
+                    return min(candidates, key=lambda t: (abs(t - desired_end), -t))
+        return _snap_to_local_grid(
+            desired_end,
+            min_ms=start_ms + 90,
+            max_ms=sec_cap,
+            fallback=start_ms,
+        )
 
     def snap_release_on_hit(start_ms: int, raw_end_ms: int, work_beat_ms: float, *, max_beats: float, allow_extend: bool) -> int:
         min_hold_ms = max(92, round((0.25 if style == "ranked_peak" else 0.45) * work_beat_ms))

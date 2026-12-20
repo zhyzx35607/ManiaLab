@@ -1051,6 +1051,11 @@ def test_rearrange_v32_preserves_elastic_mother_and_lifts_final_chorus():
         target_ln_ratio=None,
     )
     assert validate(out7, 7)["valid"] is True
+    assert grid_report(
+        out7,
+        {"bpm": 144.0, "offset": 0.0, "division": 12},
+        timing_points=tps,
+    )["off_grid"] == 0
     assert rep7["choreography_version"] == "v2_bold_multikey"
     assert rep7["preserve_mother_elasticity"] is True
     assert rep7["elastic_short_ln_count"] > 0
