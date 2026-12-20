@@ -310,8 +310,11 @@ function renderSingleTimingSource(){
   const isV32=isV32Engine($('singleEngine').value);
   const unstable=state?.analysis?.tempo?.stable===false;
   $('v32TimingHint').classList.toggle('hidden',!isV32||source.value!=='local_timing'||!unstable);
-  confirmed.closest('label')?.classList.toggle('hidden',isV32);
-  $('timingConfirmText').textContent='我已试听并确认当前拍线';
+  const showConfirmation=!isV32||(source.value==='local_timing'&&unstable);
+  confirmed.closest('label')?.classList.toggle('hidden',!showConfirmation);
+  $('timingConfirmText').textContent=isV32
+    ?'允许 V32 按当前 BPM / Offset 继续（自动 Timing 不稳定）'
+    :'我已试听并确认当前拍线';
 }
 function effectiveV32Cfg(prefix,keyStyle,mapperStyle=$(`${prefix}MapperStyle`)?.value||'auto'){
   const id=prefix==='v32'?'v32CfgScale':'batchCfgScale';
@@ -678,6 +681,8 @@ function updateGenerationButtons(){
   const v32Selected=isV32Engine(engine),sculpturalSelected=engine==='sculptural';
   const showV32Setup=v32Selected||(!remap&&engine==='traditional'&&!v32GenerateAvailable&&!!v32EngineStatus?.install_available);
   const needsFullAnalysis=!remap&&!v32Selected&&(!state?.analysis||fastTimingOnly());
+  const needsV32TimingConfirmation=v32Selected&&$('v32TimingSource').value==='local_timing'
+    &&state?.analysis?.tempo?.stable===false&&!$('timingConfirmed').checked;
   $('generate').firstChild.textContent=remap?'严格重新定轨 ':sculpturalSelected?'生成全曲构型谱面 ':v32Selected?'生成 V32 谱面 ':'生成候选谱面 ';
   $('v32Panel').classList.toggle('hidden',!showV32Setup);
   $('sculpturalControls').classList.toggle('hidden',!sculpturalSelected||remap);
@@ -698,7 +703,8 @@ function updateGenerationButtons(){
   $('v32ForceLoraDescriptors').closest('label')?.classList.toggle('hidden',!showSingleLoraDescriptorOverride);
   $('v32LoraDescriptorHint').classList.toggle('hidden',!showSingleLoraDescriptorOverride);
   $('verifySingleLora').disabled=busy||!customPath||!v32Selected||pendingLoraChecks.has(customPath);
-  $('generate').disabled=blocked||!!issue||needsFullAnalysis||(!remap&&v32Selected&&!v32GenerateAvailable);
+  $('generate').disabled=blocked||!!issue||needsFullAnalysis||needsV32TimingConfirmation
+    ||(!remap&&v32Selected&&!v32GenerateAvailable);
   $('another').disabled=$('generate').disabled;
   $('regenerate').disabled=blocked||!!issue||needsFullAnalysis;
   $('sculpturalStyle').disabled=busy;
@@ -813,7 +819,7 @@ function updateAnalysisControls(){
     ?sculptural?'补跑完整采音':'补跑完整传统采音'
     :sculptural?'运行完整采音（全曲构型）':'运行完整传统采音';
   $('batchFastTimingNote').textContent=fast
-    ?'V32 只需估计每首歌的 BPM / Offset。'
+    ?'V32 第一步只估计 BPM / Offset 与波形，不运行 Basic Pitch；若拍线不稳定会要求校准或明确确认后才生成。'
     :sculptural?'全曲构型会逐首运行完整采音，再按所选风格生成。':'本地 CPU 会为每首歌运行完整采音。';
   $('batchAnalyze').textContent=fast?'导入并开始批量极速测拍线':'导入并开始批量完整采音';
   $('batchCompleteAnalysis').textContent=sculptural?'为这些歌曲补跑完整采音':'为这些歌曲补跑完整传统采音';
@@ -923,16 +929,18 @@ function updateBatchControls(){
     ?`下载已完成合集（${generated.length} 首 .osz）`:'下载合集包（单个 .osz）';
   $('batchDownloadAll').textContent=generating
     ?`下载已完成独立谱包（${generated.length} 首 ZIP）`:'下载独立谱包（ZIP）';
-  const usesReferenceTiming=!v32Selected;
+  const usesReferenceTiming=!v32Selected||$('batchTimingSource').value==='local_timing';
   setV32OnlyOptionVisibility('batchTimingConfirmed',usesReferenceTiming);
   $('batchTimingConfirmText').textContent='允许每首歌按当前 BPM / Offset 继续，即使自动 Timing 不稳定';
   const timingHint=$('batchTimingConfirmHint');
   timingHint.classList.remove('hidden');
   timingHint.textContent=usesReferenceTiming
-    ?sculpturalSelected?'全曲构型按每首歌自己的本地 BPM / Offset 生成；自动 Timing 不稳定时可勾选上方选项继续。':'每首歌使用自己的 BPM / Offset；自动 Timing 不稳定时可勾选上方选项继续。'
+    ?sculpturalSelected?'全曲构型按每首歌自己的本地 BPM / Offset 生成；自动 Timing 不稳定时可勾选上方选项继续。'
+      :v32Selected?'V32 使用快速测拍结果；若自动 Timing 不稳定，请校准，或勾选上方确认后生成。'
+        :'每首歌使用自己的 BPM / Offset；自动 Timing 不稳定时可勾选上方选项继续。'
     :$('batchTimingSource').value==='v32_super'
       ?'使用 V32 超级测拍；生成后仍可在单曲项目中编辑 BPM / Offset 或粘贴参考 Timing。'
-      :'本地拍线如有波动仍可统一生成；可在单曲项目中编辑 BPM / Offset 或粘贴参考 Timing。';
+      :'使用 V32 本地 Timing；若稳定性提示出现，请校准 BPM / Offset，或勾选上方确认后生成。';
   $('batchMetadataEnrich').disabled=busy;
   $('batchStrategy').closest('.field').classList.toggle('hidden',!v32Selected);
   $('batchCfgScale').closest('.field').classList.toggle('hidden',!v32Selected);
@@ -1450,7 +1458,7 @@ async function runBatchGeneration(){
     leak_radar:$('batchLeakRadar').checked,
     lora_path:loraPath,
     scribe:$('batchScribe').value.trim(),version_suffix:$('batchVersionSuffix').value.trim(),
-    timing_confirmed:!isV32Engine(engine)&&$('batchTimingConfirmed').checked};
+    timing_confirmed:$('batchTimingConfirmed').checked};
   readyBatchProjectIds=new Set(payload.projects);
   batchGenerationAttemptIds=new Set(payload.projects);
   batchAttemptJobId=null;
@@ -1462,7 +1470,8 @@ async function runBatchGeneration(){
   batchGenerationSubmitting=true;batchCancelRequested=false;
   setBusy(true);$('jobText').textContent='正在准备批量生成…';$('progress').value=0;
   try{
-    const unstable=!isV32Engine(engine)&&!payload.timing_confirmed?await batchUnstableTimingTitles(ready):[];
+    const localTimingUsed=!isV32Engine(engine)||payload.timing_source==='local_timing';
+    const unstable=localTimingUsed&&!payload.timing_confirmed?await batchUnstableTimingTitles(ready):[];
     if(batchCancelRequested){msg('批量生成已取消，分析结果保留。');return 'cancelled';}
     if(unstable.length&&!payload.timing_confirmed)
       throw Error(`以下 ${unstable.length} 首歌曲的自动 Timing 未通过稳定性检查：${unstable.join('；')}。这项判断按每首歌的拍点证据计算，与导入数量无关。检查并试听后，或勾选“允许每首歌按当前 BPM / Offset 继续，即使自动 Timing 不稳定”再统一生成。`);
@@ -1517,7 +1526,7 @@ async function generate(region){
       ...v32UiOptions('v32'),
       lora_path:$('v32LoraPath').value.trim()||$('v32LoraSelect').value||null,
       metadata:{creator:$('singleScribe').value.trim()||'zhyzx35607',version_suffix:$('singleVersionSuffix').value.trim()},
-      timing_confirmed:false,
+      timing_confirmed:$('timingConfirmed').checked,
     });
     trackMultiExportCandidates(beforeIds,keysets);
     return result;
