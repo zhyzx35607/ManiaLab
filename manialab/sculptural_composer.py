@@ -936,12 +936,200 @@ def _detect_legato_archetype(cues: dict[int, dict]) -> str:
     return "dramatic_ballad"
 
 
+def _has_musical_candidates(analysis: dict | None) -> bool:
+    if not isinstance(analysis, dict):
+        return False
+    return any(isinstance(c, dict) for c in (analysis.get("candidates") or ()))
+
+
+def _extract_section_acoustic_profile(
+    sec_cands: list[dict],
+    dur_s: float,
+    *,
+    work_beat_ms: float,
+    audio_shift_ms: float = 0.0,
+) -> dict:
+    """Summarize stem balance and real sustain proportion for one section."""
+    safe_dur = max(1.0, float(dur_s))
+    safe_wb = max(1.0, float(work_beat_ms))
+    mix_mode = _is_mix_only(sec_cands) if sec_cands else False
+    vc: Counter[str] = Counter()
+    pitched_total = 0
+    sustained_total = 0
+    for c in sec_cands:
+        voice = str(c.get("voice") or "other")
+        vc[voice] += 1
+        st = _safe_float(c.get("strength"), 0.0)
+        start_ms = _safe_float(c.get("start"), 0.0) - audio_shift_ms
+        end_ms = _safe_float(c.get("end"), start_ms + audio_shift_ms) - audio_shift_ms
+        dur_wb = max(0.0, (end_ms - start_ms) / safe_wb)
+        is_pitched_stem = (
+            (mix_mode and not _is_mix_transient(c) and st >= 0.42)
+            or (voice in ("vocals", "piano", "guitar", "bass") and st >= 0.36)
+        )
+        if is_pitched_stem:
+            pitched_total += 1
+            if dur_wb >= 0.75:
+                sustained_total += 1
+    vocal_rate = vc["vocals"] / safe_dur
+    drum_rate = (
+        sum(1 for c in sec_cands if _is_mix_transient(c)) / safe_dur
+        if mix_mode
+        else vc["drums"] / safe_dur
+    )
+    piano_rate = vc["piano"] / safe_dur
+    guitar_rate = vc["guitar"] / safe_dur
+    bass_rate = vc["bass"] / safe_dur
+    mel_rate = (
+        sum(1 for c in sec_cands if not _is_mix_transient(c)) / safe_dur
+        if mix_mode
+        else (vc["piano"] + vc["guitar"] + vc["other"]) / safe_dur
+    )
+    return {
+        "mix_mode": mix_mode,
+        "vocal_rate": round(vocal_rate, 3),
+        "drum_rate": round(drum_rate, 3),
+        "piano_rate": round(piano_rate, 3),
+        "guitar_rate": round(guitar_rate, 3),
+        "bass_rate": round(bass_rate, 3),
+        "mel_rate": round(mel_rate, 3),
+        "total_rate": round(len(sec_cands) / safe_dur, 3),
+        "sustain_ratio": round(sustained_total / max(1, pitched_total), 3) if pitched_total else 0.0,
+    }
+
+
+def _choose_section_style(role: str, profile: dict | None, *, keys: int) -> str:
+    """Choose a distinct, music-driven section choreography vocabulary."""
+    del keys  # All styles adapt ergonomically to 6-10K in lane generation.
+    prof = profile or {}
+    vocal_rate = _safe_float(prof.get("vocal_rate"), 0.0)
+    drum_rate = _safe_float(prof.get("drum_rate"), 0.0)
+    piano_rate = _safe_float(prof.get("piano_rate"), 0.0)
+    guitar_rate = _safe_float(prof.get("guitar_rate"), 0.0)
+    sustain_ratio = _safe_float(prof.get("sustain_ratio"), 0.0)
+    hold_ratio = _safe_float(prof.get("hold_ratio"), sustain_ratio)
+    has_stems = bool(prof.get("has_stems", False))
+
+    if role in ("quiet_intro", "outro"):
+        return "sparse_melody"
+    if role == "pre_chorus":
+        return "build_up"
+    if role == "interlude":
+        if has_stems:
+            if piano_rate >= 0.45 and piano_rate >= guitar_rate * 1.15:
+                return "piano_arp"
+            if guitar_rate >= 0.45 and guitar_rate >= piano_rate * 0.9:
+                return "guitar_fingerpick_flow"
+            if drum_rate >= 0.55 and sustain_ratio < 0.40:
+                return "light_split_pulse"
+            return "sparse_melody"
+        return "gentle_duo_hold" if hold_ratio >= 0.42 else "sparse_melody"
+    if role == "verse":
+        if has_stems:
+            if sustain_ratio >= 0.48 and (vocal_rate >= 0.55 or piano_rate >= 0.55) and drum_rate < 0.65:
+                return "gentle_duo_hold"
+            if guitar_rate >= 0.45 and guitar_rate >= drum_rate * 0.75:
+                return "guitar_fingerpick_flow"
+            if drum_rate >= 0.55 and drum_rate >= guitar_rate * 1.1:
+                return "light_split_pulse"
+            return "sparse_ballad_rice"
+        # Chart-only fallback (fast_timing_only / no Demucs candidates)
+        if hold_ratio >= 0.50:
+            return "gentle_duo_hold"
+        if _safe_float(prof.get("density"), 0.0) >= 4.2:
+            return "light_split_pulse"
+        return "sparse_ballad_rice"
+    if has_stems and drum_rate >= 1.1 and sustain_ratio < 0.35 and drum_rate >= max(0.3, vocal_rate * 0.85):
+        return "hybrid_release"
+    return "sculptural_release"
+
+
+def _non_chorus_lane_prefs(
+    sec_style: str,
+    *,
+    keys: int,
+    left_list: list[int],
+    right_list: list[int],
+    center: int,
+    flip: bool,
+    local_slot: int,
+    ev_idx: int,
+    mel_cursor: int,
+    is_harmonic_db: bool,
+    sec_progress: float = 0.0,
+) -> list[int]:
+    """Generate light, musical, non-chorus lane choreography for 6-10K."""
+    bass_h = left_list if not flip else right_list
+    mel_h = right_list if not flip else left_list
+    inner_lo = 1 if keys >= 7 else 0
+    inner_hi = keys - 2 if keys >= 7 else keys - 1
+    inner_span = max(1, inner_hi - inner_lo + 1)
+
+    if sec_style == "sparse_melody":
+        # Airy pitch-guided single melody near center/inner lanes — no outer pinky walls!
+        lead = max(inner_lo, min(inner_hi, mel_cursor))
+        if ev_idx % 2 == 1 and lead == mel_cursor:
+            lead = inner_lo + ((lead - inner_lo + (1 if not flip else -1)) % inner_span)
+        alt_h = left_list if lead > center else right_list
+        alt = alt_h[len(alt_h) // 2]
+        return [lead, alt, center]
+    if sec_style == "guitar_fingerpick_flow":
+        # Smooth adjacent rolling fingerpick contour (0-1-2-1) + warm opposite-hand root anchor.
+        pick_hand = mel_h if (local_slot < 4 or keys <= 6) else bass_h
+        walk = pick_hand[-3:] if len(pick_hand) >= 3 else pick_hand
+        if flip:
+            walk = list(reversed(walk))
+        cycle = walk + (list(reversed(walk[1:-1])) if len(walk) >= 3 else [])
+        lead = cycle[local_slot % max(1, len(cycle))]
+        opp_hand = bass_h if pick_hand is mel_h else mel_h
+        root = opp_hand[0 if not flip else -1] if is_harmonic_db or local_slot in (0, 4) else opp_hand[len(opp_hand) // 2]
+        adj = walk[(local_slot + 1) % max(1, len(walk))]
+        return [lead, root, adj]
+    if sec_style == "light_split_pulse":
+        # Crisp alternating left/right groove with balanced inner-to-mid motion.
+        l_mid = left_list[min(len(left_list) - 1, max(0, len(left_list) - 1 - (local_slot % len(left_list))))]
+        r_mid = right_list[local_slot % len(right_list)]
+        first, second = (l_mid, r_mid) if ((ev_idx + local_slot) % 2 == 0) ^ flip else (r_mid, l_mid)
+        return [first, second, center]
+    if sec_style == "gentle_duo_hold":
+        # Calm poetic bass-anchor + smooth opposite-hand singing melody (strictly lighter than chorus).
+        bass_l = bass_h[0 if not flip else -1] if is_harmonic_db else bass_h[-1 if not flip else 0]
+        walk_len = max(1, len(mel_h))
+        osc = list(range(walk_len)) + list(range(walk_len - 2, 0, -1))
+        mel_l = mel_h[osc[local_slot % len(osc)]]
+        return [mel_l, bass_l, mel_h[(osc[local_slot % len(osc)] + 1) % walk_len]]
+    if sec_style == "build_up":
+        # Pre-chorus tension ramp: start inward near center, expand gradually outward toward chorus drop.
+        max_spread = max(1, keys // 2)
+        spread = max(1, min(max_spread, 1 + int(round(sec_progress * (max_spread - 1)))))
+        lw = max(0, center - spread)
+        rw = min(keys - 1, center + spread)
+        first, second = (lw, rw) if (ev_idx % 2 == 0) ^ flip else (rw, lw)
+        return [first, second, center, max(0, min(keys - 1, (center - 1) if first > center else (center + 1)))]
+    if sec_style == "piano_arp":
+        walk = [i for i in range(inner_lo, inner_hi + 1)]
+        cycle = walk + list(reversed(walk[1:-1])) if len(walk) >= 3 else walk
+        if flip:
+            cycle = list(reversed(cycle))
+        lead = cycle[local_slot % max(1, len(cycle))]
+        opp = left_list[0] if lead > center else right_list[-1]
+        return [lead, opp, cycle[(local_slot + 1) % max(1, len(cycle))]]
+    # sparse_ballad_rice (default gentle verse): clean light inner-mid alternation!
+    l_pool = [l for l in left_list if inner_lo <= l <= inner_hi] or left_list
+    r_pool = [l for l in right_list if inner_lo <= l <= inner_hi] or right_list
+    la = l_pool[local_slot % len(l_pool)]
+    ra = r_pool[(local_slot + (1 if flip else 0)) % len(r_pool)]
+    first, second = (la, ra) if (ev_idx % 2 == 0) ^ flip else (ra, la)
+    return [first, second, center]
+
+
 def _choose_bar_idiom(
     bar_cues: list[dict],
     *,
     keys: int,
     archetype: str,
     role: str,
+    sec_style: str = "sculptural_release",
     prev_idiom: str | None,
     prev2_idiom: str | None,
     motif_key: tuple[str, int],
@@ -979,6 +1167,11 @@ def _choose_bar_idiom(
         1.45 * drum_cnt + 0.55 * min(vocal_cnt, 6)
         + (2.2 if archetype == "guitar_folk" else 0.9)
     )
+    if sec_style == "hybrid_release" or (is_ch and drum_cnt >= max(2, vocal_cnt)):
+        scores["hybrid_pulse"] = (
+            1.75 * drum_cnt + 0.5 * vocal_cnt
+            + (3.4 if sec_style == "hybrid_release" else 1.2)
+        )
     if keys >= 8:
         # Authentic outer pinky/ring independence shines on 8K/9K/10K (strongest on 10K!)
         scores["pinky_indep"] = (
@@ -1019,6 +1212,228 @@ def _choose_bar_idiom(
     if is_ch:
         motif_memory[motif_key] = chosen
     return chosen
+
+
+def _build_stem_evidence_index(
+    analysis: dict | None,
+    event_times: list[int],
+    *,
+    local_clock,
+    audio_shift_ms: float,
+) -> tuple[dict[int, dict], list[int], set[int], str]:
+    """Index real audio candidates onto event timestamps, phrase breaks, and pickups."""
+    import bisect
+
+    if not _has_musical_candidates(analysis):
+        return {}, [], set(), "dramatic_ballad"
+
+    raw_cands = [
+        c for c in (analysis.get("candidates") or ())
+        if isinstance(c, dict) and _safe_float(c.get("strength"), 0.0) >= 0.28
+    ]
+    if not raw_cands:
+        return {}, [], set(), "dramatic_ballad"
+
+    mix_mode = _is_mix_only(raw_cands)
+    timed_cands: list[tuple[float, float, str, float, float | None, bool]] = []
+    for c in raw_cands:
+        s_ms = _safe_float(c.get("start"), 0.0) - float(audio_shift_ms)
+        e_ms = max(s_ms, _safe_float(c.get("end"), s_ms + float(audio_shift_ms)) - float(audio_shift_ms))
+        voice = str(c.get("voice") or "other")
+        st = _safe_float(c.get("strength"), 0.0)
+        pit = _safe_float(c.get("pitch"), 64.0) if c.get("pitch") is not None else None
+        is_mt = _is_mix_transient(c) if mix_mode else False
+        timed_cands.append((s_ms, e_ms, voice, st, pit, is_mt))
+    timed_cands.sort(key=lambda item: item[0])
+    starts = [item[0] for item in timed_cands]
+
+    ev_cues: dict[int, dict] = {}
+    for t_ms in event_times:
+        _off_l, wb_l = local_clock(t_ms)
+        tol_ms = max(45.0, min(95.0, 0.22 * wb_l))
+        lo = bisect.bisect_left(starts, t_ms - tol_ms)
+        hi = bisect.bisect_right(starts, t_ms + tol_ms)
+        if lo >= hi:
+            continue
+        voices: set[str] = set()
+        vocal_dur = drum_st = piano_dur = guitar_dur = bass_dur = mix_pitch_dur = 0.0
+        vocal_st = piano_st = guitar_st = max_st = 0.0
+        pitches: list[float] = []
+        piano_notes: list[tuple[float, float, float]] = []
+        for s_ms, e_ms, voice, st, pit, is_mt in timed_cands[lo:hi]:
+            dur_wb = max(0.0, (e_ms - s_ms) / max(1.0, wb_l))
+            voices.add(voice)
+            max_st = max(max_st, st)
+            if voice == "vocals":
+                vocal_st = max(vocal_st, st)
+                vocal_dur = max(vocal_dur, dur_wb)
+            elif voice == "drums" or is_mt:
+                drum_st = max(drum_st, st)
+            elif voice == "piano":
+                piano_st = max(piano_st, st)
+                piano_dur = max(piano_dur, dur_wb)
+                piano_notes.append((pit if pit is not None else 72.0, dur_wb, st))
+            elif voice == "guitar":
+                guitar_st = max(guitar_st, st)
+                guitar_dur = max(guitar_dur, dur_wb)
+            elif voice == "bass":
+                bass_dur = max(bass_dur, dur_wb)
+            elif mix_mode and not is_mt:
+                mix_pitch_dur = max(mix_pitch_dur, dur_wb)
+                if pit is not None and pit >= 55.0 and dur_wb >= 0.35:
+                    vocal_st = max(vocal_st, st)
+                    vocal_dur = max(vocal_dur, dur_wb)
+                if pit is not None and pit >= 60.0 and st >= 0.45:
+                    piano_st = max(piano_st, st)
+                    piano_dur = max(piano_dur, dur_wb)
+                    piano_notes.append((pit, dur_wb, st))
+            if pit is not None:
+                pitches.append(pit)
+        sustained_dur = max(vocal_dur, piano_dur, guitar_dur, bass_dur, mix_pitch_dur)
+        has_harmonic = bool(
+            (voices & {"vocals", "piano", "guitar", "bass"})
+            or (mix_mode and mix_pitch_dur > 0.0)
+        )
+        is_drum_only = (drum_st >= 0.38) and not has_harmonic
+        ev_cues[t_ms] = {
+            "voices": voices,
+            "max_strength": max_st,
+            "vocal_strength": vocal_st,
+            "drum_strength": drum_st,
+            "piano_strength": piano_st,
+            "guitar_strength": guitar_st,
+            "vocal_dur_wb": vocal_dur,
+            "piano_dur_wb": piano_dur,
+            "guitar_dur_wb": guitar_dur,
+            "bass_dur_wb": bass_dur,
+            "mix_pitch_dur_wb": mix_pitch_dur,
+            "sustained_dur_wb": sustained_dur,
+            "has_sustained_stem": sustained_dur >= 0.75,
+            "has_harmonic": has_harmonic,
+            "is_drum_only": is_drum_only,
+            "pitches": pitches,
+            "piano_notes": piano_notes,
+        }
+
+    # Phrase breaks & early lead-in pickups from vocal/lead stream
+    lead_events = [
+        (s_ms, e_ms)
+        for s_ms, e_ms, voice, st, _pit, is_mt in timed_cands
+        if (voice == "vocals" and st >= 0.36)
+        or (mix_mode and not is_mt and st >= 0.48)
+    ]
+    if not lead_events:
+        lead_events = [
+            (s_ms, e_ms)
+            for s_ms, e_ms, voice, st, _pit, _is_mt in timed_cands
+            if voice in ("piano", "guitar") and st >= 0.42
+        ]
+    phrase_breaks_ms: list[int] = []
+    pickup_times_ms: set[int] = set()
+    if lead_events:
+        prev_end = lead_events[0][1]
+        for s_ms, e_ms in lead_events[1:]:
+            _off_l, wb_l = local_clock(round(s_ms))
+            gap = s_ms - prev_end
+            if gap >= 1.25 * wb_l:
+                brk = round(max(prev_end + 40.0, s_ms - 0.25 * wb_l))
+                if brk > prev_end and brk < s_ms:
+                    phrase_breaks_ms.append(brk)
+                else:
+                    phrase_breaks_ms.append(round(s_ms))
+                if gap >= 1.65 * wb_l:
+                    for ev_t in event_times:
+                        if s_ms - 60.0 <= ev_t <= s_ms + 1.25 * wb_l:
+                            pickup_times_ms.add(ev_t)
+            prev_end = max(prev_end, e_ms)
+
+    archetype = _detect_legato_archetype(ev_cues) if ev_cues else "dramatic_ballad"
+    return ev_cues, sorted(set(phrase_breaks_ms)), pickup_times_ms, archetype
+
+
+def _compute_sustain_score(
+    n_o: Note,
+    *,
+    cue: dict | None,
+    has_real_stems: bool,
+    role: str,
+    sec_style: str,
+    best_dur_wb: float,
+    wb_g: float,
+    is_db: bool,
+    is_bt: bool,
+    chord_rank: int,
+    prev_gap_wb: float,
+    next_gap_wb: float,
+    is_pickup: bool,
+    raw_hold_ms: int,
+) -> float:
+    """Score how musically natural it is for this note to sustain as an LN."""
+    score = 0.0
+    if has_real_stems and cue is not None:
+        sus_dur = _safe_float(cue.get("sustained_dur_wb"), 0.0)
+        if cue.get("is_drum_only"):
+            score -= 1.65
+        elif sus_dur >= 1.25:
+            score += 1.65 + min(0.75, (sus_dur - 1.25) * 0.35)
+        elif sus_dur >= 0.75:
+            score += 0.90 + (sus_dur - 0.75) * 1.1
+        elif cue.get("vocal_strength", 0.0) >= 0.36 and cue.get("vocal_dur_wb", 0.0) < 0.45:
+            score -= 0.55
+        elif not cue.get("has_harmonic"):
+            score -= 0.65
+    elif has_real_stems:
+        # Real stems exist for this song, yet no harmonic sustain matched this hit.
+        score -= 0.35
+
+    raw_hold_wb = raw_hold_ms / max(1.0, wb_g)
+    if raw_hold_wb >= 0.60:
+        score += 0.60 + min(0.55, (raw_hold_wb - 0.60) * 0.25)
+
+    if best_dur_wb >= 1.50:
+        score += 0.60
+    elif best_dur_wb >= 0.85:
+        score += 0.25
+    elif best_dur_wb < 0.65:
+        score -= 0.50
+
+    if is_db:
+        score += 0.80
+    elif is_bt:
+        score += 0.30
+
+    is_sustained_voice = bool(cue and cue.get("has_sustained_stem"))
+    is_chorus_role = role in ("chorus", "final_chorus", "coda_chorus")
+    if (not is_chorus_role) and prev_gap_wb < 0.55 and next_gap_wb < 0.55 and not is_sustained_voice:
+        score -= 0.70
+    if next_gap_wb >= 1.25 and (raw_hold_wb >= 0.55 or (cue and cue.get("sustained_dur_wb", 0.0) >= 0.60)):
+        score += 0.70
+    if is_pickup and role in ("pre_chorus", "chorus", "verse"):
+        score -= 1.35
+
+    if role in ("quiet_intro", "outro"):
+        score -= 0.65
+    elif role == "verse":
+        if sec_style == "gentle_duo_hold":
+            score -= 0.25
+        elif sec_style == "guitar_fingerpick_flow":
+            score -= 0.75
+        else:
+            score -= 0.90
+    elif role == "pre_chorus":
+        score -= 0.45
+    elif role == "interlude":
+        score -= 0.25 if sec_style in ("piano_arp", "gentle_duo_hold") else 0.65
+    elif role in ("chorus", "coda_chorus"):
+        score += 0.60 if sec_style == "hybrid_release" else 0.85
+    elif role == "final_chorus":
+        score += 0.80 if sec_style == "hybrid_release" else 1.10
+
+    if role in ("quiet_intro", "outro", "verse", "interlude") and chord_rank >= 2:
+        score -= 0.45
+    elif role in ("chorus", "final_chorus", "coda_chorus") and chord_rank >= 3:
+        score -= 0.20
+    return score
 
 
 def _compose_legato_release_full(
@@ -1085,11 +1500,35 @@ def _compose_legato_release_full(
     even_ticks = [tk for tk in active_ticks if tk % 2 == 0]
     odd_ticks_set = {tk for tk in active_ticks if tk % 2 == 1}
 
-    # Pre-group cues by harmonic bar for 2-bar phrase idiom selection
+    # Pre-group cues by harmonic bar for 2-bar phrase idiom selection & per-section style
     cues_by_bar: dict[int, list[dict]] = defaultdict(list)
     for tk in active_ticks:
         bi = math.floor((tk - phase_b * 4) / 16.0)
         cues_by_bar[bi].append(cues[tk])
+    for sec in sections:
+        if sec.get("section_style"):
+            continue
+        sec_tks = [tk for tk in active_ticks if sec["start_wb"] <= tk / 4.0 < sec["end_wb"]]
+        dur_s = max(1.0, (sec["end_ms"] - sec["start_ms"]) / 1000.0)
+        sus_hits = sum(
+            1 for tk in sec_tks
+            if max(
+                cues[tk].get("vocal_dur_wb", 0.0),
+                cues[tk].get("piano_dur_wb", 0.0),
+                cues[tk].get("guitar_dur_wb", 0.0),
+                cues[tk].get("bass_dur_wb", 0.0),
+            ) >= 0.75
+        )
+        sec_prof = {
+            "has_stems": True,
+            "vocal_rate": sec.get("vocal_rate", 0.0),
+            "drum_rate": sec.get("drum_rate", 0.0),
+            "piano_rate": sec.get("piano_rate", 0.0),
+            "guitar_rate": sec.get("guitar_rate", 0.0),
+            "sustain_ratio": sus_hits / max(1, len(sec_tks)),
+            "density": len(sec_tks) / dur_s,
+        }
+        sec["section_style"] = _choose_section_style(sec["role"], sec_prof, keys=keys)
 
     def snap_hold_end_q(sq: int, desired_dur_b: float) -> int:
         if desired_dur_b < 0.95 or sq % 2 == 1:
@@ -1138,6 +1577,7 @@ def _compose_legato_release_full(
         info = cues[sq]
         sec = section_for_q(sq)
         role = sec["role"]
+        sec_style = str(sec.get("section_style") or "sculptural_release")
         eff_intensity = sec["intensity"] * diff_scale
         is_odd = sq % 2 == 1
         # Keep verse poetic & readable: pickups ONLY lead into pre-chorus / chorus / coda_chorus!
@@ -1150,8 +1590,10 @@ def _compose_legato_release_full(
 
         max_h_now = (
             2 if role in ("quiet_intro", "outro") else
+            (2 if keys <= 7 else 3) if (role in ("verse", "interlude") and sec_style != "gentle_duo_hold") else
             (3 if keys <= 7 else 4) if role in ("verse", "interlude") else
             min(max_total_active, max_holds_chorus + 1) if role == "final_chorus" else
+            max(2, max_holds_chorus - 1) if sec_style == "hybrid_release" else
             max_holds_chorus
         )
         max_req_odd: int | None = None
@@ -1190,6 +1632,7 @@ def _compose_legato_release_full(
                 keys=keys,
                 archetype=archetype,
                 role=role,
+                sec_style=sec_style,
                 prev_idiom=prev_idiom,
                 prev2_idiom=prev2_idiom,
                 motif_key=mkey,
@@ -1252,44 +1695,131 @@ def _compose_legato_release_full(
                 picks = [mirror(asc, flip_side), mirror(min(keys - 1, asc + max(2, keys // 2)), flip_side), mirror(max(0, keys - 1 - asc), flip_side)][:k_pick]
                 requests = [(l, 0.0) for l in picks]
         elif role in ("quiet_intro", "outro"):
-            if is_harmonic_db:
-                requests = [(mirror(outer_l, flip_side), 3.0)]
+            has_sus = max(
+                info["vocal_dur_wb"], info.get("piano_dur_wb", 0.0),
+                info.get("guitar_dur_wb", 0.0), info.get("bass_dur_wb", 0.0),
+            ) >= 0.75
+            if is_harmonic_db and has_sus:
+                requests = [(mirror(outer_l if keys <= 7 else inner_l, flip_side), 2.5)]
                 if keys == 10 and archetype == "piano_arpeggio":
-                    requests.append((mirror(3, flip_side), 2.0))
-            elif is_quarter_pos or info["vocal_strength"] >= 0.45 or info["piano_strength"] >= 0.40 or info.get("recovered"):
-                lead_l = arp_lane if (archetype == "piano_arpeggio" and p_notes) else mel_lane
-                dur_b = 1.5 if (info.get("piano_dur_wb", 0.0) >= 0.75 or info["vocal_dur_wb"] >= 0.75) else 1.0
+                    requests.append((mirror(3, flip_side), 1.5))
+            elif is_harmonic_db:
+                requests = [(mirror(inner_l if not flip_side else inner_r, flip_side), 1.5 if info["bass_dur_wb"] >= 0.5 else 0.0)]
+            elif is_quarter_pos or info["vocal_strength"] >= 0.45 or info["piano_strength"] >= 0.40 or info.get("guitar_strength", 0.0) >= 0.45 or info.get("recovered"):
+                lead_l = arp_lane if (archetype == "piano_arpeggio" and p_notes) else max(1 if keys >= 7 else 0, min(keys - 2 if keys >= 7 else keys - 1, mel_lane))
+                dur_b = 1.5 if has_sus else 0.0
                 requests = [(lead_l, dur_b)]
             else:
                 continue
         elif role == "verse":
-            # Poetic two-handed verse: bass_hand holds warm harmonic anchor, mel_hand sings smooth contour!
+            # Section-adaptive verse choreography: NOT one-pattern-fits-all LN walls!
             v_span = len(mel_hand)
             if dp_val >= 1.5:
                 verse_mel_dir = 1
             elif dp_val <= -1.5:
                 verse_mel_dir = -1
+            has_sus = max(
+                info["vocal_dur_wb"], info.get("piano_dur_wb", 0.0),
+                info.get("guitar_dur_wb", 0.0), info.get("bass_dur_wb", 0.0),
+            ) >= 0.75
+            if sec_style == "gentle_duo_hold":
+                if is_harmonic_db:
+                    verse_mel_idx = 0 if (not flip_side) else (v_span - 1)
+                    bass_l = bass_hand[0] if (not flip_side) else bass_hand[-1]
+                    requests = [(bass_l, 3.0 if keys >= 8 else 2.5), (mel_hand[verse_mel_idx], 1.5 if has_sus else 1.0)]
+                    if keys == 10:
+                        requests.append((bass_hand[2], 1.5))
+                elif info["vocal_strength"] > 0.0 or is_quarter_pos or info["piano_strength"] >= 0.50 or info.get("recovered"):
+                    next_idx = verse_mel_idx + verse_mel_dir
+                    if next_idx < 0 or next_idx >= v_span:
+                        verse_mel_dir = -verse_mel_dir
+                        next_idx = max(0, min(v_span - 1, verse_mel_idx + verse_mel_dir))
+                    verse_mel_idx = next_idx
+                    lead_l = mel_hand[verse_mel_idx]
+                    dur_b = 1.5 if has_sus else (1.0 if is_quarter_pos else 0.0)
+                    requests = [(lead_l, dur_b)]
+                    if local_slot == 4:
+                        supp_l = bass_hand[-1] if (not flip_side) else bass_hand[0]
+                        requests.append((supp_l, 1.5 if has_sus else 1.0))
+                else:
+                    continue
+            elif sec_style == "guitar_fingerpick_flow":
+                if not (is_harmonic_db or info["vocal_strength"] > 0.0 or info.get("guitar_strength", 0.0) >= 0.42 or info["piano_strength"] >= 0.45 or is_quarter_pos or info.get("recovered")):
+                    continue
+                prefs = _non_chorus_lane_prefs(
+                    sec_style, keys=keys, left_list=left_list, right_list=right_list,
+                    center=center, flip=flip_side, local_slot=local_slot, ev_idx=step_idx,
+                    mel_cursor=mel_lane, is_harmonic_db=is_harmonic_db,
+                )
+                if is_harmonic_db:
+                    requests = [(prefs[1], 2.0 if info["bass_dur_wb"] >= 0.65 or has_sus else 1.0), (prefs[0], 0.0)]
+                elif local_slot == 4:
+                    requests = [(prefs[0], 1.0 if has_sus else 0.0), (prefs[1], 0.0)]
+                else:
+                    requests = [(prefs[0], 1.0 if info["vocal_dur_wb"] >= 0.95 else 0.0)]
+            elif sec_style == "light_split_pulse":
+                if not (is_harmonic_db or info["vocal_strength"] > 0.0 or info["drum_strength"] >= 0.42 or is_quarter_pos or info.get("recovered")):
+                    continue
+                prefs = _non_chorus_lane_prefs(
+                    sec_style, keys=keys, left_list=left_list, right_list=right_list,
+                    center=center, flip=flip_side, local_slot=local_slot, ev_idx=step_idx,
+                    mel_cursor=mel_lane, is_harmonic_db=is_harmonic_db,
+                )
+                if is_harmonic_db:
+                    requests = [(prefs[0], 1.5 if has_sus else 0.0), (prefs[1], 0.0)]
+                elif local_slot == 4:
+                    requests = [(prefs[0], 0.0), (prefs[1], 0.0)]
+                else:
+                    requests = [(prefs[0], 1.0 if info["vocal_dur_wb"] >= 1.1 else 0.0)]
+            else:  # sparse_ballad_rice
+                if not (is_harmonic_db or info["vocal_strength"] > 0.0 or info["piano_strength"] >= 0.48 or is_quarter_pos or info.get("recovered")):
+                    continue
+                prefs = _non_chorus_lane_prefs(
+                    "sparse_ballad_rice", keys=keys, left_list=left_list, right_list=right_list,
+                    center=center, flip=flip_side, local_slot=local_slot, ev_idx=step_idx,
+                    mel_cursor=mel_lane, is_harmonic_db=is_harmonic_db,
+                )
+                if is_harmonic_db:
+                    requests = [(prefs[0], 2.0 if has_sus else 1.0), (prefs[1], 0.0)]
+                elif local_slot == 4 and (has_sus or info["vocal_strength"] >= 0.55):
+                    requests = [(prefs[0], 1.0 if info["vocal_dur_wb"] >= 0.85 else 0.0), (prefs[1], 0.0)]
+                else:
+                    requests = [(prefs[0], 1.0 if info["vocal_dur_wb"] >= 0.90 else 0.0)]
+        elif role == "interlude":
+            # Breathing instrumental break tailored to the lead instrument (strictly lighter than chorus).
+            has_sus = max(
+                info["vocal_dur_wb"], info.get("piano_dur_wb", 0.0),
+                info.get("guitar_dur_wb", 0.0), info.get("bass_dur_wb", 0.0),
+            ) >= 0.75
+            prefs = _non_chorus_lane_prefs(
+                sec_style, keys=keys, left_list=left_list, right_list=right_list,
+                center=center, flip=flip_side, local_slot=local_slot, ev_idx=step_idx,
+                mel_cursor=mel_lane, is_harmonic_db=is_harmonic_db,
+            )
             if is_harmonic_db:
-                verse_mel_idx = 0 if (not flip_side) else (v_span - 1)
-                bass_l = bass_hand[0] if (not flip_side) else bass_hand[-1]
-                requests = [(bass_l, 3.0 if keys >= 8 else 2.5), (mel_hand[verse_mel_idx], 1.5)]
-                if keys == 10:
-                    requests.append((bass_hand[2], 1.5))
-            elif info["vocal_strength"] > 0.0 or is_quarter_pos or info["piano_strength"] >= 0.50 or info.get("recovered"):
-                next_idx = verse_mel_idx + verse_mel_dir
-                if next_idx < 0 or next_idx >= v_span:
-                    verse_mel_dir = -verse_mel_dir
-                    next_idx = max(0, min(v_span - 1, verse_mel_idx + verse_mel_dir))
-                verse_mel_idx = next_idx
-                lead_l = mel_hand[verse_mel_idx]
-                dur_b = 1.5 if (info["vocal_dur_wb"] >= 0.75 or is_quarter_pos or info.get("piano_dur_wb", 0.0) >= 0.85) else 1.0
-                requests = [(lead_l, dur_b)]
-                # Beat 2 warm bass/guitar anchor on opposite hand keeps steady two-handed groove
-                if local_slot == 4:
-                    supp_l = bass_hand[-1] if (not flip_side) else bass_hand[0]
-                    requests.append((supp_l, 1.5))
+                requests = [(prefs[1], 2.0 if has_sus else 1.0), (prefs[0], 1.0 if sec_style == "piano_arp" else 0.0)]
+            elif is_quarter_pos or info.get("piano_strength", 0.0) >= 0.42 or info.get("guitar_strength", 0.0) >= 0.42 or info.get("recovered"):
+                hold_d = 1.5 if (has_sus and sec_style == "piano_arp") else (1.0 if has_sus and local_slot % 2 == 0 else 0.0)
+                requests = [(prefs[0], hold_d)]
+                if local_slot == 4 and sec_style in ("piano_arp", "guitar_fingerpick_flow"):
+                    requests.append((prefs[1], 0.0))
             else:
                 continue
+        elif role == "pre_chorus":
+            # Tension build-up: starts inward and widens outward into chorus drop; avoids heavy LN clutter!
+            sec_prog = max(0.0, min(1.0, (sq / 4.0 - sec["start_wb"]) / max(1.0, sec["end_wb"] - sec["start_wb"])))
+            has_sus = max(info["vocal_dur_wb"], info.get("piano_dur_wb", 0.0), info.get("bass_dur_wb", 0.0)) >= 0.85
+            prefs = _non_chorus_lane_prefs(
+                "build_up", keys=keys, left_list=left_list, right_list=right_list,
+                center=center, flip=flip_side, local_slot=local_slot, ev_idx=step_idx,
+                mel_cursor=mel_lane, is_harmonic_db=is_harmonic_db, sec_progress=sec_prog,
+            )
+            if is_harmonic_db:
+                requests = [(prefs[0], 2.0 if has_sus else 1.0), (prefs[1], 1.0 if sec_prog >= 0.5 else 0.0)]
+            elif is_quarter_pos or sec_prog >= 0.55:
+                requests = [(prefs[0], 1.0 if (has_sus and not is_pickup) else 0.0), (prefs[1], 0.0)]
+            else:
+                requests = [(prefs[0], 1.0 if (info["vocal_dur_wb"] >= 1.1 and not is_pickup) else 0.0)]
         else:
             # pre_chorus / chorus / final_chorus / coda_chorus / solo_break: tier-escalated & keycount-native!
             is_ch = role in ("chorus", "final_chorus", "solo_break", "coda_chorus")
@@ -1562,6 +2092,19 @@ def _compose_legato_release_full(
                             (center, 1.0),
                             (mirror(outer_l if local_slot % 2 == 0 else outer_r, flip_side), 1.0),
                         ][:base_n]
+                elif idiom == "hybrid_pulse":
+                    # Punchy rice accents orbiting 1-2 sustained anchor rails on drum-forward choruses.
+                    anc_l = mirror(outer_l, flip_side) if local_slot < 4 else mirror(outer_r, flip_side)
+                    tap_pool = left_list[1:] if local_slot < 4 else right_list[:-1]
+                    if not tap_pool:
+                        tap_pool = left_list if local_slot < 4 else right_list
+                    opp_pool = right_list if local_slot < 4 else left_list
+                    requests = [
+                        (anc_l, 2.0 if local_slot in (0, 4) else 0.0),
+                        (opp_pool[local_slot % len(opp_pool)], 0.0),
+                        (tap_pool[local_slot % len(tap_pool)], 0.0),
+                        (center if keys % 2 == 1 else seam_r, 0.0),
+                    ][:base_n]
                 else:
                     # scissor_relay: Half-bar A LH anchor + RH descending roll -> Half-bar B clean swap!
                     if local_slot < 4:
@@ -2174,6 +2717,7 @@ def _compute_composition_metrics(
         sec_reports.append({
             "index": sec["index"],
             "role": sec["role"],
+            "section_style": sec.get("section_style"),
             "chorus_tier": sec.get("chorus_tier", 0),
             "is_instrumental": sec.get("is_instrumental", False),
             "intensity": sec["intensity"],
@@ -2367,6 +2911,9 @@ def compose_full_song_from_analysis(
         "chorus_motif_links": len(linked_groups),
         "legato_archetype": comp_meta.get("legato_archetype"),
         "idiom_counts": comp_meta.get("idiom_counts"),
+        "section_styles": dict(sorted(Counter(
+            str(s.get("section_style") or "default") for s in sections
+        ).items())),
         "kiai_ranges": kiai_ranges,
         **metrics,
     }
@@ -2566,9 +3113,12 @@ def _build_v32_sections(
     event_times: list[int],
     events_at: dict[int, list[Note]],
     *,
+    keys: int = 7,
     primary_offset_ms: float,
     primary_work_beat_ms: float,
     structure_report: dict | None = None,
+    analysis: dict | None = None,
+    audio_shift_ms: float = 0.0,
 ) -> list[dict]:
     if not event_times:
         return []
@@ -2576,14 +3126,22 @@ def _build_v32_sections(
     last_ms = max((n.end for grp in events_at.values() for n in grp), default=event_times[-1])
     end_bound_ms = max(last_ms + round(primary_work_beat_ms), first_ms + round(primary_work_beat_ms * 8))
 
+    has_stems = _has_musical_candidates(analysis)
+    raw_cands = [
+        c for c in ((analysis or {}).get("candidates") or ())
+        if isinstance(c, dict) and _safe_float(c.get("strength"), 0.0) >= 0.28
+    ] if has_stems else []
+
     bounds: list[tuple[int, int, str | None]] = []
     raw_segs = structure_report.get("segments", []) if isinstance(structure_report, dict) else []
+    if len(raw_segs) < 2 and isinstance(analysis, dict):
+        raw_segs = analysis.get("segments") or (analysis.get("structure") or {}).get("segments") or []
     if len(raw_segs) >= 2:
         pts: list[tuple[int, str | None]] = []
         for seg in raw_segs:
             if not isinstance(seg, dict):
                 continue
-            s_ms = round(_safe_float(seg.get("start_ms"), first_ms))
+            s_ms = round(_safe_float(seg.get("start_ms"), first_ms) - float(audio_shift_ms))
             if s_ms < first_ms:
                 s_ms = first_ms
             if s_ms >= end_bound_ms:
@@ -2609,6 +3167,12 @@ def _build_v32_sections(
                 break
             cursor = nxt
 
+    is_inst_song = False
+    if has_stems and raw_cands and not _is_mix_only(raw_cands):
+        song_dur_s = max(1.0, (end_bound_ms - first_ms) / 1000.0)
+        tot_voc = sum(1 for c in raw_cands if str(c.get("voice") or "") == "vocals")
+        is_inst_song = (tot_voc / song_dur_s) < 0.15
+
     rows: list[dict] = []
     for idx, (s_ms, e_ms, sgrp) in enumerate(bounds):
         dur_s = max(1.0, (e_ms - s_ms) / 1000.0)
@@ -2616,6 +3180,20 @@ def _build_v32_sections(
         obj_cnt = sum(len(events_at[t]) for t in sec_times)
         hold_cnt = sum(sum(1 for n in events_at[t] if n.hold) for t in sec_times)
         density = obj_cnt / dur_s
+        sec_cands = [
+            c for c in raw_cands
+            if s_ms - 15.0 <= (_safe_float(c.get("start"), 0.0) - float(audio_shift_ms)) < e_ms - 15.0
+        ] if has_stems else []
+        prof = (
+            _extract_section_acoustic_profile(
+                sec_cands, dur_s, work_beat_ms=primary_work_beat_ms, audio_shift_ms=audio_shift_ms,
+            )
+            if sec_cands
+            else {}
+        )
+        prof["has_stems"] = bool(sec_cands)
+        prof["density"] = density
+        prof["hold_ratio"] = hold_cnt / max(1, obj_cnt)
         rows.append({
             "index": idx,
             "start_ms": s_ms,
@@ -2623,11 +3201,12 @@ def _build_v32_sections(
             "start_wb": (s_ms - primary_offset_ms) / primary_work_beat_ms,
             "end_wb": (e_ms - primary_offset_ms) / primary_work_beat_ms,
             "density": density,
-            "hold_ratio": hold_cnt / max(1, obj_cnt),
+            "hold_ratio": prof["hold_ratio"],
             "similarity_group": sgrp,
             "motif_group_id": sgrp or f"S{idx + 1}",
             "chorus_tier": 0,
-            "is_instrumental": False,
+            "is_instrumental": is_inst_song,
+            "acoustic_profile": prof,
         })
 
     densities = sorted(r["density"] for r in rows)
@@ -2636,10 +3215,14 @@ def _build_v32_sections(
     n_sec = len(rows)
     for idx, row in enumerate(rows):
         d_norm = row["density"] / max_d
+        prof = row["acoustic_profile"]
+        low_vocal = bool(prof.get("has_stems") and not prof.get("mix_mode") and not is_inst_song and prof.get("vocal_rate", 0.0) < 0.25)
         if idx == 0 and d_norm < 0.72:
             role, intensity = "quiet_intro", 0.56
         elif idx == n_sec - 1 and d_norm < 0.68 and n_sec >= 3:
             role, intensity = "outro", 0.55
+        elif low_vocal and 0 < idx < n_sec - 1 and d_norm < 0.78:
+            role, intensity = "interlude", 0.72
         elif d_norm >= 0.80 or row["density"] >= med_d * 1.14:
             role, intensity = "chorus", 1.04
         elif idx + 1 < n_sec and row["density"] >= med_d * 0.94 and rows[idx + 1]["density"] >= row["density"]:
@@ -2664,6 +3247,9 @@ def _build_v32_sections(
             else:
                 rows[i]["chorus_tier"] = 1 if i == chorus_idxs[0] else 2
                 rows[i]["intensity"] = 1.00 if rows[i]["chorus_tier"] == 1 else 1.08
+
+    for row in rows:
+        row["section_style"] = _choose_section_style(row["role"], row["acoustic_profile"], keys=keys)
     return rows
 
 
@@ -2680,13 +3266,16 @@ def rearrange_v32_notes_sculptural(
     structure_report: dict | None = None,
     preserve_fln: bool = False,
     target_ln_ratio: float | None = None,
+    analysis: dict | None = None,
+    audio_shift_ms: float = 0.0,
 ) -> tuple[list[Note], dict]:
-    """Keep V32's neural hit timings, chord thickness, and sustains; re-choreograph 6-10K lanes.
+    """Keep V32's neural hit timings and chord thickness; re-choreograph 6-10K lanes musically.
 
-    Unlike ``sculpt_v32_chart`` (light post-process), this discards V32's lane
-    assignment, preserves exact V32 timestamps (supporting multi-BPM
-    ``timing_points``), stretches existing holds onto future onsets, and
-    promotes/trims holds toward ``target_ln_ratio`` when ``preserve_fln`` is False.
+    When ``analysis`` includes real stem candidates, section choreography and
+    LN sustain selection follow actual vocal/piano/guitar/bass/drum evidence.
+    ``target_ln_ratio`` acts as a soft sustain-threshold bias (never a rigid
+    exact-percentage quota), while ``0.0`` produces clean rice when
+    ``preserve_fln`` is False.
     """
     del division  # V32 exact timestamps are preserved verbatim without re-quantizing.
     import bisect
@@ -2753,11 +3342,18 @@ def rearrange_v32_notes_sculptural(
     sections = _build_v32_sections(
         event_times,
         events_at,
+        keys=keys,
         primary_offset_ms=primary_off,
         primary_work_beat_ms=primary_work_beat,
         structure_report=structure_report,
+        analysis=analysis,
+        audio_shift_ms=audio_shift_ms,
     )
-    sec_bounds = sorted({s["start_ms"] for s in sections} | {s["end_ms"] for s in sections})
+    ev_cues, phrase_breaks_ms, pickup_times_ms, archetype = _build_stem_evidence_index(
+        analysis, event_times, local_clock=local_clock, audio_shift_ms=audio_shift_ms,
+    )
+    has_real_stems = bool(ev_cues)
+    sec_bounds = sorted({s["start_ms"] for s in sections} | {s["end_ms"] for s in sections} | set(phrase_breaks_ms))
 
     def section_at(t_ms: int) -> dict:
         for sec in sections:
@@ -2835,20 +3431,24 @@ def rearrange_v32_notes_sculptural(
     for t_ms in event_times:
         off_l, wb_l = local_clock(t_ms)
         b_idx = math.floor((t_ms - off_l) / (wb_l * 4.0))
-        grp = events_at[t_ms]
-        bar_cues_cache[b_idx].append({
-            "voices": {"vocals"} if any(n.hold for n in grp) else {"drums"},
-            "bass_dur_wb": max(((n.end - n.start) / wb_l for n in grp if n.hold), default=0.0),
-            "guitar_dur_wb": 0.0,
-            "piano_dur_wb": max(((n.end - n.start) / wb_l for n in grp if n.hold), default=0.0),
-            "piano_notes": [],
-        })
+        if t_ms in ev_cues:
+            bar_cues_cache[b_idx].append(ev_cues[t_ms])
+        else:
+            grp = events_at[t_ms]
+            bar_cues_cache[b_idx].append({
+                "voices": {"vocals"} if any(n.hold for n in grp) else {"drums"},
+                "bass_dur_wb": max(((n.end - n.start) / wb_l for n in grp if n.hold), default=0.0),
+                "guitar_dur_wb": 0.0,
+                "piano_dur_wb": max(((n.end - n.start) / wb_l for n in grp if n.hold), default=0.0),
+                "piano_notes": [],
+            })
 
     for ev_idx, t_ms in enumerate(event_times):
         grp = events_at[t_ms]
         off_l, wb_l = local_clock(t_ms)
         sec = section_at(t_ms)
         role = sec["role"]
+        sec_style = str(sec.get("section_style") or "sculptural_release")
         is_ch = role in ("chorus", "final_chorus", "coda_chorus")
         is_climax = role == "final_chorus"
         bar_idx = math.floor((t_ms - off_l) / (wb_l * 4.0))
@@ -2864,24 +3464,31 @@ def rearrange_v32_notes_sculptural(
         flip = bar_flip_cache[bar_idx]
 
         if bar_idx not in bar_idiom_cache:
-            pair_bar = sec_start_bar + phrase_pair_idx * 2
-            mkey = (str(sec.get("motif_group_id") or ""), phrase_pair_idx % 4)
-            pooled = bar_cues_cache.get(pair_bar, []) + bar_cues_cache.get(pair_bar + 1, [])
-            idiom = _choose_bar_idiom(
-                pooled or bar_cues_cache.get(bar_idx, []),
-                keys=keys,
-                archetype="dramatic_ballad",
-                role=role,
-                prev_idiom=prev_idiom,
-                prev2_idiom=prev2_idiom,
-                motif_key=mkey,
-                motif_memory=motif_memory,
-                bar_idx=pair_bar,
-            )
-            bar_idiom_cache[pair_bar] = idiom
-            bar_idiom_cache[pair_bar + 1] = idiom
-            idiom_counts[idiom] += 2
-            prev2_idiom, prev_idiom = prev_idiom, idiom
+            if is_ch:
+                pair_bar = sec_start_bar + phrase_pair_idx * 2
+                mkey = (str(sec.get("motif_group_id") or ""), phrase_pair_idx % 4)
+                pooled = bar_cues_cache.get(pair_bar, []) + bar_cues_cache.get(pair_bar + 1, [])
+                idiom = _choose_bar_idiom(
+                    pooled or bar_cues_cache.get(bar_idx, []),
+                    keys=keys,
+                    archetype=archetype,
+                    role=role,
+                    sec_style=sec_style,
+                    prev_idiom=prev_idiom,
+                    prev2_idiom=prev2_idiom,
+                    motif_key=mkey,
+                    motif_memory=motif_memory,
+                    bar_idx=pair_bar,
+                )
+                bar_idiom_cache[pair_bar] = idiom
+                bar_idiom_cache[pair_bar + 1] = idiom
+                idiom_counts[idiom] += 2
+                prev2_idiom, prev_idiom = prev_idiom, idiom
+            else:
+                pair_bar = sec_start_bar + phrase_pair_idx * 2
+                bar_idiom_cache[pair_bar] = sec_style
+                bar_idiom_cache[pair_bar + 1] = sec_style
+                idiom_counts[sec_style] += 2
         idiom = bar_idiom_cache[bar_idx]
 
         beat_pos = (t_ms - off_l) / wb_l
@@ -2910,9 +3517,11 @@ def rearrange_v32_notes_sculptural(
             max_h_now = max_total_active
         else:
             max_h_now = (
-                max(2, min(max_total_active, len(v32_holds_raw))) if role in ("quiet_intro", "outro") else
-                (max(3, min(max_total_active, len(v32_holds_raw))) if keys <= 7 else max(4, min(max_total_active, len(v32_holds_raw)))) if role in ("verse", "interlude") else
+                2 if role in ("quiet_intro", "outro") else
+                (2 if keys <= 7 else 3) if (role in ("verse", "interlude") and sec_style != "gentle_duo_hold") else
+                (3 if keys <= 7 else 4) if role in ("verse", "interlude") else
                 min(max_total_active, max_holds_chorus + 1) if is_climax else
+                max(2, max_holds_chorus - 1) if sec_style == "hybrid_release" else
                 max_holds_chorus
             )
         # Preserve V32's natural chord thickness up to physical hand/active limits;
@@ -2948,7 +3557,38 @@ def rearrange_v32_notes_sculptural(
                 trip = [mirror((ev_idx + d) % keys, flip) for d in cyc_offsets]
                 pref_lanes = trip[:max_chord_now]
         else:
-            if idiom == "seesaw_handover" and releasing_lanes:
+            if not is_ch:
+                # Non-chorus sections get genuinely lighter, section-adaptive vocabularies!
+                sec_prog = max(
+                    0.0,
+                    min(1.0, (t_ms - sec["start_ms"]) / max(1.0, sec["end_ms"] - sec["start_ms"])),
+                )
+                pref_lanes = _non_chorus_lane_prefs(
+                    sec_style,
+                    keys=keys,
+                    left_list=left_list,
+                    right_list=right_list,
+                    center=center,
+                    flip=flip,
+                    local_slot=local_slot,
+                    ev_idx=ev_idx,
+                    mel_cursor=mel_cursor,
+                    is_harmonic_db=is_harmonic_db,
+                    sec_progress=sec_prog,
+                )
+            elif idiom == "hybrid_pulse":
+                anc_l = mirror(outer_l, flip) if local_slot < 4 else mirror(outer_r, flip)
+                tap_pool = left_list[1:] if local_slot < 4 else right_list[:-1]
+                if not tap_pool:
+                    tap_pool = left_list if local_slot < 4 else right_list
+                opp_pool = right_list if local_slot < 4 else left_list
+                pref_lanes = [
+                    anc_l,
+                    opp_pool[local_slot % len(opp_pool)],
+                    tap_pool[local_slot % len(tap_pool)],
+                    center if keys % 2 == 1 else seam_r,
+                ]
+            elif idiom == "seesaw_handover" and releasing_lanes:
                 pref_lanes = []
                 for rl in sorted(releasing_lanes):
                     if rl in left_set:
@@ -3024,10 +3664,18 @@ def rearrange_v32_notes_sculptural(
 
         # Build hold durations for this chord directly from V32's holds (+ gentle legato rail on harmonic downbeat).
         desired_durs: list[int] = []
+        cue_here = ev_cues.get(t_ms)
         for idx_n in range(len(dedup_prefs)):
             if idx_n < len(v32_holds_raw):
                 desired_durs.append(v32_holds_raw[idx_n])
-            elif style == "legato_release" and is_harmonic_db and idx_n == 0 and next_gap_ms >= round(0.90 * wb_l):
+            elif (
+                style == "legato_release"
+                and is_harmonic_db
+                and idx_n == 0
+                and next_gap_ms >= round(0.90 * wb_l)
+                and not (cue_here and cue_here.get("is_drum_only"))
+                and (is_ch or (cue_here and cue_here.get("has_sustained_stem")))
+            ):
                 desired_durs.append(round(wb_l * (2.5 if is_ch else 1.5)))
             else:
                 desired_durs.append(0)
@@ -3132,6 +3780,7 @@ def rearrange_v32_notes_sculptural(
                 next_same_start[lane_indices[pos]] = out[lane_indices[pos + 1]].start
 
         active_at: dict[int, set[int]] = {t: set() for t in event_times}
+        hold_lanes_at: dict[int, set[int]] = {t: set() for t in event_times}
         for n_o in out:
             active_at[n_o.start].add(n_o.lane)
             if n_o.hold:
@@ -3139,6 +3788,7 @@ def rearrange_v32_notes_sculptural(
                 u1 = bisect.bisect_left(event_times, n_o.end)
                 for u in event_times[u0:u1]:
                     active_at[u].add(n_o.lane)
+                    hold_lanes_at[u].add(n_o.lane)
 
         def can_occupy_span(lane: int, from_ms: int, to_ms: int) -> bool:
             u0 = bisect.bisect_left(event_times, from_ms)
@@ -3159,8 +3809,10 @@ def rearrange_v32_notes_sculptural(
             for u in event_times[u0:u1]:
                 if add:
                     active_at[u].add(lane)
+                    hold_lanes_at[u].add(lane)
                 else:
                     active_at[u].discard(lane)
+                    hold_lanes_at[u].discard(lane)
 
         def runway_onsets(idx_o: int, *, after_ms: int) -> tuple[list[int], int, float, float]:
             n_o = out[idx_o]
@@ -3177,31 +3829,118 @@ def rearrange_v32_notes_sculptural(
             i1 = bisect.bisect_right(event_times, cap)
             return event_times[i0:i1], round(tgt_b * wb_g), wb_g, tgt_b
 
-        hold_count = sum(1 for n_o in out if n_o.hold)
-        target_holds = (
-            round(len(out) * clamped_ln_target)
+        # Pass 2: Musical sustain-evidence scoring + soft slider threshold (NO rigid quota!).
+        slider = (
+            clamped_ln_target
             if clamped_ln_target is not None
-            else None
+            else (0.58 if style == "legato_release" else 0.25)
+        )
+        pure_rice = slider <= 0.0
+        # Smooth threshold curve: higher slider gently invites more musical sustains,
+        # while drum-only hits, pickups, and sparse verses stay naturally lighter than choruses.
+        sustain_threshold = (
+            999.0 if pure_rice else
+            (4.10 - 6.00 * slider + (0.75 if style == "ranked_peak" else 0.0))
         )
 
-        # 2a) If user explicitly set LN slider lower than current holds, trim shortest holds first.
-        if target_holds is not None and hold_count > target_holds:
-            trim_order = sorted(
-                (idx_o for idx_o, n_o in enumerate(out) if n_o.hold),
-                key=lambda i: (out[i].end - out[i].start, out[i].start, out[i].lane),
+        raw_hold_ms_at: dict[int, list[int]] = {
+            t_k: sorted((n_k.end - n_k.start for n_k in grp_k if n_k.hold), reverse=True)
+            for t_k, grp_k in events_at.items()
+        }
+        ev_pos_map = {t_k: pos_k for pos_k, t_k in enumerate(event_times)}
+        chord_rank_of: list[int] = [0] * len(out)
+        seen_at_t: Counter[int] = Counter()
+        for idx_o, n_o in enumerate(out):
+            chord_rank_of[idx_o] = seen_at_t[n_o.start]
+            seen_at_t[n_o.start] += 1
+
+        note_sustain_score: list[float] = [0.0] * len(out)
+        note_ranked_cands: list[list[int]] = [[] for _ in out]
+        for idx_o, n_o in enumerate(out):
+            ev_i = ev_pos_map[n_o.start]
+            off_g, wb_g = local_clock(n_o.start)
+            sec_g = section_at(n_o.start)
+            role_g = sec_g["role"]
+            style_g = str(sec_g.get("section_style") or "sculptural_release")
+            after_ms = (n_o.end + 1) if n_o.hold else (n_o.start + 1)
+            cands, tgt_ms, _, _ = runway_onsets(idx_o, after_ms=after_ms)
+            if cands:
+                ranked = sorted(cands, key=lambda t: (abs((t - n_o.start) - tgt_ms), -t))
+                note_ranked_cands[idx_o] = ranked
+                best_dur_wb = (ranked[0] - n_o.start) / wb_g
+            elif n_o.hold:
+                best_dur_wb = (n_o.end - n_o.start) / wb_g
+            else:
+                best_dur_wb = 0.0
+            bp = (n_o.start - off_g) / wb_g
+            is_db = abs(bp % 4.0) < 0.14 or abs((bp % 4.0) - 4.0) < 0.14
+            is_bt = abs(bp % 1.0) < 0.14 or abs((bp % 1.0) - 1.0) < 0.14
+            prev_gap_wb = ((n_o.start - event_times[ev_i - 1]) / wb_g) if ev_i > 0 else 4.0
+            next_gap_wb = ((event_times[ev_i + 1] - n_o.start) / wb_g) if (ev_i + 1 < len(event_times)) else 4.0
+            raw_list = raw_hold_ms_at.get(n_o.start) or []
+            raw_h_ms = raw_list[chord_rank_of[idx_o]] if chord_rank_of[idx_o] < len(raw_list) else (n_o.end - n_o.start if n_o.hold else 0)
+            note_sustain_score[idx_o] = _compute_sustain_score(
+                n_o,
+                cue=ev_cues.get(n_o.start),
+                has_real_stems=has_real_stems,
+                role=role_g,
+                sec_style=style_g,
+                best_dur_wb=best_dur_wb,
+                wb_g=wb_g,
+                is_db=is_db,
+                is_bt=is_bt,
+                chord_rank=chord_rank_of[idx_o],
+                prev_gap_wb=prev_gap_wb,
+                next_gap_wb=next_gap_wb,
+                is_pickup=(n_o.start in pickup_times_ms),
+                raw_hold_ms=raw_h_ms,
             )
-            for idx_o in trim_order:
-                if hold_count <= target_holds:
-                    break
-                n_o = out[idx_o]
+
+        def section_hold_cap(t_ms: int) -> int:
+            if style == "ranked_peak":
+                return max_total_active
+            sec_g = section_at(t_ms)
+            role_g = sec_g["role"]
+            style_g = str(sec_g.get("section_style") or "sculptural_release")
+            if role_g in ("quiet_intro", "outro"):
+                return 2
+            if role_g in ("verse", "interlude"):
+                if style_g == "gentle_duo_hold":
+                    return 3 if keys <= 7 else 4
+                return 2 if keys <= 7 else 3
+            if role_g == "final_chorus":
+                return min(max_total_active, max_holds_chorus + 1)
+            if style_g == "hybrid_release":
+                return max(2, max_holds_chorus - 1)
+            return max_holds_chorus
+
+        def can_occupy_span_capped(lane: int, from_ms: int, to_ms: int) -> bool:
+            if not can_occupy_span(lane, from_ms, to_ms):
+                return False
+            u0 = bisect.bisect_left(event_times, from_ms)
+            u1 = bisect.bisect_left(event_times, to_ms)
+            for u in event_times[u0:u1]:
+                if len(active_at[u]) + 1 > max_total_active:
+                    return False
+                # Respect gentle hold density ceiling inside non-chorus sections.
+                sec_u = section_at(u)
+                if sec_u["role"] in ("quiet_intro", "outro", "verse", "interlude"):
+                    if len(hold_lanes_at[u]) >= section_hold_cap(u):
+                        return False
+            return True
+
+        # 2a) Trim holds whose musical sustain evidence falls below the soft slider threshold.
+        for idx_o, n_o in enumerate(out):
+            if not n_o.hold:
+                continue
+            if pure_rice or note_sustain_score[idx_o] < sustain_threshold:
                 u0 = bisect.bisect_right(event_times, n_o.start)
                 mark_span(n_o.lane, event_times[u0] if u0 < len(event_times) else n_o.end, n_o.end, add=False)
                 out[idx_o] = Note(start=n_o.start, end=n_o.start, lane=n_o.lane, raw="")
-                hold_count -= 1
                 holds_trimmed_to_tap += 1
 
-        # 2b) Stretch existing holds forward onto future V32 onsets within free lane runway.
-        if target_holds is None or target_holds > 0:
+        # 2b) Stretch surviving holds forward onto future V32 onsets within phrase & lane runway.
+        if not pure_rice:
             for idx_o, n_o in enumerate(out):
                 if not n_o.hold:
                     continue
@@ -3209,68 +3948,37 @@ def rearrange_v32_notes_sculptural(
                 _, tgt_b, _ = hold_targets_for(n_o.start)
                 if (n_o.end - n_o.start) >= round(tgt_b * wb_g):
                     continue
-                cands, tgt_ms, _, _ = runway_onsets(idx_o, after_ms=n_o.end + 1)
-                if not cands:
+                ranked_cands = note_ranked_cands[idx_o]
+                if not ranked_cands:
                     continue
-                ranked_cands = sorted(
-                    cands,
-                    key=lambda t: (abs((t - n_o.start) - tgt_ms), -t),
-                )
                 for cand_end in ranked_cands:
-                    if can_occupy_span(n_o.lane, n_o.end, cand_end):
+                    if can_occupy_span_capped(n_o.lane, n_o.end, cand_end):
                         mark_span(n_o.lane, n_o.end, cand_end, add=True)
                         out[idx_o] = Note(start=n_o.start, end=cand_end, lane=n_o.lane, raw="")
                         holds_extended += 1
                         break
 
-        # 2c) Promote highest-priority taps into sculpted on-hit holds up to target_ln_ratio.
-        if target_holds is not None and hold_count < target_holds:
-            lh_ln = sum(1 for n_o in out if n_o.hold and n_o.lane in left_set)
-            rh_ln = sum(1 for n_o in out if n_o.hold and n_o.lane in right_set)
-            scored_taps: list[tuple[float, int, list[int]]] = []
-            for idx_o, n_o in enumerate(out):
-                if n_o.hold:
-                    continue
-                cands, tgt_ms, wb_g, _ = runway_onsets(idx_o, after_ms=n_o.start + 1)
-                if not cands:
-                    continue
-                ranked_cands = sorted(
-                    cands,
-                    key=lambda t: (abs((t - n_o.start) - tgt_ms), -t),
-                )
-                best_dur_wb = (ranked_cands[0] - n_o.start) / wb_g
-                off_g, _ = local_clock(n_o.start)
-                bp = (n_o.start - off_g) / wb_g
-                is_db = abs(bp % 4.0) < 0.14 or abs((bp % 4.0) - 4.0) < 0.14
-                is_bt = abs(bp % 1.0) < 0.14 or abs((bp % 1.0) - 1.0) < 0.14
-                role_g = section_at(n_o.start)["role"]
-                is_ch_g = role_g in ("chorus", "final_chorus", "coda_chorus")
-                score = (
-                    min(best_dur_wb, 4.0) * 1.4
-                    + (2.0 if is_db else 0.0)
-                    + (0.9 if is_bt else 0.0)
-                    + (0.7 if is_ch_g else 0.0)
-                )
-                scored_taps.append((score, idx_o, ranked_cands))
-            scored_taps.sort(key=lambda item: (-item[0], out[item[1]].start, out[item[1]].lane))
-            for _score, idx_o, ranked_cands in scored_taps:
-                if hold_count >= target_holds:
-                    break
+        # 2c) Promote musically sustained taps above the soft threshold (never blindly hit a quota!).
+        if not pure_rice:
+            promotable = [
+                (note_sustain_score[idx_o], idx_o)
+                for idx_o, n_o in enumerate(out)
+                if not n_o.hold and note_ranked_cands[idx_o] and note_sustain_score[idx_o] >= sustain_threshold
+            ]
+            promotable.sort(key=lambda item: (-item[0], out[item[1]].start, out[item[1]].lane))
+            for _score, idx_o in promotable:
                 n_o = out[idx_o]
-                # Gentle hand-LN balancing bonus when choosing whether to keep waiting isn't needed;
-                # prefer longest-scoring free onset starting right after n_o.start.
+                cue_o = ev_cues.get(n_o.start)
+                if slider < 0.80 and cue_o and cue_o.get("is_drum_only"):
+                    continue
                 u0 = bisect.bisect_right(event_times, n_o.start)
+                ranked_cands = note_ranked_cands[idx_o]
                 span_from = event_times[u0] if u0 < len(event_times) else ranked_cands[0]
                 for cand_end in ranked_cands:
-                    if can_occupy_span(n_o.lane, span_from, cand_end):
+                    if can_occupy_span_capped(n_o.lane, span_from, cand_end):
                         mark_span(n_o.lane, span_from, cand_end, add=True)
                         out[idx_o] = Note(start=n_o.start, end=cand_end, lane=n_o.lane, raw="")
-                        hold_count += 1
                         taps_promoted_to_ln += 1
-                        if n_o.lane in left_set:
-                            lh_ln += 1
-                        elif n_o.lane in right_set:
-                            rh_ln += 1
                         break
 
     val = validate(out, keys)
@@ -3302,6 +4010,11 @@ def rearrange_v32_notes_sculptural(
         "output_timestamps": len(out_times),
         "v32_timestamp_preserved_pct": preserved_pct,
         "target_ln_ratio": clamped_ln_target,
+        "ln_decision_source": "stem_sustain_evidence" if has_real_stems else "chart_sustain_prior",
+        "legato_archetype": archetype,
+        "section_styles": dict(sorted(Counter(
+            str(s.get("section_style") or "sculptural_release") for s in sections
+        ).items())),
         "holds_extended": holds_extended,
         "taps_promoted_to_ln": taps_promoted_to_ln,
         "holds_trimmed_to_tap": holds_trimmed_to_tap,

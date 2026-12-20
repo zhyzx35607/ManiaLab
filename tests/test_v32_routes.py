@@ -1017,7 +1017,7 @@ def test_v32_star_lock_retries_once_and_keeps_only_the_closer_candidate(route_ap
     assert selected["report"]["v32"]["star_measurement"]["stars"] == 5.4
 
 
-def test_fast_timing_only_project_can_generate_v32_without_manual_clock_gate(route_app):
+def test_fast_timing_only_project_requires_explicit_local_timing_confirmation(route_app):
     client = route_app["client"]
     project_id = route_app["project_id"]
     projects = route_app["projects"]
@@ -1025,6 +1025,24 @@ def test_fast_timing_only_project_can_generate_v32_without_manual_clock_gate(rou
     state["analysis"]["fast_timing_only"] = True
     state["analysis"]["tempo"]["stable"] = False
     projects.save(state)
+
+    unconfirmed = client.post(
+        f"/api/projects/{project_id}/v32-generate",
+        json={
+            "model_variant": "v32-mini",
+            "generation_strategy": "7k_to_torosu",
+            "keys": 10,
+            "difficulty": 5.5,
+            "hold_note_ratio": 0.55,
+            "star_lock_enabled": False,
+            "timing_confirmed": False,
+        },
+    )
+    assert unconfirmed.status_code == 200, unconfirmed.json
+    job = _wait_job(client, unconfirmed.json["id"])
+    assert job["status"] == "error", job
+    assert "Timing" in job["message"]
+    assert route_app["engine"].calls == []
 
     response = client.post(
         f"/api/projects/{project_id}/v32-generate",
@@ -1035,7 +1053,7 @@ def test_fast_timing_only_project_can_generate_v32_without_manual_clock_gate(rou
             "difficulty": 5.5,
             "hold_note_ratio": 0.55,
             "star_lock_enabled": False,
-            "timing_confirmed": False,
+            "timing_confirmed": True,
         },
     )
     assert response.status_code == 200, response.json
@@ -1232,7 +1250,12 @@ def test_legacy_v32_auto_does_not_restore_neural_timing_on_octave_ambiguity(rout
 
     response = route_app["client"].post(
         f"/api/projects/{route_app['project_id']}/v32-generate",
-        json={"timing_source": "v32_auto", "keys": 7, "generation_strategy": "native"},
+        json={
+            "timing_source": "v32_auto",
+            "timing_confirmed": True,
+            "keys": 7,
+            "generation_strategy": "native",
+        },
     )
     assert response.status_code == 200, response.json
     job = _wait_job(route_app["client"], response.json["id"])
@@ -1830,7 +1853,7 @@ def test_leak_radar_writes_editor_bookmarks_and_candidate_report(route_app, monk
     assert any(2000 <= bookmark <= 3000 for bookmark in bookmarks)
 
 
-def test_v32_rejects_unavailable_runtime_but_auto_accepts_unstable_timing(route_app):
+def test_v32_rejects_unavailable_runtime_and_requires_unstable_timing_confirmation(route_app):
     engine = route_app["engine"]
     engine.available = False
     url = f"/api/projects/{route_app['project_id']}/v32-generate"
@@ -1845,6 +1868,14 @@ def test_v32_rejects_unavailable_runtime_but_auto_accepts_unstable_timing(route_
     unstable = route_app["client"].post(url, json={"timing_source": "v32_auto"})
     assert unstable.status_code == 200
     generated = _wait_job(route_app["client"], unstable.json["id"])
+    assert generated["status"] == "error", generated
+    assert "Timing" in generated["message"]
+
+    confirmed = route_app["client"].post(
+        url, json={"timing_source": "v32_auto", "timing_confirmed": True},
+    )
+    assert confirmed.status_code == 200, confirmed.json
+    generated = _wait_job(route_app["client"], confirmed.json["id"])
     assert generated["status"] == "done", generated
     assert route_app["engine"].calls[-1]["timing_source"] == "manual"
     state = route_app["projects"].load(route_app["project_id"])

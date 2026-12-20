@@ -110,7 +110,7 @@
                 </select>
               </label>
             </div>
-            <p id="batchFastTimingNote" class="muted compact">V32 仅估计 BPM / Offset。选择「全曲构型」时会为每首歌运行完整采音。</p>
+            <p id="batchFastTimingNote" class="muted compact">V32 第一步只做极速 BPM / Offset 预检，不运行 Basic Pitch。拍线不稳定时需校准或确认后才能生成；「全曲构型」会运行完整采音。</p>
             <div id="batchSculpturalControls" class="sculptural-controls hidden">
               <label class="field">全曲构型风格
                 <select id="batchSculpturalStyle">
@@ -884,7 +884,7 @@
               </label>
               <p id="v32ComposerHint" class="muted compact v32-native-controls">V32 保留原生排键，并按音乐段落调整难度与编排。</p>
 
-              <p id="v32TimingHint" class="muted compact hidden" role="status">本地拍线有波动；仍可直接生成，也可调整 BPM / Offset 或粘贴参考 Timing。</p>
+              <p id="v32TimingHint" class="muted compact hidden" role="status">自动 Timing 未通过稳定性检查；校准 BPM / Offset，或勾选下方确认后再生成。</p>
 
               <details id="v32AdvancedControls" class="pro-drawer">
                 <summary>高级参数与微调 <span>默认已调优防漏音与放手</span></summary>

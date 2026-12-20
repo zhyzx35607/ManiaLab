@@ -1527,6 +1527,20 @@ def build_v32_operation(
         fast_timing_only = bool(analysis.get("fast_timing_only"))
         timing_source = options["timing_source"]
         local_timing = timing_source == "local_timing"
+        timing_gate_bypassed = (
+            local_timing
+            and not bool((analysis.get("tempo") or {}).get("stable", False))
+            and timing_confirmed
+        )
+        if (
+            local_timing
+            and not bool((analysis.get("tempo") or {}).get("stable", False))
+            and not timing_confirmed
+        ):
+            raise ValueError(
+                "当前自动 Timing 未通过稳定性检查。请先校准 BPM / Offset，"
+                "或勾选“允许按当前 BPM / Offset 继续”后重试"
+            )
         timing_fallback = None
         auto_timing_fallback = False
         if cancelled():
@@ -2258,6 +2272,8 @@ def build_v32_operation(
                 structure_report=structure_arc,
                 preserve_fln=options["torosu_ln_mode"] == "fln",
                 target_ln_ratio=options["hold_note_ratio"],
+                analysis=analysis,
+                audio_shift_ms=tempo["audio_shift_ms"],
             )
             repair_report = {
                 "reassigned": True,
@@ -2531,7 +2547,7 @@ def build_v32_operation(
             "fast_timing_only": fast_timing_only,
             "fast_timing_only_ignored_for_clock": not local_timing and fast_timing_only,
             "timing_confidence_gate_bypassed": bool(
-                local_timing
+                timing_gate_bypassed
             ),
             "audio_input": "original_source",
             "inference_audio_input": (
@@ -2662,6 +2678,8 @@ def build_v32_operation(
                         structure_report=structure_arc,
                         preserve_fln=options["torosu_ln_mode"] == "fln",
                         target_ln_ratio=options["hold_note_ratio"],
+                        analysis=analysis,
+                        audio_shift_ms=tempo["audio_shift_ms"],
                     )
                     repair = {
                         "reassigned": True,

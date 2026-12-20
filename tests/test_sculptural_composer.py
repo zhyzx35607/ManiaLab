@@ -911,3 +911,85 @@ def test_rearrange_v32_sculpts_ln_ratio_and_stretches_holds():
     assert ln_ratio_low <= 0.15, ln_ratio_low
 
 
+def test_rearrange_v32_uses_real_stem_evidence_and_soft_slider_bias():
+    # Build 2 sections at 120 BPM (500ms/beat):
+    # - 0..8000ms: crisp drum-driven verse (short transients, NO vocal/piano sustains)
+    # - 8000..16000ms: lush sustained vocal + piano chorus
+    notes: list[Note] = []
+    candidates: list[dict] = []
+    for idx in range(16):
+        t = idx * 500
+        notes.append(Note(t, t, idx % 7))
+        candidates.append({"voice": "drums", "start": t, "end": t + 80, "strength": 0.85, "pitch": 36})
+    for idx in range(16):
+        t = 8000 + idx * 500
+        notes.append(Note(t, t + (1000 if idx % 2 == 0 else 0), idx % 7))
+        notes.append(Note(t, t, (idx + 3) % 7))
+        candidates.append({"voice": "vocals", "start": t, "end": t + 900, "strength": 0.88, "pitch": 67})
+        candidates.append({"voice": "piano", "start": t, "end": t + 950, "strength": 0.80, "pitch": 60})
+    analysis = {
+        "duration": 16.5,
+        "candidates": candidates,
+        "segments": [
+            {"start_ms": 0, "end_ms": 8000, "similarity_group": "A"},
+            {"start_ms": 8000, "end_ms": 16500, "similarity_group": "B"},
+        ],
+    }
+    ratios: list[float] = []
+    mid_rep: dict = {}
+    for sl in (0.0, 0.25, 0.60, 0.80):
+        out, rep = rearrange_v32_notes_sculptural(
+            notes,
+            keys=7,
+            model_keys=7,
+            bpm=120.0,
+            offset_ms=0.0,
+            style="legato_release",
+            timing_points=["0,500,4,2,0,70,1,0"],
+            structure_report={"segments": analysis["segments"]},
+            target_ln_ratio=sl,
+            analysis=analysis,
+        )
+        assert validate(out, 7)["valid"] is True
+        assert rep["ln_decision_source"] == "stem_sustain_evidence"
+        ratios.append(rep["ln_pct"])
+        if sl == 0.60:
+            mid_rep = rep
+
+    assert ratios[0] == 0.0
+    assert ratios[0] < ratios[1] <= ratios[2] <= ratios[3]
+    verse_secs = [s for s in mid_rep["sections"] if s["start_ms"] < 4000]
+    chorus_secs = [s for s in mid_rep["sections"] if s["start_ms"] >= 8000]
+    assert verse_secs and chorus_secs
+    assert verse_secs[0]["section_style"] != "sculptural_release"
+    assert chorus_secs[0]["section_style"] == "sculptural_release"
+    assert verse_secs[0]["ln_pct"] < chorus_secs[0]["ln_pct"]
+
+
+def test_section_style_selector_adapts_across_verse_textures():
+    from manialab.sculptural_composer import _choose_section_style
+
+    guitar_verse = {
+        "has_stems": True, "vocal_rate": 0.6, "drum_rate": 0.2,
+        "piano_rate": 0.0, "guitar_rate": 1.1, "sustain_ratio": 0.22,
+    }
+    drum_verse = {
+        "has_stems": True, "vocal_rate": 0.5, "drum_rate": 1.3,
+        "piano_rate": 0.0, "guitar_rate": 0.1, "sustain_ratio": 0.18,
+    }
+    ballad_verse = {
+        "has_stems": True, "vocal_rate": 1.0, "drum_rate": 0.2,
+        "piano_rate": 0.9, "guitar_rate": 0.0, "sustain_ratio": 0.68,
+    }
+    sparse_verse = {
+        "has_stems": True, "vocal_rate": 0.5, "drum_rate": 0.1,
+        "piano_rate": 0.1, "guitar_rate": 0.1, "sustain_ratio": 0.20,
+    }
+    assert _choose_section_style("verse", guitar_verse, keys=7) == "guitar_fingerpick_flow"
+    assert _choose_section_style("verse", drum_verse, keys=7) == "light_split_pulse"
+    assert _choose_section_style("verse", ballad_verse, keys=7) == "gentle_duo_hold"
+    assert _choose_section_style("verse", sparse_verse, keys=7) == "sparse_ballad_rice"
+    assert _choose_section_style("quiet_intro", guitar_verse, keys=7) == "sparse_melody"
+    assert _choose_section_style("pre_chorus", ballad_verse, keys=7) == "build_up"
+
+

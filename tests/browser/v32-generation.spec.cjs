@@ -154,6 +154,22 @@ test('the visible full-song style controls the primary generation action', async
   });
 });
 
+test('unstable local V32 timing must be confirmed before the main generator is enabled', async ({ page }) => {
+  const projectId = await openV32Project(page);
+  const project = await page.evaluate(async id => {
+    const response = await fetch(`/api/projects/${id}`);
+    return response.json();
+  }, projectId);
+  project.analysis.tempo.stable = false;
+  await page.route(`**/api/projects/${projectId}`, route => route.fulfill({ json: project }));
+  await page.reload();
+  await page.locator('#recent').selectOption(projectId);
+  await expect(page.locator('#generate')).toBeDisabled();
+  await expect(page.locator('#v32TimingHint')).toBeVisible();
+  await page.locator('#timingConfirmed').check();
+  await expect(page.locator('#generate')).toBeEnabled();
+});
+
 test('V32 release-focused composition submits through the main style control', async ({ page }) => {
   const projectId = await openV32Project(page);
   let submitted;
