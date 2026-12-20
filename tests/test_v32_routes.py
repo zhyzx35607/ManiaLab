@@ -1221,6 +1221,7 @@ def test_legacy_ranked_polish_off_maps_to_raw_composer_mode(route_app):
      ("release_composer", "release_focus"),
      ("sculptural_legato", "release_focus"),
      ("sculptural_peak", "balanced"),
+     ("tourney_release", "release_focus"),
      ("v32_raw", "off")],
 )
 def test_explicit_phrase_mode_keeps_legacy_report_alias(route_app, mode, legacy):
@@ -1630,7 +1631,7 @@ def test_v32_7k_inference_is_reused_for_multiple_target_keysets(route_app):
         assert {parse_osu(archive.read(name).decode("utf-8"))["keys"] for name in charts} == {7, 10}
 
 
-@pytest.mark.parametrize("mode", ["sculptural_legato", "sculptural_peak"])
+@pytest.mark.parametrize("mode", ["sculptural_legato", "sculptural_peak", "tourney_release"])
 def test_v32_sculptural_rearrange_bypasses_torosu_single_and_multi_keyset(route_app, mode):
     client = route_app["client"]
     project_id = route_app["project_id"]
@@ -1674,7 +1675,9 @@ def test_v32_sculptural_rearrange_bypasses_torosu_single_and_multi_keyset(route_
         sculpt = item["report"]["v32"]["ranked_polish"]["sculptural"]
         assert sculpt["keys"] == expected_keys
         assert sculpt["algorithm"] == "v32_sculptural_rearrange_v1"
-        assert sculpt["choreography_version"] == "v2_bold_multikey"
+        assert sculpt["choreography_version"] == (
+            "tourney_release_v7" if mode == "tourney_release" else "v2_bold_multikey"
+        )
         assert sculpt["release_handover"]["surgical_fallback_applied"] is True
         assert "未经过 Torosu" in item["selection"]["message"]
 

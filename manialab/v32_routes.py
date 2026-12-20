@@ -387,10 +387,11 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         "sculptural_composer",
         "sculptural_legato",
         "sculptural_peak",
+        "tourney_release",
         "v32_raw",
     ):
         raise ValueError(
-            "pattern_composer_mode 必须为 ranked_composer、release_composer、sculptural_composer、sculptural_legato、sculptural_peak 或 v32_raw"
+            "pattern_composer_mode 必须为 ranked_composer、release_composer、sculptural_composer、sculptural_legato、sculptural_peak、tourney_release 或 v32_raw"
         )
     composer_reverse = {
         "v32_raw": "off",
@@ -399,6 +400,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         "sculptural_composer": "release_focus",
         "sculptural_legato": "release_focus",
         "sculptural_peak": "balanced",
+        "tourney_release": "release_focus",
     }
     ranked_polish_mode = composer_reverse[pattern_composer_mode]
     auto_kiai = payload.get("auto_kiai", True)
@@ -795,9 +797,13 @@ def _run_sculptural_rearrange_with_fallback(
     from .sculptural_composer import rearrange_v32_notes_sculptural
 
     rearrange_style = (
-        "legato_release"
-        if options["pattern_composer_mode"] == "sculptural_legato"
-        else "ranked_peak"
+        "tourney_release"
+        if options["pattern_composer_mode"] == "tourney_release"
+        else (
+            "legato_release"
+            if options["pattern_composer_mode"] == "sculptural_legato"
+            else "ranked_peak"
+        )
     )
     rearranged, sculpt_report = rearrange_v32_notes_sculptural(
         notes,
@@ -960,6 +966,7 @@ def _dynamic_v32_sections(
         "sculptural_composer",
         "sculptural_legato",
         "sculptural_peak",
+        "tourney_release",
     ):
         return []
     rows = structure_arc.get("segments", []) if isinstance(structure_arc, dict) else []
@@ -2295,6 +2302,7 @@ def build_v32_operation(
         is_sculptural_rearrange = options["pattern_composer_mode"] in (
             "sculptural_legato",
             "sculptural_peak",
+            "tourney_release",
         )
         mother_composer_options = (
             {**options, "pattern_composer_mode": "ranked_composer"}

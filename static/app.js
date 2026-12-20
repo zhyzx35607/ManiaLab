@@ -292,7 +292,7 @@ function v32UiOptions(prefix){
     vocal_boost_mode:$(`${prefix}VocalBoostMode`)?.value||'demucs',
     vocal_gap_fill:$(`${prefix}VocalGapFill`)?.checked??true,
     pattern_composer_mode:patternComposerMode,
-    ranked_polish_mode:{ranked_composer:'balanced',release_composer:'release_focus',sculptural_composer:'release_focus',sculptural_legato:'release_focus',sculptural_peak:'balanced',v32_raw:'off'}[patternComposerMode]||'balanced',
+    ranked_polish_mode:{ranked_composer:'balanced',release_composer:'release_focus',sculptural_composer:'release_focus',sculptural_legato:'release_focus',sculptural_peak:'balanced',tourney_release:'release_focus',v32_raw:'off'}[patternComposerMode]||'balanced',
     auto_kiai:$(`${prefix}AutoKiai`)?.checked??true,
     mapper_style:mapperStyle,
     key_style:keyStyle,
@@ -694,6 +694,7 @@ function updateGenerationButtons(){
   const composerHints={
     release_composer:'该模式向 V32 强调 LN 放手与协同编排。',
     sculptural_legato:'保留 V32 听音与打击时间，丢弃原轨道并按 LN 比例滑块拉长/重塑连绵放手长条。',
+    tourney_release:'赛图放手协调（v7）：忠实 V32 采音与句间断条，以 3.5–6b 长轨锁指搭配 0.5–1b 短条齐放门，仅在有空槽节拍补纯长条（不塞假米），双手均衡 6–10K 原生重排（7K 约 2.8–3.6★）。',
     sculptural_peak:'保留 V32 听音与打击时间，丢弃原轨道并按 LN 比例与高难对称构型重排整曲。',
   };
   $('v32ComposerHint').textContent=composerHints[$('v32PatternComposerMode').value]||'V32 保留原生排键，并按音乐段落调整难度与编排。';
@@ -913,6 +914,7 @@ function updateBatchControls(){
   const batchComposerHints={
     release_composer:'此模式会向 V32 强调 LN 放手与协同编排。',
     sculptural_legato:'保留 V32 听音与打击时间，丢弃原轨道并按 LN 比例滑块拉长/重塑连绵放手长条。',
+    tourney_release:'赛图放手协调（v7）：忠实 V32 采音与句间断条，以 3.5–6b 长轨锁指搭配 0.5–1b 短条齐放门，仅在有空槽节拍补纯长条（不塞假米），双手均衡 6–10K 原生重排（7K 约 2.8–3.6★）。',
     sculptural_peak:'保留 V32 听音与打击时间，丢弃原轨道并按 LN 比例与高难对称构型重排整曲。',
   };
   $('batchComposerHint').textContent=batchComposerHints[$('batchPatternComposerMode').value]||'V32 保留原生排键，并按音乐段落调整难度与编排。';

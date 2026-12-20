@@ -483,6 +483,7 @@ def compose_ranked_phrases(
         "sculptural_composer",
         "sculptural_legato",
         "sculptural_peak",
+        "tourney_release",
         "v32_raw",
     ):
         raise ValueError("pattern_composer_mode 无效")
@@ -496,10 +497,13 @@ def compose_ranked_phrases(
         report["surgical_health"] = _surgical_health(original, original, keys)
         return original, report
 
-    if mode in ("sculptural_legato", "sculptural_peak"):
+    if mode in ("sculptural_legato", "sculptural_peak", "tourney_release"):
         from .sculptural_composer import rearrange_v32_notes_sculptural
 
-        style = "legato_release" if mode == "sculptural_legato" else "ranked_peak"
+        style = (
+            "tourney_release" if mode == "tourney_release"
+            else ("legato_release" if mode == "sculptural_legato" else "ranked_peak")
+        )
         composed, sculpt_report = rearrange_v32_notes_sculptural(
             original,
             keys=keys,

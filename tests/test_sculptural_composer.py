@@ -1111,3 +1111,63 @@ def test_rearrange_v32_preserves_elastic_mother_and_lifts_final_chorus():
     assert rep10_c["multikey_chord_expansions"] > rep10_m["multikey_chord_expansions"]
 
 
+@pytest.mark.parametrize("keys", [6, 7, 8, 9, 10])
+def test_tourney_release_follows_coefficient_and_grid_laws(keys: int):
+    # 130 BPM (461.54ms/beat): sparse verse -> chorus -> climax -> outro
+    beat = 60000.0 / 130.0
+    notes: list[Note] = []
+    for b in range(0, 64):
+        t = round(b * beat)
+        notes.append(Note(t, t + (round(0.5 * beat) if b % 3 == 0 else 0), b % 7))
+        if b % 2 == 0 and 16 <= b < 48:
+            notes.append(Note(t, t + round(beat), (b + 3) % 7))
+    tps = [f"0,{beat:.6f},4,2,0,70,1,0"]
+    struct = {
+        "segments": [
+            {"start_ms": 0, "end_ms": round(16 * beat), "similarity_group": "V"},
+            {"start_ms": round(16 * beat), "end_ms": round(32 * beat), "similarity_group": "C"},
+            {"start_ms": round(32 * beat), "end_ms": round(48 * beat), "similarity_group": "C"},
+            {"start_ms": round(48 * beat), "end_ms": round(64 * beat), "similarity_group": "O"},
+        ],
+    }
+    out, rep = rearrange_v32_notes_sculptural(
+        notes,
+        keys=keys,
+        model_keys=7,
+        bpm=130.0,
+        offset_ms=0.0,
+        division=12,
+        style="tourney_release",
+        timing_points=tps,
+        structure_report=struct,
+    )
+    assert validate(out, keys)["valid"] is True
+    assert grid_report(out, {"bpm": 130.0, "offset": 0.0, "division": 12}, timing_points=tps)["off_grid"] == 0
+    assert rep["mode"] == "tourney_release"
+    assert rep["choreography_version"] == "tourney_release_v7"
+    assert rep["v32_timestamp_preserved_pct"] == 100.0
+    assert rep["final_chorus_lifted_notes"] == 0
+    assert rep["added_tap_mates"] == 0
+    assert rep["phrase_break_count"] >= 0
+    assert rep["rel_on_hit_pct"] >= 85.0
+    assert rep["sim_rel_pct"] >= 50.0
+    assert rep["mixed_len_hold_chord_pct"] >= 50.0
+    assert rep["bg_zero_pct"] <= 65.0
+    assert rep["scissor_pct"] > 0.0
+    assert rep["minijacks_lt_half_beat"] == 0
+    # Ensure two-hand balance (prevent regression to single-hand chord overload)
+    half = keys // 2
+    by_t_check: dict[int, list[int]] = {}
+    for n in out:
+        by_t_check.setdefault(n.start, []).append(n.lane)
+    one_hand_ch = sum(
+        1 for ls in by_t_check.values()
+        if len(ls) >= 2 and ((all(l < half for l in ls)) or (all(l >= (keys + 1) // 2 for l in ls)))
+    )
+    assert one_hand_ch / max(1, len(by_t_check)) <= 0.12
+    if keys == 7:
+        assert rep["max_raw_load"] <= 7.0
+    if keys >= 8:
+        assert rep["pinky_solo_or_indep_count"] > 0
+
+
