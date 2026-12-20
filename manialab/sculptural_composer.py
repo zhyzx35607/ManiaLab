@@ -3223,6 +3223,14 @@ def _build_v32_sections(
             role, intensity = "outro", 0.55
         elif low_vocal and 0 < idx < n_sec - 1 and d_norm < 0.78:
             role, intensity = "interlude", 0.72
+        elif (
+            idx + 1 < n_sec
+            and rows[idx + 1]["density"] >= row["density"] * 1.25
+            and row["density"] >= med_d * 0.75
+            and d_norm < 0.88
+        ):
+            # Keep build-up sections (e.g. PreC2 before a denser Chorus2) airy instead of inflating them as choruses.
+            role, intensity = "pre_chorus", 0.88
         elif d_norm >= 0.80 or row["density"] >= med_d * 1.14:
             role, intensity = "chorus", 1.04
         elif idx + 1 < n_sec and row["density"] >= med_d * 0.94 and rows[idx + 1]["density"] >= row["density"]:
@@ -3235,6 +3243,19 @@ def _build_v32_sections(
     chorus_idxs = [i for i, r in enumerate(rows) if r["role"] == "chorus"]
     if chorus_idxs:
         peak_idx = max(chorus_idxs, key=lambda i: (rows[i]["density"], i))
+        # If the section immediately following the peak chorus (not outro) is still energetic,
+        # treat it as the final chorus climax so V32's weakened ending hook gets lifted properly.
+        trailing_idx = peak_idx + 1
+        if (
+            trailing_idx < n_sec
+            and rows[trailing_idx]["role"] not in ("outro", "interlude")
+            and rows[trailing_idx]["density"] >= med_d * 0.90
+            and rows[trailing_idx]["density"] >= max_d * 0.55
+        ):
+            if trailing_idx not in chorus_idxs:
+                chorus_idxs.append(trailing_idx)
+                rows[trailing_idx]["role"] = "chorus"
+            peak_idx = trailing_idx
         for i in chorus_idxs:
             if i == peak_idx:
                 rows[i]["role"] = "final_chorus"
@@ -3253,6 +3274,229 @@ def _build_v32_sections(
     return rows
 
 
+_MAPPER_CHOREO_PROFILES: dict[str, dict[str, float]] = {
+    "auto": {"gate_bias": 0.0, "stair_bias": 0.0, "sweep_bias": 0.0, "pinky_bias": 0.0, "sym_bonus": 0.0, "chord_lift": 0.0},
+    "mochineko": {"gate_bias": 0.3, "stair_bias": 0.5, "sweep_bias": -0.2, "pinky_bias": -0.2, "sym_bonus": 0.2, "chord_lift": -1.0},
+    "syrion": {"gate_bias": 0.6, "stair_bias": 0.2, "sweep_bias": 0.6, "pinky_bias": 0.6, "sym_bonus": 0.1, "chord_lift": 0.5},
+    "irone_osu": {"gate_bias": 0.4, "stair_bias": 0.3, "sweep_bias": 0.4, "pinky_bias": 0.5, "sym_bonus": 0.5, "chord_lift": 0.5},
+    "carpihat": {"gate_bias": 0.9, "stair_bias": -0.2, "sweep_bias": 0.2, "pinky_bias": 0.3, "sym_bonus": 0.8, "chord_lift": 0.8},
+}
+
+_FALLBACK_RINGS: dict[int, tuple[int, ...]] = {
+    6: (0, 5, 2, 3, 1, 4),
+    7: (0, 6, 2, 4, 3, 1, 5),
+    8: (0, 7, 2, 5, 1, 6, 3, 4),
+    9: (0, 8, 2, 6, 4, 1, 7, 3, 5),
+    10: (0, 9, 4, 5, 2, 7, 1, 8, 3, 6),
+}
+
+
+def _mapper_choreo_profile(mapper_style: str | None) -> dict[str, float]:
+    key = str(mapper_style or "auto").strip().lower()
+    return _MAPPER_CHOREO_PROFILES.get(key, _MAPPER_CHOREO_PROFILES["auto"])
+
+
+def _pick_bold_chorus_shape(
+    cues: list[dict],
+    *,
+    keys: int,
+    pair_idx: int,
+    role: str,
+    prev_shape: str | None,
+    prev2_shape: str | None,
+    used_counts: Counter[str],
+    mapper_profile: dict[str, float],
+) -> str:
+    """Pick a visually unmistakable chorus shape for 6-10K from cue / V32 energy."""
+    voc_sus = sum(1 for c in cues if _safe_float(c.get("vocal_dur_wb"), 0.0) >= 1.0 or "vocals" in (c.get("voices") or ()))
+    drum_cnt = sum(1 for c in cues if "drums" in (c.get("voices") or ()))
+    guitar_cnt = sum(1 for c in cues if "guitar" in (c.get("voices") or ()) or _safe_float(c.get("guitar_dur_wb"), 0.0) > 0.0)
+    piano_cnt = sum(1 for c in cues if "piano" in (c.get("voices") or ()) or _safe_float(c.get("piano_dur_wb"), 0.0) > 0.0)
+    is_climax = role == "final_chorus"
+
+    scores: dict[str, float] = {
+        "full_stair_up": 1.35 + (0.55 if pair_idx % 4 == 0 else 0.0) + mapper_profile["stair_bias"],
+        "full_stair_down": 1.35 + (0.55 if pair_idx % 4 == 2 else 0.0) + mapper_profile["stair_bias"],
+        "wing_frame_block": 1.65 + min(1.5, drum_cnt * 0.14) + (0.45 if pair_idx % 2 == 1 else 0.0) + mapper_profile["sym_bonus"] * 0.5,
+        "release_gate_anchors": 1.60 + min(1.8, voc_sus * 0.25) + min(0.7, piano_cnt * 0.2) + mapper_profile["gate_bias"],
+        "hand_shift_sweep": 1.45 + min(1.4, guitar_cnt * 0.12) + (0.65 if is_climax else 0.0) + mapper_profile["sweep_bias"],
+    }
+    if keys >= 8:
+        pinky_boost = 0.75 if keys == 10 else (0.55 if keys == 9 else 0.30)
+        scores["pinky_rail_indep"] = 1.50 + pinky_boost + (0.40 if pair_idx % 2 == 1 else 0.0) + mapper_profile["pinky_bias"]
+    for name in list(scores):
+        scores[name] -= 1.15 * used_counts[name]
+    if prev_shape in scores:
+        scores[prev_shape] -= 5.0
+    if prev2_shape in scores:
+        scores[prev2_shape] -= 2.2
+    return max(scores.items(), key=lambda kv: (kv[1], kv[0]))[0]
+
+
+def _bold_shape_lanes(
+    shape: str,
+    *,
+    keys: int,
+    ev_in_phrase: int,
+    slot: int,
+    bar_flip: bool,
+    is_climax: bool,
+    is_harmonic_db: bool,
+) -> list[int]:
+    """Generate crisp, wide, full-finger 6-10K shapes (staircases step by onset index)."""
+    def mir(lane: int) -> int:
+        return (keys - 1 - lane) if bar_flip else lane
+
+    sub = slot % 8
+    prefs: list[int]
+    if shape in ("full_stair_up", "full_stair_down"):
+        # Step strictly by onset index so stairs sweep every lane cleanly with zero skipped steps.
+        step = ev_in_phrase % keys
+        lead = step if shape == "full_stair_up" else (keys - 1 - step)
+        span = max(2, (keys + 1) // 2)
+        harm = (lead + span) % keys if lead < span else (lead - span)
+        far_wing = (keys - 1) if lead < keys // 2 else 0
+        mid_mate = (lead + max(2, span - 1)) % keys
+        prefs = [mir(lead), mir(harm), mir(far_wing), mir(mid_mate)]
+        if keys >= 9 and is_harmonic_db:
+            prefs.extend([mir(0 if lead != 0 else 1), mir(keys - 1 if lead != keys - 1 else keys - 2)])
+    elif shape == "wing_frame_block":
+        frames_by_k: dict[int, list[list[int]]] = {
+            6: [[0, 5, 2, 3], [1, 4], [0, 5], [2, 3], [0, 3, 5], [1, 4], [0, 4], [1, 5]],
+            7: [[0, 6, 3], [2, 4], [1, 5, 3], [0, 4], [2, 6], [1, 5], [0, 6, 2], [1, 4]],
+            8: [[0, 7, 3, 4], [1, 6, 2, 5], [0, 7, 2, 5], [1, 6], [0, 3, 4, 7], [1, 2, 5, 6], [0, 7], [2, 5]],
+            9: [[0, 8, 4, 2, 6], [1, 7, 3, 5], [0, 8, 3, 5], [1, 7, 4], [0, 2, 6, 8], [1, 3, 5, 7], [0, 8, 4], [2, 6]],
+            10: [[0, 9, 4, 5, 2, 7], [1, 8, 3, 6], [0, 9, 2, 7], [1, 8, 4, 5], [0, 2, 7, 9], [1, 3, 6, 8], [0, 9, 3, 6], [2, 4, 5, 7]],
+        }
+        prefs = [mir(l) for l in frames_by_k[keys][sub]]
+    elif shape == "release_gate_anchors":
+        gates_by_k: dict[int, list[list[int]]] = {
+            6: [[0, 2, 3, 5], [1, 4], [0, 5], [2, 3], [0, 1, 4, 5], [0, 3], [2, 5], [1, 4]],
+            7: [[0, 2, 4, 6], [1, 5], [0, 6], [2, 4], [1, 5, 3], [0, 4], [2, 6], [1, 5]],
+            8: [[0, 2, 5, 7], [1, 6], [0, 7], [3, 4], [0, 3, 4, 7], [1, 5], [2, 6], [1, 6]],
+            9: [[0, 2, 4, 6, 8], [1, 7], [0, 8], [3, 5], [1, 3, 5, 7], [0, 6], [2, 8], [1, 4, 7]],
+            10: [[0, 2, 4, 5, 7, 9], [1, 8], [0, 9], [3, 6], [1, 3, 6, 8], [0, 4, 9], [2, 5, 7], [1, 8]],
+        }
+        if is_climax and is_harmonic_db:
+            climax_gate = {
+                6: [0, 1, 4, 5],
+                7: [0, 1, 3, 5, 6],
+                8: [0, 1, 3, 4, 6, 7],
+                9: [0, 1, 3, 4, 5, 7, 8],
+                10: [0, 1, 3, 4, 5, 6, 8, 9],
+            }[keys]
+            prefs = [mir(l) for l in climax_gate]
+        else:
+            prefs = [mir(l) for l in gates_by_k[keys][sub]]
+    elif shape == "hand_shift_sweep":
+        sweeps_by_k: dict[int, list[list[int]]] = {
+            6: [[5, 3, 1], [4, 2, 0], [3, 1], [4, 0], [0, 2, 4], [1, 3, 5], [2, 4], [1, 5]],
+            7: [[6, 4, 2], [5, 3, 1], [4, 2, 0], [5, 1], [0, 2, 4], [1, 3, 5], [2, 4, 6], [1, 5]],
+            8: [[7, 5, 3, 1], [6, 4, 2, 0], [5, 3, 1], [6, 2], [0, 2, 4, 6], [1, 3, 5, 7], [2, 4, 6], [1, 5]],
+            9: [[8, 6, 4, 2], [7, 5, 3, 1], [6, 4, 2, 0], [7, 1], [0, 2, 4, 6], [1, 3, 5, 7], [2, 4, 6, 8], [1, 7]],
+            10: [[9, 7, 5, 3], [8, 6, 4, 2], [7, 5, 3, 1], [6, 4, 2, 0], [0, 2, 4, 6], [1, 3, 5, 7], [2, 4, 6, 8], [3, 5, 7, 9]],
+        }
+        prefs = [mir(l) for l in sweeps_by_k[keys][sub]]
+    else:  # pinky_rail_indep (8K/9K/10K): independent outer pinky rail & solo accents (NOT glued to ring!)
+        pinky_first = (sub < 4) ^ bar_flip
+        anchor_pinky = 0 if pinky_first else (keys - 1)
+        opp_pinky = (keys - 1) - anchor_pinky
+        if pinky_first:
+            # Skip ring lane (1) on immediate inner weave so pinky acts truly independently!
+            inner_weave = [2, 3, 4] if keys >= 9 else [2, 3]
+            opp_pool = list(range(keys - 1, (keys // 2) - 1, -1))
+        else:
+            inner_weave = [keys - 3, keys - 4, keys - 5] if keys >= 9 else [keys - 3, keys - 4]
+            opp_pool = list(range(0, keys // 2))
+        inner_pick = inner_weave[ev_in_phrase % len(inner_weave)]
+        opp_pick = opp_pool[ev_in_phrase % len(opp_pool)]
+        if is_harmonic_db or sub in (0, 4):
+            prefs = [anchor_pinky, opp_pick, inner_pick, opp_pinky]
+        elif sub % 2 == 1:
+            # Crisp solo/opposite pinky punch independent of ring finger!
+            prefs = [opp_pick, inner_pick, anchor_pinky, opp_pinky]
+        else:
+            prefs = [inner_pick, opp_pick, opp_pinky, anchor_pinky]
+
+    ring = _FALLBACK_RINGS[keys]
+    ordered_ring = tuple(reversed(ring)) if bar_flip else ring
+    out: list[int] = []
+    for lane in (*prefs, *ordered_ring):
+        li = max(0, min(keys - 1, int(lane)))
+        if li not in out:
+            out.append(li)
+    return out
+
+
+def _target_chorus_chord_size(
+    raw_len: int,
+    *,
+    keys: int,
+    role: str,
+    shape: str,
+    slot: int,
+    is_harmonic_db: bool,
+    mapper_profile: dict[str, float],
+    work_beat_ms: float,
+    next_gap_ms: int,
+) -> int:
+    """Compute readable full-finger chord thickness for 6-10K without mid-bar glitches."""
+    is_ch = role in ("chorus", "final_chorus", "coda_chorus")
+    is_climax = role == "final_chorus"
+    if not is_ch:
+        # Cap accidental mid-verse outliers cleanly while staying light & musical.
+        cap = 2 if role in ("quiet_intro", "outro") else (3 if keys <= 8 else 4)
+        return max(1, min(raw_len, cap))
+
+    if keys == 7:
+        # Cap awkward mid-bar 5/6-key glitches down to 4; allow wide 5-key ONLY on climax downbeats!
+        cap = 5 if (is_climax and is_harmonic_db and raw_len >= 4) else 4
+        return max(1, min(raw_len, cap))
+    if keys == 6:
+        return max(1, min(raw_len, 4))
+
+    # 8K / 9K / 10K: engage full finger span on musical chorus downbeats & release gates!
+    base_len = max(1, min(raw_len, keys))
+    lift = mapper_profile["chord_lift"]
+    if raw_len <= 1 and not (is_harmonic_db and is_climax and lift >= 0.0):
+        return 1
+    # Guard fast subdivisions so wide 6-8 key chords stay playable & rhythmic.
+    if next_gap_ms < round(0.45 * work_beat_ms):
+        return max(1, min(base_len, 3 if keys <= 9 else 4))
+
+    is_gate_slot = (slot % 4 == 0) and shape in ("release_gate_anchors", "wing_frame_block")
+    if keys == 10:
+        if is_climax and is_harmonic_db and raw_len >= 3:
+            target = 8 if lift >= -0.2 else 6
+        elif is_climax and is_gate_slot and raw_len >= 2:
+            target = 6 if lift >= -0.3 else 5
+        elif is_harmonic_db and raw_len >= 2:
+            target = 6 if lift >= 0.4 else 5
+        elif is_gate_slot and raw_len >= 2:
+            target = 5 if lift >= 0.0 else 4
+        else:
+            target = min(base_len, 5 if is_climax else 4)
+        return max(base_len, min(8, target))
+    if keys == 9:
+        if is_climax and is_harmonic_db and raw_len >= 3:
+            target = 7 if lift >= -0.2 else 5
+        elif is_harmonic_db and raw_len >= 2:
+            target = 5 if lift >= -0.3 else 4
+        elif is_gate_slot and raw_len >= 2:
+            target = 5 if lift >= 0.2 else 4
+        else:
+            target = min(base_len, 5 if is_climax else 4)
+        return max(base_len, min(7, target))
+    # 8K
+    if is_climax and is_harmonic_db and raw_len >= 3:
+        target = 6 if lift >= 0.0 else 5
+    elif (is_harmonic_db or is_gate_slot) and raw_len >= 2:
+        target = 4
+    else:
+        target = min(base_len, 4)
+    return max(base_len, min(6, target))
+
+
 def rearrange_v32_notes_sculptural(
     notes: list[Note],
     *,
@@ -3268,6 +3512,7 @@ def rearrange_v32_notes_sculptural(
     target_ln_ratio: float | None = None,
     analysis: dict | None = None,
     audio_shift_ms: float = 0.0,
+    mapper_style: str = "auto",
 ) -> tuple[list[Note], dict]:
     """Keep V32's neural hit timings and chord thickness; re-choreograph 6-10K lanes musically.
 
@@ -3322,6 +3567,18 @@ def rearrange_v32_notes_sculptural(
         wbeat, _ = _work_beat_for_raw(chosen_beat)
         return chosen_off, wbeat
 
+    # Preserve V32's crisp elastic short LNs & breathable gaps when the mother chart
+    # already sits near the requested LN ratio; fall back to Pass-2 sculpting only when
+    # converting a tap-heavy chart or when the user pushes the slider far from mother LN%.
+    mother_ln_ratio = sum(1 for n in notes if n.hold) / max(1, len(notes))
+    mapper_profile = _mapper_choreo_profile(mapper_style)
+    preserve_mother_elasticity = (
+        (not preserve_fln)
+        and style == "legato_release"
+        and mother_ln_ratio >= 0.25
+        and (clamped_ln_target is None or abs(mother_ln_ratio - clamped_ln_target) <= 0.18)
+    )
+
     events_at: dict[int, list[Note]] = defaultdict(list)
     for note in sorted(notes, key=lambda n: (n.start, n.lane, n.end)):
         if note.start >= 0:
@@ -3330,6 +3587,7 @@ def rearrange_v32_notes_sculptural(
     if not event_times:
         return [], {
             "algorithm": "v32_sculptural_rearrange_v1",
+            "choreography_version": "v2_bold_multikey",
             "style_used": style,
             "keys": keys,
             "objects": 0,
@@ -3355,23 +3613,69 @@ def rearrange_v32_notes_sculptural(
     has_real_stems = bool(ev_cues)
     sec_bounds = sorted({s["start_ms"] for s in sections} | {s["end_ms"] for s in sections} | set(phrase_breaks_ms))
 
-    def section_at(t_ms: int) -> dict:
-        for sec in sections:
+    def section_index_at(t_ms: int) -> int:
+        for idx_s, sec in enumerate(sections):
             if sec["start_ms"] <= t_ms < sec["end_ms"]:
-                return sec
-        return sections[-1]
+                return idx_s
+        return len(sections) - 1
+
+    def section_at(t_ms: int) -> dict:
+        return sections[section_index_at(t_ms)]
+
+    # Pure-V32 FinalC3 climax lift: restore thickness & hold presence if the final
+    # chorus weakened relative to the preceding chorus (zero deep6 dependency!).
+    final_chorus_lifted_notes = 0
+    chorus_secs = [s for s in sections if s["role"] in ("chorus", "final_chorus", "coda_chorus")]
+    final_secs = [s for s in sections if s["role"] == "final_chorus"]
+    if len(chorus_secs) >= 2 and final_secs:
+        ref_sec = next((s for s in reversed(chorus_secs) if s["start_ms"] < final_secs[0]["start_ms"]), None)
+        fc_sec = final_secs[0]
+        if ref_sec is not None:
+            ref_slot_info: dict[int, tuple[int, int]] = {}
+            ref_s0, ref_s1 = ref_sec["start_ms"], ref_sec["end_ms"]
+            for t_r in event_times:
+                if ref_s0 <= t_r < ref_s1:
+                    _, wb_r = local_clock(t_r)
+                    rel_step = round((t_r - ref_s0) / (wb_r * 0.25))
+                    grp_r = events_at[t_r]
+                    max_d_r = max((n.end - n.start for n in grp_r if n.hold), default=0)
+                    prev_len, prev_dur = ref_slot_info.get(rel_step, (0, 0))
+                    ref_slot_info[rel_step] = (max(prev_len, min(4, len(grp_r))), max(prev_dur, max_d_r))
+            fc_s0, fc_s1 = fc_sec["start_ms"], fc_sec["end_ms"]
+            for t_f in event_times:
+                if not (fc_s0 <= t_f < fc_s1):
+                    continue
+                _, wb_f = local_clock(t_f)
+                rel_step = round((t_f - fc_s0) / (wb_f * 0.25))
+                ref_len, ref_dur = ref_slot_info.get(
+                    rel_step,
+                    ref_slot_info.get(rel_step - 1, ref_slot_info.get(rel_step + 1, (0, 0))),
+                )
+                grp_f = events_at[t_f]
+                if ref_len > len(grp_f):
+                    inherit_dur = max((n.end - n.start for n in grp_f if n.hold), default=ref_dur)
+                    while len(grp_f) < min(4, ref_len):
+                        d_add = inherit_dur if (inherit_dur >= round(0.48 * wb_f) and len(grp_f) == 1) else 0
+                        grp_f.append(Note(start=t_f, end=t_f + d_add, lane=len(grp_f) % keys, raw=""))
+                        final_chorus_lifted_notes += 1
 
     # Pre-group section-agnostic bar idiom memory for 2-bar mirror call-and-response.
     bar_flip_cache: dict[int, bool] = {}
     bar_idiom_cache: dict[int, str] = {}
+    phrase_ev_counter: dict[int, int] = defaultdict(int)
     idiom_counts: Counter[str] = Counter()
+    bold_shape_counts: Counter[str] = Counter()
     motif_memory: dict[tuple[str, int], str] = {}
     prev_idiom: str | None = None
     prev2_idiom: str | None = None
+    prev_bold: str | None = None
+    prev2_bold: str | None = None
+    chorus_pair_shapes: dict[int, str] = {}
+    multikey_chord_expansions = 0
 
-    max_per_hand = {6: 3, 7: 3, 8: 4, 9: 4, 10: 4}[keys]
-    max_total_active = {6: 5, 7: 6, 8: 7, 9: 8, 10: 8}[keys]
-    max_holds_chorus = {6: 4, 7: 5, 8: 6, 9: 6, 10: 7}[keys]
+    max_per_hand = {6: 3, 7: 3, 8: 4, 9: 4, 10: 5}[keys]
+    max_total_active = {6: 5, 7: 6, 8: 7, 9: 8, 10: 10}[keys]
+    max_holds_chorus = {6: 4, 7: 4, 8: 5, 9: 6, 10: 7}[keys]
     seam_l = (keys // 2) - 1
     seam_r = keys // 2
     outer_l, outer_r = 0, keys - 1
@@ -3394,6 +3698,50 @@ def rearrange_v32_notes_sculptural(
                 sec_cap = min(sec_cap, b_ms)
                 break
         return sec_cap
+
+    def breathe_elastic_end(
+        start_ms: int,
+        raw_dur_ms: int,
+        work_beat_ms: float,
+        *,
+        role: str,
+        shape: str,
+        is_first_in_chord: bool,
+        slot_mod_4: int,
+    ) -> int:
+        """Preserve V32's crisp 0.25b-0.5b elastic snaps & airy 1b-2.5b anchors without walls."""
+        if raw_dur_ms < 90:
+            return start_ms
+        sec_cap = sec_cap_for(start_ms)
+        raw_dur_b = raw_dur_ms / work_beat_ms
+        if raw_dur_b < 0.48:
+            snapped = max(92, round(raw_dur_b * 4.0) * round(work_beat_ms * 0.25))
+            return min(sec_cap, start_ms + snapped)
+        if role in ("quiet_intro", "outro", "verse", "pre_chorus"):
+            cap_b = 2.0
+        elif role == "interlude":
+            cap_b = 2.5
+        elif shape == "release_gate_anchors":
+            cap_b = 2.0 if (is_first_in_chord and raw_dur_b >= 1.5) else 1.0
+        elif shape in ("full_stair_up", "full_stair_down"):
+            cap_b = 1.0 if raw_dur_b < 1.8 else 2.0
+        elif role == "final_chorus" and is_first_in_chord:
+            cap_b = 3.0 if raw_dur_b >= 2.0 else 2.0
+        else:
+            cap_b = 2.5 if (raw_dur_b >= 2.0 and is_first_in_chord) else 2.0
+        desired_b = min(raw_dur_b, cap_b)
+        if shape == "release_gate_anchors" and slot_mod_4 == 0 and raw_dur_b >= 0.75:
+            desired_b = 1.0 if raw_dur_b < 1.6 else 2.0
+        lo = start_ms + max(92, round(max(0.25, desired_b - 0.35) * work_beat_ms))
+        hi = min(sec_cap, start_ms + round((cap_b + 0.25) * work_beat_ms))
+        desired_end = min(sec_cap, start_ms + round(desired_b * work_beat_ms))
+        if lo <= hi:
+            i0 = bisect.bisect_left(event_times, lo)
+            i1 = bisect.bisect_right(event_times, hi)
+            if i0 < i1:
+                candidates = event_times[i0:i1]
+                return min(candidates, key=lambda t: (abs(t - desired_end), -t))
+        return desired_end if (desired_end - start_ms) >= 92 else start_ms
 
     def snap_release_on_hit(start_ms: int, raw_end_ms: int, work_beat_ms: float, *, max_beats: float, allow_extend: bool) -> int:
         min_hold_ms = max(92, round((0.25 if style == "ranked_peak" else 0.45) * work_beat_ms))
@@ -3446,15 +3794,23 @@ def rearrange_v32_notes_sculptural(
     for ev_idx, t_ms in enumerate(event_times):
         grp = events_at[t_ms]
         off_l, wb_l = local_clock(t_ms)
-        sec = section_at(t_ms)
+        sec_i = section_index_at(t_ms)
+        sec = sections[sec_i]
         role = sec["role"]
         sec_style = str(sec.get("section_style") or "sculptural_release")
+        next_is_chorus = (
+            sec_i + 1 < len(sections)
+            and sections[sec_i + 1]["role"] in ("chorus", "final_chorus", "coda_chorus")
+        )
         is_ch = role in ("chorus", "final_chorus", "coda_chorus")
         is_climax = role == "final_chorus"
         bar_idx = math.floor((t_ms - off_l) / (wb_l * 4.0))
         sec_start_bar = math.floor((sec["start_ms"] - off_l) / (wb_l * 4.0))
         local_b = max(0, bar_idx - sec_start_bar)
         phrase_pair_idx = local_b // 2
+        pair_bar = sec_start_bar + phrase_pair_idx * 2
+        ev_in_phrase = phrase_ev_counter[pair_bar]
+        phrase_ev_counter[pair_bar] += 1
         if bar_idx not in bar_flip_cache:
             if role == "verse":
                 bar_flip_cache[bar_idx] = (local_b % 2 == 1)
@@ -3465,27 +3821,44 @@ def rearrange_v32_notes_sculptural(
 
         if bar_idx not in bar_idiom_cache:
             if is_ch:
-                pair_bar = sec_start_bar + phrase_pair_idx * 2
                 mkey = (str(sec.get("motif_group_id") or ""), phrase_pair_idx % 4)
                 pooled = bar_cues_cache.get(pair_bar, []) + bar_cues_cache.get(pair_bar + 1, [])
-                idiom = _choose_bar_idiom(
-                    pooled or bar_cues_cache.get(bar_idx, []),
-                    keys=keys,
-                    archetype=archetype,
-                    role=role,
-                    sec_style=sec_style,
-                    prev_idiom=prev_idiom,
-                    prev2_idiom=prev2_idiom,
-                    motif_key=mkey,
-                    motif_memory=motif_memory,
-                    bar_idx=pair_bar,
-                )
+                if preserve_mother_elasticity or style == "legato_release":
+                    if phrase_pair_idx in chorus_pair_shapes and sec.get("chorus_tier", 1) >= 2:
+                        idiom = chorus_pair_shapes[phrase_pair_idx]
+                    else:
+                        idiom = _pick_bold_chorus_shape(
+                            pooled or bar_cues_cache.get(bar_idx, []),
+                            keys=keys,
+                            pair_idx=phrase_pair_idx,
+                            role=role,
+                            prev_shape=prev_bold,
+                            prev2_shape=prev2_bold,
+                            used_counts=bold_shape_counts,
+                            mapper_profile=mapper_profile,
+                        )
+                        if sec.get("chorus_tier", 1) == 1:
+                            chorus_pair_shapes.setdefault(phrase_pair_idx, idiom)
+                    bold_shape_counts[idiom] += 2
+                    prev2_bold, prev_bold = prev_bold, idiom
+                else:
+                    idiom = _choose_bar_idiom(
+                        pooled or bar_cues_cache.get(bar_idx, []),
+                        keys=keys,
+                        archetype=archetype,
+                        role=role,
+                        sec_style=sec_style,
+                        prev_idiom=prev_idiom,
+                        prev2_idiom=prev2_idiom,
+                        motif_key=mkey,
+                        motif_memory=motif_memory,
+                        bar_idx=pair_bar,
+                    )
                 bar_idiom_cache[pair_bar] = idiom
                 bar_idiom_cache[pair_bar + 1] = idiom
                 idiom_counts[idiom] += 2
                 prev2_idiom, prev_idiom = prev_idiom, idiom
             else:
-                pair_bar = sec_start_bar + phrase_pair_idx * 2
                 bar_idiom_cache[pair_bar] = sec_style
                 bar_idiom_cache[pair_bar + 1] = sec_style
                 idiom_counts[sec_style] += 2
@@ -3499,7 +3872,10 @@ def rearrange_v32_notes_sculptural(
         active_holds = [(l, s, e) for (l, s, e) in active_holds if e > t_ms]
 
         min_ioi_ms = round(0.47 * wb_l)
-        min_gap_ms = max(75, round(0.24 * wb_l)) if style == "ranked_peak" else max(75, round(0.32 * wb_l))
+        if preserve_mother_elasticity:
+            min_gap_ms = max(75, round((0.44 if is_ch else 0.52) * wb_l))
+        else:
+            min_gap_ms = max(75, round(0.24 * wb_l)) if style == "ranked_peak" else max(75, round(0.32 * wb_l))
 
         # Preserve V32's exact chord thickness & hold intent while honoring hand ergonomics.
         v32_holds_raw = sorted((n.end - n.start for n in grp if n.hold), reverse=True)
@@ -3515,6 +3891,12 @@ def rearrange_v32_notes_sculptural(
 
         if style == "ranked_peak":
             max_h_now = max_total_active
+        elif preserve_mother_elasticity:
+            max_h_now = (
+                2 if role in ("quiet_intro", "outro", "verse", "pre_chorus", "interlude") else
+                min(max_total_active, max_holds_chorus + (1 if is_climax else 0)) if keys >= 9 else
+                (4 if (is_climax and len(grp) >= 3) else 3)
+            )
         else:
             max_h_now = (
                 2 if role in ("quiet_intro", "outro") else
@@ -3524,11 +3906,22 @@ def rearrange_v32_notes_sculptural(
                 max(2, max_holds_chorus - 1) if sec_style == "hybrid_release" else
                 max_holds_chorus
             )
-        # Preserve V32's natural chord thickness up to physical hand/active limits;
-        # is_legal() still drops extra notes if no non-overlapping, non-jack lane exists.
-        max_chord_now = min(max_total_active, max(1, len(grp)))
-
         next_gap_ms = (event_times[ev_idx + 1] - t_ms) if (ev_idx + 1 < len(event_times)) else round(wb_l * 2.0)
+
+        # Compute bold target chord thickness: caps 7K mid-bar glitches & unlocks true 8-10K full-finger gates!
+        max_chord_now = _target_chorus_chord_size(
+            len(grp),
+            keys=keys,
+            role=role,
+            shape=idiom,
+            slot=local_slot,
+            is_harmonic_db=is_harmonic_db,
+            mapper_profile=mapper_profile,
+            work_beat_ms=wb_l,
+            next_gap_ms=next_gap_ms,
+        )
+        if max_chord_now > len(grp):
+            multikey_chord_expansions += max_chord_now - len(grp)
 
         # Build preferred lane sequence from sculptural idiom geometry.
         if style == "ranked_peak":
@@ -3558,23 +3951,55 @@ def rearrange_v32_notes_sculptural(
                 pref_lanes = trip[:max_chord_now]
         else:
             if not is_ch:
-                # Non-chorus sections get genuinely lighter, section-adaptive vocabularies!
                 sec_prog = max(
                     0.0,
                     min(1.0, (t_ms - sec["start_ms"]) / max(1.0, sec["end_ms"] - sec["start_ms"])),
                 )
-                pref_lanes = _non_chorus_lane_prefs(
-                    sec_style,
+                if role == "outro":
+                    # Smooth fading wave converging cleanly inward without snapping repeatedly to L3.
+                    max_span = max(1, keys // 2)
+                    span = max(1, round((1.0 - sec_prog * 0.65) * max_span))
+                    side = -1 if (ev_idx % 2 == 0) ^ flip else 1
+                    lead = max(0, min(keys - 1, center + side * span))
+                    opp = max(0, min(keys - 1, keys - 1 - lead))
+                    pref_lanes = [lead, opp]
+                elif role == "pre_chorus" or (next_is_chorus and sec_prog >= 0.45):
+                    # Earlier PreC2 widening outward toward the upcoming chorus drop.
+                    eff_prog = sec_prog if role == "pre_chorus" else max(0.0, (sec_prog - 0.45) / 0.55)
+                    max_spread = max(1, keys // 2)
+                    spread = max(1, min(max_spread, 1 + int(round(eff_prog * max_spread))))
+                    lw, rw = max(0, center - spread), min(keys - 1, center + spread)
+                    pref_lanes = [lw, rw] if (ev_idx % 2 == 0) ^ flip else [rw, lw]
+                else:
+                    pref_lanes = _non_chorus_lane_prefs(
+                        sec_style,
+                        keys=keys,
+                        left_list=left_list,
+                        right_list=right_list,
+                        center=center,
+                        flip=flip,
+                        local_slot=local_slot,
+                        ev_idx=ev_idx,
+                        mel_cursor=mel_cursor,
+                        is_harmonic_db=is_harmonic_db,
+                        sec_progress=sec_prog,
+                    )
+            elif idiom in (
+                "full_stair_up",
+                "full_stair_down",
+                "wing_frame_block",
+                "release_gate_anchors",
+                "hand_shift_sweep",
+                "pinky_rail_indep",
+            ):
+                pref_lanes = _bold_shape_lanes(
+                    idiom,
                     keys=keys,
-                    left_list=left_list,
-                    right_list=right_list,
-                    center=center,
-                    flip=flip,
-                    local_slot=local_slot,
-                    ev_idx=ev_idx,
-                    mel_cursor=mel_cursor,
+                    ev_in_phrase=ev_in_phrase,
+                    slot=local_slot,
+                    bar_flip=flip,
+                    is_climax=is_climax,
                     is_harmonic_db=is_harmonic_db,
-                    sec_progress=sec_prog,
                 )
             elif idiom == "hybrid_pulse":
                 anc_l = mirror(outer_l, flip) if local_slot < 4 else mirror(outer_r, flip)
@@ -3606,9 +4031,9 @@ def rearrange_v32_notes_sculptural(
                 inner_seq = a_hand[1:] if not flip else list(reversed(a_hand[:-1]))
                 opp_seq = list(reversed(b_hand)) if not flip else b_hand
                 pref_lanes = [
-                    inner_seq[local_slot % len(inner_seq)],
-                    opp_seq[local_slot % len(opp_seq)],
-                    inner_seq[(local_slot + 1) % len(inner_seq)],
+                    inner_seq[ev_in_phrase % len(inner_seq)],
+                    opp_seq[ev_in_phrase % len(opp_seq)],
+                    inner_seq[(ev_in_phrase + 1) % len(inner_seq)],
                     a_hand[0 if not flip else -1],
                 ]
             elif idiom == "cross_seam" and keys % 2 == 0:
@@ -3637,39 +4062,49 @@ def rearrange_v32_notes_sculptural(
                     anc_h[len(anc_h) // 2],
                 ]
             else:
-                step_pos = mirror(local_slot % keys, flip)
+                step_pos = mirror(ev_in_phrase % keys, flip)
                 lead = round(mel_cursor * 0.5 + step_pos * 0.5)
                 opp = keys - 1 - lead if (keys - 1 - lead) != lead else mirror(outer_r, flip)
                 adj = max(0, min(keys - 1, lead + (1 if not flip else -1)))
                 pref_lanes = [lead, opp, adj, mirror(outer_l if lead >= center else outer_r, flip)]
 
-        # Deduplicate while preserving order & extend to max_chord_now.
+        # Deduplicate while preserving order & extend with balanced wide fallback ring.
         dedup_prefs: list[int] = []
         for l in pref_lanes:
             li = max(0, min(keys - 1, int(l)))
             if li not in dedup_prefs:
                 dedup_prefs.append(li)
-        fallback_order: list[int] = []
-        for step in range((keys + 1) // 2):
-            pair = (step, keys - 1 - step)
-            for raw_l in (reversed(pair) if flip else pair):
-                if raw_l not in fallback_order:
-                    fallback_order.append(raw_l)
-        for fallback_l in fallback_order:
+        ring = _FALLBACK_RINGS[keys]
+        for fallback_l in (reversed(ring) if flip else ring):
             if len(dedup_prefs) >= max_chord_now:
                 break
             if fallback_l not in dedup_prefs:
                 dedup_prefs.append(fallback_l)
         dedup_prefs = dedup_prefs[:max_chord_now]
 
-        # Build hold durations for this chord directly from V32's holds (+ gentle legato rail on harmonic downbeat).
+        # Build hold durations for this chord directly from V32's holds.
         desired_durs: list[int] = []
         cue_here = ev_cues.get(t_ms)
+        sync_gate_hold = (
+            is_ch
+            and (preserve_mother_elasticity or clamped_ln_target is None or clamped_ln_target >= 0.35)
+            and idiom in ("release_gate_anchors", "wing_frame_block")
+            and (local_slot % 4 == 0)
+            and bool(v32_holds_raw)
+            and v32_holds_raw[0] >= round(0.70 * wb_l)
+        )
         for idx_n in range(len(dedup_prefs)):
             if idx_n < len(v32_holds_raw):
-                desired_durs.append(v32_holds_raw[idx_n])
+                d_val = v32_holds_raw[idx_n]
+                if sync_gate_hold and d_val < round(0.70 * wb_l):
+                    d_val = v32_holds_raw[0]
+                desired_durs.append(d_val)
+            elif sync_gate_hold and idx_n < max(2, len(dedup_prefs)):
+                # Newly expanded wide gate mates share the crisp horizontal release line!
+                desired_durs.append(v32_holds_raw[0])
             elif (
-                style == "legato_release"
+                (not preserve_mother_elasticity)
+                and style == "legato_release"
                 and is_harmonic_db
                 and idx_n == 0
                 and next_gap_ms >= round(0.90 * wb_l)
@@ -3685,10 +4120,11 @@ def rearrange_v32_notes_sculptural(
         def cur_act() -> set[int]:
             return {l for l, _, _ in active_holds} | cur_step_lanes
 
-        def is_legal(l: int, *, strict_ioi: bool = True) -> bool:
+        def is_legal(l: int, *, strict_ioi: bool = True, strict_gap: bool = True) -> bool:
             if l in cur_act():
                 return False
-            if last_end_ms[l] > t_ms - min_gap_ms:
+            g_need = min_gap_ms if strict_gap else max(75, round(0.28 * wb_l))
+            if last_end_ms[l] > t_ms - g_need:
                 return False
             if strict_ioi and last_start_ms[l] > t_ms - min_ioi_ms:
                 return False
@@ -3703,40 +4139,55 @@ def rearrange_v32_notes_sculptural(
         rh_tot = sum(lane_hits[x] for x in right_set)
         heavy_left = lh_tot > rh_tot + 3
         heavy_right = rh_tot > lh_tot + 3
-        bal_pen = 1.6 if abs(lh_tot - rh_tot) >= 12 else (0.4 if abs(lh_tot - rh_tot) >= 6 else 0.1)
-        allow_sym = idiom in ("center_ripple", "cross_seam")
+        bal_pen = 1.6 if abs(lh_tot - rh_tot) >= 12 else (0.45 if abs(lh_tot - rh_tot) >= 6 else 0.1)
+        avg_hit = sum(lane_hits.values()) / max(1.0, float(keys))
+        allow_sym = idiom in ("center_ripple", "cross_seam", "wing_frame_block", "release_gate_anchors") or mapper_profile["sym_bonus"] >= 0.4
 
-        for pref_lane, raw_dur_ms in zip(dedup_prefs, desired_durs):
+        for ci, (pref_lane, raw_dur_ms) in enumerate(zip(dedup_prefs, desired_durs)):
             def score_cand(x: int) -> tuple[int, float, int, int]:
                 dist = abs(x - pref_lane)
                 jack_pen = 10 if (t_ms - last_start_ms[x] < min_ioi_ms) else 0
                 sym_pen = 0.0 if (is_harmonic_db or allow_sym) else (0.55 if (keys - 1 - x) in cur_step_lanes else 0.0)
+                under_pen = max(-1.2, min(1.8, (lane_hits[x] - avg_hit) * 0.14))
                 tie = bal_pen if ((heavy_left and x in left_set) or (heavy_right and x in right_set)) else 0.0
-                return (jack_pen, dist + sym_pen + tie, lane_hits[x], x)
+                return (jack_pen, dist + sym_pen + tie + under_pen, lane_hits[x], x)
 
             cand_order = sorted(range(keys), key=score_cand)
-            chosen = next((c for c in cand_order if is_legal(c, strict_ioi=True)), None)
+            chosen = next((c for c in cand_order if is_legal(c, strict_ioi=True, strict_gap=True)), None)
+            if chosen is None and preserve_mother_elasticity:
+                chosen = next((c for c in cand_order if is_legal(c, strict_ioi=True, strict_gap=False)), None)
             if chosen is None and not cur_step_lanes:
                 # Never drop a V32 timestamp solely due to IOI when a non-overlapping lane exists.
-                chosen = next((c for c in cand_order if is_legal(c, strict_ioi=False)), None)
+                chosen = next((c for c in cand_order if is_legal(c, strict_ioi=False, strict_gap=False)), None)
             if chosen is None:
                 continue
 
             want_hold = (raw_dur_ms > 0) and (len(active_holds) < max_h_now)
             if want_hold:
-                # Keep Pass-1 holds concise when Pass-2 sculpting is enabled so lanes stay
-                # open for all V32 attacks/chords; Pass-2 stretches across free runways.
-                pass1_max_beats = (
-                    4.0 if preserve_fln else
-                    (1.5 if style == "legato_release" else 1.25)
-                )
-                end_ms = snap_release_on_hit(
-                    t_ms,
-                    t_ms + raw_dur_ms,
-                    wb_l,
-                    max_beats=pass1_max_beats,
-                    allow_extend=(style == "legato_release" and not preserve_fln),
-                )
+                if preserve_mother_elasticity:
+                    end_ms = breathe_elastic_end(
+                        t_ms,
+                        raw_dur_ms,
+                        wb_l,
+                        role=role,
+                        shape=idiom,
+                        is_first_in_chord=(ci == 0),
+                        slot_mod_4=(local_slot % 4),
+                    )
+                else:
+                    # Keep Pass-1 holds concise when Pass-2 sculpting is enabled so lanes stay
+                    # open for all V32 attacks/chords; Pass-2 stretches across free runways.
+                    pass1_max_beats = (
+                        4.0 if preserve_fln else
+                        (1.5 if style == "legato_release" else 1.25)
+                    )
+                    end_ms = snap_release_on_hit(
+                        t_ms,
+                        t_ms + raw_dur_ms,
+                        wb_l,
+                        max_beats=pass1_max_beats,
+                        allow_extend=(style == "legato_release" and not preserve_fln),
+                    )
             else:
                 end_ms = t_ms
 
@@ -3751,10 +4202,11 @@ def rearrange_v32_notes_sculptural(
     out.sort(key=lambda n: (n.start, n.lane, n.end))
 
     # Pass 2: Sculpt LN lengths across exact free same-lane runways & match target_ln_ratio.
+    # Skipped in elasticity-preserving mode so V32's crisp 0.25-0.5b snaps & airy gaps survive intact!
     holds_extended = 0
     taps_promoted_to_ln = 0
     holds_trimmed_to_tap = 0
-    if not preserve_fln and out:
+    if not preserve_fln and not preserve_mother_elasticity and out:
         def gap_ms_for(t_ms: int) -> int:
             _, wb_g = local_clock(t_ms)
             return max(75, round((0.24 if style == "ranked_peak" else 0.32) * wb_g))
@@ -3840,7 +4292,7 @@ def rearrange_v32_notes_sculptural(
         # while drum-only hits, pickups, and sparse verses stay naturally lighter than choruses.
         sustain_threshold = (
             999.0 if pure_rice else
-            (4.10 - 6.00 * slider + (0.75 if style == "ranked_peak" else 0.0))
+            (4.30 - 6.00 * slider + (0.75 if style == "ranked_peak" else 0.0))
         )
 
         raw_hold_ms_at: dict[int, list[int]] = {
@@ -3995,10 +4447,33 @@ def rearrange_v32_notes_sculptural(
         for n in out if n.hold
     ]
     avg_ln_beats = round(sum(hold_lens_wb) / len(hold_lens_wb), 2) if hold_lens_wb else 0.0
+    by_t_out: dict[int, int] = Counter(n.start for n in out)
+    max_chord = max(by_t_out.values(), default=0)
+    chords_5plus_pct = round(
+        100.0 * sum(1 for c in by_t_out.values() if c >= 5) / max(1, len(by_t_out)), 1,
+    )
+    chords_7plus_count = sum(1 for c in by_t_out.values() if c >= 7)
+    elastic_short_ln_count = sum(
+        1 for n in out if n.hold and ((n.end - n.start) / local_clock(n.start)[1]) < 0.5
+    )
+    pinky_solo_or_indep_count = 0
+    if keys >= 8:
+        rows_out: dict[int, set[int]] = defaultdict(set)
+        for n in out:
+            rows_out[n.start].add(n.lane)
+        for lanes_t in rows_out.values():
+            if 0 in lanes_t and 1 not in lanes_t:
+                pinky_solo_or_indep_count += 1
+            if (keys - 1) in lanes_t and (keys - 2) not in lanes_t:
+                pinky_solo_or_indep_count += 1
+
     report = {
         "algorithm": "v32_sculptural_rearrange_v1",
+        "choreography_version": "v2_bold_multikey",
         "mode": f"sculptural_{'legato' if style == 'legato_release' else 'peak'}",
         "style_used": style,
+        "mapper_style": str(mapper_style or "auto"),
+        "preserve_mother_elasticity": preserve_mother_elasticity,
         "status": "applied",
         "keys": keys,
         "model_keys": src_keys,
@@ -4010,7 +4485,11 @@ def rearrange_v32_notes_sculptural(
         "output_timestamps": len(out_times),
         "v32_timestamp_preserved_pct": preserved_pct,
         "target_ln_ratio": clamped_ln_target,
-        "ln_decision_source": "stem_sustain_evidence" if has_real_stems else "chart_sustain_prior",
+        "mother_ln_ratio": round(mother_ln_ratio, 3),
+        "ln_decision_source": (
+            "v32_mother_elastic" if preserve_mother_elasticity else
+            ("stem_sustain_evidence" if has_real_stems else "chart_sustain_prior")
+        ),
         "legato_archetype": archetype,
         "section_styles": dict(sorted(Counter(
             str(s.get("section_style") or "sculptural_release") for s in sections
@@ -4019,6 +4498,14 @@ def rearrange_v32_notes_sculptural(
         "taps_promoted_to_ln": taps_promoted_to_ln,
         "holds_trimmed_to_tap": holds_trimmed_to_tap,
         "avg_ln_beats": avg_ln_beats,
+        "elastic_short_ln_count": elastic_short_ln_count,
+        "max_chord": max_chord,
+        "chords_5plus_pct": chords_5plus_pct,
+        "chords_7plus_count": chords_7plus_count,
+        "pinky_solo_or_indep_count": pinky_solo_or_indep_count,
+        "final_chorus_lifted_notes": final_chorus_lifted_notes,
+        "multikey_chord_expansions": multikey_chord_expansions,
+        "bold_shape_counts": dict(sorted(bold_shape_counts.items())),
         "idiom_counts": dict(sorted(idiom_counts.items())),
         "attacks_preserved": preserved_pct >= 99.0,
         "lanes_reassigned": len(out),

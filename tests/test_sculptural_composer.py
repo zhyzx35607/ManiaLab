@@ -993,3 +993,116 @@ def test_section_style_selector_adapts_across_verse_textures():
     assert _choose_section_style("pre_chorus", ballad_verse, keys=7) == "build_up"
 
 
+def test_rearrange_v32_preserves_elastic_mother_and_lifts_final_chorus():
+    # 144 BPM (416.67ms/beat): Intro -> PreC2(25% LN) -> Chorus2(dense, 65% LN) -> weakened FinalC3 -> Outro
+    beat = 60000.0 / 144.0
+    notes: list[Note] = []
+    # Intro: 0..8000ms (light elastic holds)
+    for b in range(0, 16, 2):
+        t = round(b * beat)
+        notes.append(Note(t, t + round(beat), b % 7))
+    # PreC2: 8000..16000ms (light 25% LN build-up, followed by much denser Chorus2)
+    for b in range(16, 32):
+        t = round(b * beat)
+        notes.append(Note(t, t + (round(beat) if b % 4 == 0 else 0), b % 7))
+    # Chorus2: 16000..32000ms (dense chords + crisp 0.25-0.5b elastic short LNs + 1b anchors)
+    for b in range(32, 64):
+        t = round(b * beat)
+        dur = round(0.25 * beat) if b % 3 == 0 else (round(beat) if b % 2 == 0 else 0)
+        notes.append(Note(t, t + dur, b % 7))
+        notes.append(Note(t, t + (round(beat) if b % 4 == 0 else 0), (b + 3) % 7))
+        if b % 4 == 0:
+            notes.append(Note(t, t + round(beat), (b + 5) % 7))
+        # Mid-bar outlier 6-key glitch at b==35 should be capped on 7K
+        if b == 35:
+            for lane in (1, 2, 4, 6):
+                notes.append(Note(t, t, lane))
+    # Weakened FinalC3: 32000..48000ms (~62% density of Chorus2, mirroring real V32 climax drop)
+    for b in range(64, 96):
+        t = round(b * beat)
+        notes.append(Note(t, t + (round(beat) if b % 2 == 0 else 0), b % 7))
+        if b % 3 == 0:
+            notes.append(Note(t, t, (b + 2) % 7))
+    # Outro: 48000..56000ms
+    for b in range(96, 112, 2):
+        t = round(b * beat)
+        notes.append(Note(t, t + round(0.5 * beat), b % 7))
+
+    struct = {
+        "segments": [
+            {"start_ms": 0, "end_ms": round(16 * beat), "similarity_group": "A"},
+            {"start_ms": round(16 * beat), "end_ms": round(32 * beat), "similarity_group": "P"},
+            {"start_ms": round(32 * beat), "end_ms": round(64 * beat), "similarity_group": "C"},
+            {"start_ms": round(64 * beat), "end_ms": round(96 * beat), "similarity_group": "C"},
+            {"start_ms": round(96 * beat), "end_ms": round(114 * beat), "similarity_group": "O"},
+        ],
+    }
+    tps = [f"0,{beat:.6f},4,2,0,70,1,0"]
+
+    out7, rep7 = rearrange_v32_notes_sculptural(
+        notes,
+        keys=7,
+        model_keys=7,
+        bpm=144.0,
+        offset_ms=0.0,
+        style="legato_release",
+        timing_points=tps,
+        structure_report=struct,
+        target_ln_ratio=None,
+    )
+    assert validate(out7, 7)["valid"] is True
+    assert rep7["choreography_version"] == "v2_bold_multikey"
+    assert rep7["preserve_mother_elasticity"] is True
+    assert rep7["elastic_short_ln_count"] > 0
+    assert rep7["final_chorus_lifted_notes"] > 0
+    assert rep7["max_chord"] <= 5
+    # Verify mid-bar 6-key glitch at b==35 was capped to <= 4 on 7K
+    assert sum(1 for n in out7 if abs(n.start - round(35 * beat)) <= 2) <= 4
+    pre_sec = next(s for s in rep7["sections"] if round(16 * beat) <= s["start_ms"] < round(32 * beat))
+    assert pre_sec["role"] == "pre_chorus"
+    assert pre_sec["ln_pct"] <= 40.0
+
+    # 9K and 10K truly engage all fingers with independent pinky moments & bold climax chords.
+    out9, rep9 = rearrange_v32_notes_sculptural(
+        notes,
+        keys=9,
+        model_keys=7,
+        bpm=144.0,
+        offset_ms=0.0,
+        style="legato_release",
+        timing_points=tps,
+        structure_report=struct,
+        mapper_style="irone_osu",
+    )
+    out10_m, rep10_m = rearrange_v32_notes_sculptural(
+        notes,
+        keys=10,
+        model_keys=7,
+        bpm=144.0,
+        offset_ms=0.0,
+        style="legato_release",
+        timing_points=tps,
+        structure_report=struct,
+        mapper_style="mochineko",
+    )
+    out10_c, rep10_c = rearrange_v32_notes_sculptural(
+        notes,
+        keys=10,
+        model_keys=7,
+        bpm=144.0,
+        offset_ms=0.0,
+        style="legato_release",
+        timing_points=tps,
+        structure_report=struct,
+        mapper_style="carpihat",
+    )
+    assert validate(out9, 9)["valid"] is True
+    assert validate(out10_m, 10)["valid"] is True
+    assert validate(out10_c, 10)["valid"] is True
+    assert rep9["max_chord"] >= 5 and rep9["pinky_solo_or_indep_count"] > 0
+    assert rep10_c["max_chord"] >= 7 and rep10_c["chords_5plus_pct"] > 0
+    assert rep10_c["pinky_solo_or_indep_count"] > 0
+    assert rep10_c["minijacks_lt_half_beat"] == 0
+    assert rep10_c["multikey_chord_expansions"] > rep10_m["multikey_chord_expansions"]
+
+

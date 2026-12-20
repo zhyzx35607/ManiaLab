@@ -780,6 +780,85 @@ def _surgical_release_handover(notes, *, options, tempo, timing_points, keycount
     )
 
 
+def _run_sculptural_rearrange_with_fallback(
+    notes,
+    *,
+    target_keys: int,
+    model_keys: int,
+    options: dict,
+    tempo: dict,
+    timing_points: list[str],
+    structure_report: dict,
+    analysis: dict | None,
+) -> tuple[list, dict, dict]:
+    """Run pure-V32 sculptural rearrangement plus mandatory surgical release handover fallback."""
+    from .sculptural_composer import rearrange_v32_notes_sculptural
+
+    rearrange_style = (
+        "legato_release"
+        if options["pattern_composer_mode"] == "sculptural_legato"
+        else "ranked_peak"
+    )
+    rearranged, sculpt_report = rearrange_v32_notes_sculptural(
+        notes,
+        keys=target_keys,
+        model_keys=model_keys,
+        bpm=tempo["bpm"],
+        offset_ms=tempo["offset"],
+        division=tempo["division"],
+        style=rearrange_style,
+        timing_points=timing_points,
+        structure_report=structure_report,
+        preserve_fln=options["torosu_ln_mode"] == "fln",
+        target_ln_ratio=options["hold_note_ratio"],
+        analysis=analysis,
+        audio_shift_ms=tempo["audio_shift_ms"],
+        mapper_style=options["mapper_style"],
+    )
+    rearranged, handover_fallback = _surgical_release_handover(
+        rearranged,
+        keycount=target_keys,
+        options=options,
+        tempo=tempo,
+        timing_points=timing_points,
+    )
+    rearranged, overlap_fallback = _resolve_lane_overlaps_on_grid(
+        rearranged,
+        keycount=target_keys,
+        tempo=tempo,
+        timing_points=timing_points,
+    )
+    merged_handover = dict(sculpt_report.get("release_handover", {}))
+    merged_handover["lane_handover_repairs"] = (
+        merged_handover.get("lane_handover_repairs", 0)
+        + handover_fallback.get("lane_handover_repairs", 0)
+    )
+    merged_handover["timing_handover_repairs"] = (
+        merged_handover.get("timing_handover_repairs", 0)
+        + handover_fallback.get("timing_handover_repairs", 0)
+    )
+    merged_handover["unresolved_ln_collisions"] = handover_fallback.get(
+        "unresolved_ln_collisions", 0,
+    )
+    merged_handover["surgical_fallback_applied"] = True
+    if overlap_fallback.get("applied"):
+        merged_handover["fallback_overlap_cleanup"] = overlap_fallback
+    sculpt_report["release_handover"] = merged_handover
+    sculpt_validation = validate(rearranged, target_keys)
+    if not sculpt_validation["valid"]:
+        raise ValueError(
+            "V32 构型重排后的放手兜底未能消除轨道冲突："
+            + sculpt_validation["issues"][0]
+        )
+    repair = {
+        "reassigned": True,
+        "objects_before": len(notes),
+        "objects_after": len(rearranged),
+        "sculptural_rearrange": True,
+    }
+    return rearranged, sculpt_report, repair
+
+
 def _compose_ranked_phrase_chart(
     notes,
     *,
@@ -2253,34 +2332,16 @@ def build_v32_operation(
             and target_keys == model_keys == 7
         )
         if is_sculptural_rearrange:
-            from .sculptural_composer import rearrange_v32_notes_sculptural
-
-            rearrange_style = (
-                "legato_release"
-                if options["pattern_composer_mode"] == "sculptural_legato"
-                else "ranked_peak"
-            )
-            converted_notes, sculpt_rearrange_report = rearrange_v32_notes_sculptural(
+            converted_notes, sculpt_rearrange_report, repair_report = _run_sculptural_rearrange_with_fallback(
                 pre_conversion_notes,
-                keys=target_keys,
+                target_keys=target_keys,
                 model_keys=model_keys,
-                bpm=tempo["bpm"],
-                offset_ms=tempo["offset"],
-                division=tempo["division"],
-                style=rearrange_style,
+                options=options,
+                tempo=tempo,
                 timing_points=red_timing_points,
                 structure_report=structure_arc,
-                preserve_fln=options["torosu_ln_mode"] == "fln",
-                target_ln_ratio=options["hold_note_ratio"],
                 analysis=analysis,
-                audio_shift_ms=tempo["audio_shift_ms"],
             )
-            repair_report = {
-                "reassigned": True,
-                "objects_before": len(pre_conversion_notes),
-                "objects_after": len(converted_notes),
-                "sculptural_rearrange": True,
-            }
             layout_repair_report = None
             post_torosu_handover = sculpt_rearrange_report["release_handover"]
             pre_conversion_ranked_report = {
@@ -2659,34 +2720,16 @@ def build_v32_operation(
                 target_playstyle = TOROSU_PLAYSTYLES[target_layout]
                 target_sculpt_report = None
                 if is_sculptural_rearrange:
-                    from .sculptural_composer import rearrange_v32_notes_sculptural
-
-                    rearrange_style = (
-                        "legato_release"
-                        if options["pattern_composer_mode"] == "sculptural_legato"
-                        else "ranked_peak"
-                    )
-                    target_notes, target_sculpt_report = rearrange_v32_notes_sculptural(
+                    target_notes, target_sculpt_report, repair = _run_sculptural_rearrange_with_fallback(
                         pre_conversion_notes,
-                        keys=target_keys,
+                        target_keys=target_keys,
                         model_keys=model_keys,
-                        bpm=tempo["bpm"],
-                        offset_ms=tempo["offset"],
-                        division=tempo["division"],
-                        style=rearrange_style,
+                        options=options,
+                        tempo=tempo,
                         timing_points=red_timing_points,
                         structure_report=structure_arc,
-                        preserve_fln=options["torosu_ln_mode"] == "fln",
-                        target_ln_ratio=options["hold_note_ratio"],
                         analysis=analysis,
-                        audio_shift_ms=tempo["audio_shift_ms"],
                     )
-                    repair = {
-                        "reassigned": True,
-                        "objects_before": len(pre_conversion_notes),
-                        "objects_after": len(target_notes),
-                        "sculptural_rearrange": True,
-                    }
                     target_post_torosu_handover = target_sculpt_report["release_handover"]
                     converted = export_osu(
                         target_notes,

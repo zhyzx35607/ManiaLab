@@ -1674,6 +1674,8 @@ def test_v32_sculptural_rearrange_bypasses_torosu_single_and_multi_keyset(route_
         sculpt = item["report"]["v32"]["ranked_polish"]["sculptural"]
         assert sculpt["keys"] == expected_keys
         assert sculpt["algorithm"] == "v32_sculptural_rearrange_v1"
+        assert sculpt["choreography_version"] == "v2_bold_multikey"
+        assert sculpt["release_handover"]["surgical_fallback_applied"] is True
         assert "未经过 Torosu" in item["selection"]["message"]
 
     # Single non-7K target keyset also bypasses Torosu directly.
