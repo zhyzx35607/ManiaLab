@@ -278,3 +278,39 @@ def test_source_archive_extractor_rejects_unsafe_members(tmp_path, name):
 
     with pytest.raises(ValueError, match="不安全路径"):
         V32Runtime._safe_extract(archive_path, tmp_path / "destination")
+
+
+def test_runtime_auto_upgrades_managed_source_without_touching_venv(tmp_path):
+    runtime, _archive, new_sha = _runtime_fixture(tmp_path)
+    runtime.source.mkdir(parents=True)
+    (runtime.source / "inference.py").write_text("# old 5884d1bc\n", encoding="utf-8")
+    (runtime.source / ".manialab-source.json").write_text(
+        json.dumps({"commit": "0" * 40, "sha256": "0" * 64}),
+        encoding="utf-8",
+    )
+    venv_marker = runtime.root / "venv" / "Scripts" / "python.exe"
+    venv_marker.parent.mkdir(parents=True)
+    venv_marker.write_bytes(b"keep-existing-venv")
+
+    assert runtime.ensure_managed_source_current() is True
+    assert (runtime.source / "inference.py").read_text(encoding="utf-8") == "# pinned inference entry\n"
+    identity = json.loads((runtime.source / ".manialab-source.json").read_text(encoding="utf-8"))
+    assert identity == {"commit": "1" * 40, "sha256": new_sha}
+    assert venv_marker.read_bytes() == b"keep-existing-venv"
+    assert runtime.ensure_managed_source_current() is False
+
+
+def test_runtime_does_not_overwrite_unmarked_or_env_override_source(tmp_path, monkeypatch):
+    runtime, _archive, _sha = _runtime_fixture(tmp_path)
+    runtime.source.mkdir(parents=True)
+    (runtime.source / "inference.py").write_text("# custom repo\n", encoding="utf-8")
+    assert runtime.ensure_managed_source_current() is False
+    assert (runtime.source / "inference.py").read_text(encoding="utf-8") == "# custom repo\n"
+
+    (runtime.source / ".manialab-source.json").write_text(
+        json.dumps({"commit": "0" * 40, "sha256": "0" * 64}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MANIALAB_MAPPER_REPO", str(runtime.source))
+    assert runtime.ensure_managed_source_current() is False
+    assert (runtime.source / "inference.py").read_text(encoding="utf-8") == "# custom repo\n"

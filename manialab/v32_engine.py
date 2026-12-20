@@ -1119,6 +1119,8 @@ class V32Engine:
                     if value is not None:
                         hydra_descriptor_list(value)
 
+        if self.mapper_repo.resolve() == self.runtime.source.resolve():
+            self.runtime.ensure_managed_source_current()
         try:
             device_plan = self._device_plan(requested=device)
         except ValueError as error:
@@ -1391,6 +1393,8 @@ class V32Engine:
             mapper_style=mapper_style,
             mapper_id=mapper_id,
         )
+        if self.mapper_repo.resolve() == self.runtime.source.resolve():
+            self.runtime.ensure_managed_source_current()
         if not (self.mapper_repo / "inference.py").is_file():
             raise UserVisibleTaskError(
                 "Mapperatorinator 固定源码缺失，请重新准备 V32 运行环境",

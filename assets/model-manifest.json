@@ -6,8 +6,8 @@
   },
   "mapperatorinator": {
     "repository": "https://github.com/OliBomby/Mapperatorinator",
-    "commit": "5884d1bcb57494f09fe3d74f3a6b58ca0d2960aa",
-    "source_archive_sha256": "52f02203174988b00798a24ecb59d81c0a3289961fc93d168ec0d97c458cdc92",
+    "commit": "98c71eafdc13cd30968ea4523009f36d0d2e4d59",
+    "source_archive_sha256": "8ef3a7d56807ad30da1f58b853a70b3db59c6b6027df97ee2604e2a013681195",
     "license": "MIT",
     "model_repository": "OliBomby/Mapperatorinator-v32",
     "model_revision": "74f22583400d259bf424819e11027c17933efe54",

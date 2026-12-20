@@ -14,7 +14,7 @@ from .cancellation import (
 )
 from .worker_process import start_worker
 
-SOURCE_COMMIT = "5884d1bcb57494f09fe3d74f3a6b58ca0d2960aa"
+SOURCE_COMMIT = "98c71eafdc13cd30968ea4523009f36d0d2e4d59"
 MODEL_REVISION = "74f22583400d259bf424819e11027c17933efe54"
 
 

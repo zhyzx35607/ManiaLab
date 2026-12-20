@@ -244,32 +244,12 @@ class V32Runtime:
                     with archive.open(info) as source, target.open("xb") as output:
                         shutil.copyfileobj(source, output)
 
-    def _prepare_source(self) -> None:
-        if (self.source / "inference.py").is_file():
-            marker = self.source / ".manialab-source.json"
-            manifest = self._manifest()
-            if not marker.is_file():
-                raise ValueError(
-                    "已有 Mapperatorinator 源码没有 ManiaLab 固定版本标记；"
-                    "请通过 MANIALAB_MAPPER_REPO 显式复用该只读源码"
-                )
-            identity = json.loads(marker.read_text(encoding="utf-8"))
-            if (
-                identity.get("commit") != manifest["commit"]
-                or identity.get("sha256") != manifest["source_archive_sha256"]
-            ):
-                raise ValueError("已安装的 Mapperatorinator 源码与锁定提交不一致")
-            return
-        if self.source.exists() and any(self.source.iterdir()):
-            raise ValueError(
-                f"源码目录非空但不属于 ManiaLab 固定安装，拒绝覆盖：{self.source}"
-            )
-        archive = self.resources / "assets" / "mapperatorinator-source.zip"
-        manifest = self._manifest()
+    def _stage_and_swap_source(self, archive: Path, manifest: dict) -> None:
         if sha256_file(archive) != manifest["source_archive_sha256"]:
             raise ValueError("发行包内 Mapperatorinator 源码归档 SHA-256 不匹配")
         self.root.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=".source-stage-", dir=self.root))
+        backup: Path | None = None
         try:
             self._safe_extract(archive, staging)
             if not (staging / "inference.py").is_file():
@@ -286,13 +266,70 @@ class V32Runtime:
             )
             self.source.parent.mkdir(parents=True, exist_ok=True)
             if self.source.exists():
-                if any(self.source.iterdir()):
-                    raise FileExistsError(f"源码目标在安装期间出现且非空：{self.source}")
-                self.source.rmdir()
-            staging.replace(self.source)
+                backup = Path(tempfile.mkdtemp(prefix=".source-old-", dir=self.root))
+                backup.rmdir()
+                self.source.replace(backup)
+            try:
+                staging.replace(self.source)
+            except BaseException:
+                if backup is not None and backup.exists() and not self.source.exists():
+                    backup.replace(self.source)
+                raise
+            if backup is not None and backup.exists():
+                shutil.rmtree(backup, ignore_errors=True)
         finally:
             if staging.exists():
-                shutil.rmtree(staging)
+                shutil.rmtree(staging, ignore_errors=True)
+
+    def ensure_managed_source_current(self) -> bool:
+        """Atomically refresh a ManiaLab-managed source dir when the bundled pin advances."""
+        if os.environ.get("MANIALAB_MAPPER_REPO"):
+            return False
+        if self.source.resolve() != (self.root / "source").resolve():
+            return False
+        marker = self.source / ".manialab-source.json"
+        if not marker.is_file():
+            return False
+        archive = self.resources / "assets" / "mapperatorinator-source.zip"
+        if not archive.is_file():
+            return False
+        manifest = self._manifest()
+        try:
+            identity = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if (
+            identity.get("commit") == manifest["commit"]
+            and identity.get("sha256") == manifest["source_archive_sha256"]
+        ):
+            return False
+        self._stage_and_swap_source(archive, manifest)
+        return True
+
+    def _prepare_source(self) -> None:
+        if (self.source / "inference.py").is_file():
+            marker = self.source / ".manialab-source.json"
+            manifest = self._manifest()
+            if not marker.is_file():
+                raise ValueError(
+                    "已有 Mapperatorinator 源码没有 ManiaLab 固定版本标记；"
+                    "请通过 MANIALAB_MAPPER_REPO 显式复用该只读源码"
+                )
+            identity = json.loads(marker.read_text(encoding="utf-8"))
+            if (
+                identity.get("commit") != manifest["commit"]
+                or identity.get("sha256") != manifest["source_archive_sha256"]
+            ):
+                if not self.ensure_managed_source_current():
+                    raise ValueError("已安装的 Mapperatorinator 源码与锁定提交不一致")
+            return
+        if self.source.exists() and any(self.source.iterdir()):
+            raise ValueError(
+                f"源码目录非空但不属于 ManiaLab 固定安装，拒绝覆盖：{self.source}"
+            )
+        archive = self.resources / "assets" / "mapperatorinator-source.zip"
+        manifest = self._manifest()
+        self._stage_and_swap_source(archive, manifest)
 
     def install(self, *, progress, cancelled, run_command, use_mirrors=False) -> dict:
         uv = self.uv
