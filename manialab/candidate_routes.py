@@ -321,6 +321,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             "sculptural_composer": "release_focus",
             "sculptural_legato": "release_focus",
             "sculptural_peak": "balanced",
+            "tourney_release": "release_focus",
         }
         pattern_composer_mode = payload.get("pattern_composer_mode")
         if pattern_composer_mode is None:
@@ -332,7 +333,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             pattern_composer_mode = legacy_composer_modes[ranked_polish_mode]
         elif pattern_composer_mode not in legacy_polish_modes:
             raise ValueError(
-                "pattern_composer_mode 必须为 ranked_composer、release_composer、sculptural_composer、sculptural_legato、sculptural_peak 或 v32_raw"
+                "pattern_composer_mode 必须为 ranked_composer、release_composer、sculptural_composer、sculptural_legato、sculptural_peak、tourney_release 或 v32_raw"
             )
         ranked_polish_mode = legacy_polish_modes[pattern_composer_mode]
         auto_kiai = payload.get("auto_kiai", True)

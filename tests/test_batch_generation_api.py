@@ -1645,3 +1645,40 @@ def test_batch_exports_all_keysets_for_each_song_in_pack_and_individual_osz(tmp_
         assert direct.status_code == 200
     finally:
         app.extensions["task_service"].shutdown()
+
+
+def test_batch_v32_accepts_tourney_release_mode(tmp_path):
+    app = create_app(ROOT, tmp_path)
+    client = app.test_client()
+    headers = {"X-ManiaLab-Token": app.config["TOKEN"]}
+    calls = []
+    _install_batch_v32_factory(app, calls)
+    song, _audio = _import_song(client, headers, "tourney-batch.wav")
+    _set_analysis(app.extensions["projects"], song)
+
+    try:
+        submitted = client.post(
+            "/api/batch/generate",
+            headers=headers,
+            json={
+                "projects": [song["id"]],
+                "preset": "ln_focus",
+                "engine": "v32",
+                "model_variant": "v32",
+                "pattern_composer_mode": "tourney_release",
+                "keys": 7,
+                "keysets": [7],
+                "key_layout": "7k_3_1_3",
+                "difficulty": 5.5,
+                "hold_note_ratio": 0.55,
+                "timing_confirmed": True,
+            },
+        )
+        assert submitted.status_code == 200, submitted.json
+        result = _wait_job(client, submitted.json["id"])
+        assert result["status"] == "done", result
+        assert len(calls) == 1
+        assert calls[0][1]["pattern_composer_mode"] == "tourney_release"
+        assert calls[0][1]["ranked_polish_mode"] == "release_focus"
+    finally:
+        app.extensions["task_service"].shutdown()
