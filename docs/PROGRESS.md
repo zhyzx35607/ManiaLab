@@ -1,32 +1,27 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-18。当前版本 `v0.2.0-rc.14` Workbench（精确 Timing 默认采纳 + osu!mania `type=128` LN 规范序列化 + Worker 负时间越界拦截 + 仓库与文档整理）。严禁修改或提交 `workspace_exp/` 实验目录、参考谱/音频或预训练模型权重。
+更新：2026-12-21。当前正式版本 **`v0.2.0`**（Workbench Windows x64 正式版发布）。严禁提交 `workspace_exp/` 实验目录、参考谱/音频或预训练模型权重。
 
 ## 当前基线
 
-- 唯一开发目录：`D:\project\ManiaLab`（单 worktree），分支围绕 `main` 合入并清理临时分支。
-- C 盘留足安全空间，构建、缓存、测试与离线原型全放在 D 盘忽略目录；`workspace_exp/` 中的《云歌行 v5》与《童话镇 v9》7K 验证包待用户确认全曲验收与额度后另开 Option B 工单合入引擎。
+- 唯一开发目录：`D:\project\ManiaLab`（单 worktree），主分支 `main`，已清理已合入的本地临时分支 `feat/v020-rc16-generate-panel-redesign` 与 `feat/v020-rc21-simplify-generate-panel`。
+- 实测推荐批量参数（9 首真曲验证）：`ln_focus`（精致 LN）+ `5.5★` + `ranked_composer`（分段动态起伏）+ `LN 55%` + 默认平衡谱师 + 防漏音 `+0.4` + Demucs 分离重混与双路补洞 + `保持原密度` + `保留原 LN` + `CFG 1.5` + `混合 LN`。
+- 历史 `git stash` 条目（含 UI 简化草稿 `wip-rc21-simplify-generate-panel`）均原样保留；后续计划与用户讨论“小设计”与 10K 公式做谱思路。
 
-## 阶段 #17.1（Workbench RC 10 热修）
+## 最近 5 张工单
 
-- 修复便携包 `ManiaLab.exe` 运行独立 V32 分段 Worker 时缺模块的打包问题：将 `manialab/*.py` 与 `vendor/mapperatorinator/{__init__.py,event.py,template.osu}` 完整镜像打入 `_internal/worker_src/`。
-- 在 `scripts/build_windows.py` 与 `scripts/verify_portable.py` 永久加入 `_internal/worker_src` 哈希校验与独立无源码仓子进程导入验收，并在 `v32_process.py` 退出码非零时附带日志根因。
+### 1. `v0.2.0-rc.20` — 修复上游 CFG 反转并自动刷新受管源码（`5401da5`）
+- 将受管 Mapperatorinator 升级至 `98c71eafdc13cd30968ea4523009f36d0d2e4d59`（修复 upstream CFG 反转 bug `6e75eaee`），并加入 `ensure_managed_source_current()` 确保运行环境自动同步。
 
-## 阶段 #17.2（Workbench RC 11 热修）
+### 2. `v0.2.0-rc.21` — 弹性粗犷 6K–10K 多键重排与兜底回退（`97666e6`）
+- 在 `manialab/sculptural_composer.py` 落地 `v2_bold_multikey` 弹性 6K–10K 重排，并在 `manialab/v32_routes.py` 引入 `_run_sculptural_rearrange_with_fallback()` 外科级放手回退。
 
-- 对齐 `V32Engine.generate_sections()` 与 `V32Engine.generate()` 返回契约（补齐 `fast_decoder_loop_active` 与条件元数据），修复 `v32_routes.py` 存盘字段缺失风险并补齐秒级日志时间戳。
+### 3. `v0.2.0-rc.22` — 严格红线网格吸附修复（`b7e41a6`）
+- 修复 `breathe_elastic_end()` 可能产出 `12.7222ms` 未落拍端点的崩溃，将弹性长条尾端严格吸附至本地红线网格（误差 `<= 0.501ms`）。
 
-## 阶段 #17.3（Workbench RC 12 热修）
+### 4. `v0.2.0-rc.23` — 赛图放手协调 `tourney_release` v7（`264c78f`）
+- 参考《玫瑰花的葬礼》等放手协调赛图，新增 `tourney_release` v7（`赛图放手协调 · 全曲融合（2–4★）`）：4.0–6.0b（高潮 6.5b）长轨锁指搭配 0.5–1.0b 点放、不缩短 `>=1.75b` 母谱长条、仅补 `+1` 纯 LN 和声（`added_TAP=0`）、句间 `>=1.35b` 呼吸断条与双手严格均衡（`1H_ch <= 0.5%`、`mj=0`）。
 
-- 解除 `v32_routes.py` 对 `enforce_minimum_ln_gap` 跨桶修复的一票否决，合法候选直接保存；新增 `_resolve_lane_overlaps_on_grid` 保底拍格排重修复。
-
-## 阶段 #18（Workbench RC 13 段落难度闭环与人声长条修复）
-
-- 升级 `v32_structure_arc.py` 为 v5 12 维 Chroma 自相似 + 多频段 Foote 段落与重复副歌引擎，配合连续标准档难度曲线与 `scripts/v32_section_worker.py` 内闭环防倒挂局部重抽。
-- 启用重复副歌安全镜像呼应，修复 `trim_air_ln_tails` 与 `vocal_gap_fill` 对活跃人声长条的干扰，谱师默认 `CFG` 下调至 `1.3`。
-
-## 阶段 #19（Workbench RC 14 精确 Timing 默认与导出规范化）
-
-- **精确 Timing 默认化**（`manialab/timing.py`、`manialab/server.py`、`static/app.js`）：未手动覆写 BPM/Offset 时自动选用高置信 `precision_suggestion` 精确时钟，并新增倍速细分判别消除整曲拍线漂移。
-- **LN `type=128` 序列化与 Worker 越界防护**（`manialab/domain.py`、`manialab/v32_charts.py`、`scripts/v32_section_worker.py`）：修正历史 `type=129` 与缺失 HitSample 字段导致的滑条/物件数统计偏差，拍格吸附前拦截负时间与越界音符。
-- **工程整理与发版**：更新 `docs/architecture.md` 与 `docs/PROGRESS.md`，移除根目录游离缓存，完成回归校验、D 盘本地 Workbench 便携包离线实测与 GitHub Pre-Release `v0.2.0-rc.14` 发布。
+### 5. `v0.2.0-rc.24` → `v0.2.0` — 批量模式白名单热修与正式版发布（`58a3944` → `v0.2.0`）
+- 修复 `manialab/candidate_routes.py` 遗漏 `"tourney_release"` 导致批量生成报 `pattern_composer_mode` 非法的问题，并补充回归测试 `test_batch_v32_accepts_tourney_release_mode`。
+- 经用户 9 首真曲批量实测满意后，将版本升至正式版 `0.2.0`，更新 `README.md`、`docs/quick-start.md`、`docs/architecture.md` 与本文件，清理已合入分支与临时构建缓存，构建离线验证后发布 GitHub 正式版 **`v0.2.0`**（非 prerelease，`Latest`）。

@@ -8,7 +8,7 @@ ManiaLab 2.0 由本地 HTTP 服务、音频与 Timing 分析、V32 全曲分段�
 | 任务与存储 | `manialab/task_service.py`、`manialab/storage.py`、`manialab/provided_stems.py` | 任务生命周期、取消、原子保存、工程缓存与分轨来源 |
 | Timing 与音频 | `manialab/timing.py`、`audio*.py`、`separation.py`、`piano.py`、`guitar.py` | 解码、起音检测、高精度 BPM/Offset 优先采纳、分轨与乐器模型适配 |
 | 全曲推理与结构 | `manialab/v32_engine.py`、`v32_structure_arc.py`、`scripts/v32_section_worker.py`、`v32_vocal_fusion.py`、`v32_vocal_boost.py` | v5 Chroma+Foote 分段、闭环防倒挂测星重抽与人声/鼓组防漏音融合 |
-| 6–10K 编排导出 | `manialab/v32_phrase_composer.py`、`v32_release_sculptor.py`、`v32_ergonomics.py`、`anti_capsule.py`、`torosu_bridge.py`、`domain.py` | 乐句编排、放手长条精雕、手型平衡、去胶囊、转键与 osu! `type=128` 规范导出 |
+| 6–10K 编排导出 | `manialab/v32_phrase_composer.py`、`sculptural_composer.py`、`v32_release_sculptor.py`、`v32_ergonomics.py`、`anti_capsule.py`、`torosu_bridge.py`、`domain.py` | 乐句编排、弹性粗犷 6K–10K 与赛图放手协调（`tourney_release` v7）、手型平衡、去胶囊、转键与 osu! `type=128` 规范导出 |
 | 前端界面 | `static/` | 导入、Timing 核对、旗舰谱师卡、20 首批量视图与候选预览导出 |
 | 构建与验证 | `scripts/build_windows.py`、`scripts/verify_portable.py`、`scripts/build_provenance.py`、`.github/workflows/` | Windows 便携包构建、离线 EXE 烟测、源码/资产签名与 CI |
 
@@ -24,12 +24,12 @@ ManiaLab 2.0 由本地 HTTP 服务、音频与 Timing 分析、V32 全曲分段�
 2. **闭环防倒挂局部重抽**：`scripts/v32_section_worker.py` 在单次加载会话内逐段测算局部星级/Strain；若发现主歌倒挂高于副歌或尾杀泄气，仅对失衡段落微调条件局部重抽并单调验收，避免每段自由漂移或首尾密度割裂。
 3. **防漏音与规范导出**：`v32_vocal_fusion.py` 与 `v32_vocal_boost.py` 利用分轨人声与起音证据做安全补洞并避开活跃长条句内；`v32_charts.py` 防止负时间吸拍；`domain.py` 规范输出 `type=128` 完整 `HitSample`，消除客户端物件/滑条统计错位。
 
-## 后续 7K 键型演进方向（Option B 待接轨）
+## 6–10K 构型编排演进
 
-目前已在 `workspace_exp/` 完成两套 30 秒 7K 原型 `.osz` 验证，后续合入正式引擎（Option B）时将沿以下规律落地：
+自 `v0.2.0` 起，`sculptural_composer.py` 已内置两套经真实歌曲 `.osz` 验证的编排路径：
 
-- **高难撑星向（Ranked-Peak，参考《云歌行 v5》）**：采用 `4-3` 分手大柱、全轨 `1/8` 斜波、`{0,3,5} mod 7` 轮换编织、平行 Dump 接重音 Slam，保持零 `<1/4b` / `<1/2b` 畸形小叠同时兼顾钢琴与鼓组高覆盖。
-- **华语流行放手向（Legato-Sync，参考《童话镇 v9》）**：严格对齐真实和弦换根正拍与声部起音，清除空半拍虚音与零碎 `0.5b` 断条，保留真过门纯米过渡并以 `1.0b–4.0b` 连绵丝带与非对称大柱实现高粘合尾判体验。
+- **弹性粗犷多键重排（`v2_bold_multikey`）**：配合红线网格严格吸附，实现 6K–10K 弹性长条拉伸与外科级放手回退。
+- **赛图放手协调（`tourney_release` v7）**：以长轨锁指（4.0–6.0b，高潮 6.5b）搭配 0.5–1.0b 点放、不缩短 `>=1.75b` 母谱长条、仅补 `+1` 纯 LN 和声（零虚空单点）、句间 `>=1.35b` 断条与严格双手均衡（`1H_ch <= 0.5%`、`mj=0`）。
 
 ## 构建身份与验收原则
 

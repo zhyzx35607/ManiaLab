@@ -1,6 +1,6 @@
 # 第一次用 ManiaLab
 
-从 [dev.28 Extended ZIP 直链](https://github.com/zhyzx35607/ManiaLab/releases/download/v0.1.0-alpha.6-dev.28/ManiaLab-0.1.0-alpha.6-dev.28-windows-x64-extended.zip) 下载单文件；也可查看 [GitHub Release](https://github.com/zhyzx35607/ManiaLab/releases/tag/v0.1.0-alpha.6-dev.28)。不要下载 Tags 页面里的源码压缩包。下载、解压建议留出约 4 GiB 空间；SHA-256 见同一 Release 附件中的 `SHA256SUMS.txt`。完整解压后双击 `ManiaLab.exe`。浏览器打开的是本机程序，保持控制台窗口开着，结束时关闭它即可。四／六声部模型和 CPU 运行时已经包含在完整包中。
+从 [ManiaLab 2.0（v0.2.0）Workbench ZIP 直链](https://github.com/zhyzx35607/ManiaLab/releases/download/v0.2.0/ManiaLab-0.2.0-windows-x64-workbench.zip) 下载单文件；也可查看 [GitHub Release](https://github.com/zhyzx35607/ManiaLab/releases/tag/v0.2.0)。不要下载 Tags 页面里的源码压缩包。首次使用 V32 时在界面点击「准备 V32 运行环境」；SHA-256 见同一 Release 附件中的 `SHA256SUMS.txt`。完整解压后双击 `ManiaLab.exe`。浏览器打开的是本机程序，保持控制台窗口开着，结束时关闭它即可。
 
 ## 已有多难度谱包
 
