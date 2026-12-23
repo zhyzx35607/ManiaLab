@@ -20,6 +20,11 @@ def test_stage_and_verify_v32_worker_source_mirror_and_isolated_imports(tmp_path
 
     worker_src = internal / "worker_src"
     inventory = build_provenance.stage_v32_worker_source_mirror(repo_root, worker_src)
+    assert "manialab/mania_schema.py" in inventory
+    assert "manialab/sculptural/__init__.py" in inventory
+    assert "manialab/sculptural/v32_rearrange.py" in inventory
+    assert "manialab/v32/__init__.py" in inventory
+    assert "manialab/v32/pipeline.py" in inventory
     assert "manialab/v32_charts.py" in inventory
     assert "manialab/v32_column_temperature.py" in inventory
     assert "manialab/v32_vocal_fusion.py" in inventory
@@ -254,6 +259,7 @@ def test_real_generate_sections_return_contract_passes_v32_route_end_to_end(tmp_
             "vocal_boost_mode": "off",
             "vocal_gap_fill": False,
             "timing_source": "local_timing",
+            "timing_confirmed": True,
         },
         headers=headers,
     ).get_json()["id"]
@@ -471,6 +477,7 @@ def test_v32_route_saves_candidate_when_ln_gap_repair_crosses_bucket(tmp_path, m
             "vocal_boost_mode": "off",
             "vocal_gap_fill": False,
             "timing_source": "local_timing",
+            "timing_confirmed": True,
         },
         headers=headers,
     ).get_json()["id"]

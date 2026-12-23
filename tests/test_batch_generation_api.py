@@ -1682,3 +1682,48 @@ def test_batch_v32_accepts_tourney_release_mode(tmp_path):
         assert calls[0][1]["ranked_polish_mode"] == "release_focus"
     finally:
         app.extensions["task_service"].shutdown()
+
+
+def test_persistent_batch_pruning_evicts_oldest_by_created_at_not_job_id(tmp_path):
+    from types import SimpleNamespace
+    from manialab.task_service import ProjectTasks
+
+    projects_root = tmp_path / "data" / "projects"
+    projects_root.mkdir(parents=True, exist_ok=True)
+    batch_dir = tmp_path / "data" / "batch-jobs"
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    # Give the NEWEST job the lexicographically SMALLEST id to catch glob/dict order bugs.
+    records = [
+        ("f" * 20, 100.0),
+        ("a" * 20, 300.0),
+        ("c" * 20, 200.0),
+    ]
+    for job_id, created_at in records:
+        payload = {
+            "schema_version": 1,
+            "job": {
+                "id": job_id,
+                "project": "0" * 32,
+                "projects": ["0" * 32],
+                "batch": True,
+                "status": "done",
+                "progress": 100,
+                "message": "done",
+                "cancel": False,
+                "created_at": created_at,
+                "persistent": True,
+                "items": [],
+            },
+            "resume_spec": None,
+        }
+        (batch_dir / f"{job_id}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    service = ProjectTasks(SimpleNamespace(root=projects_root), completed_job_limit=2)
+    try:
+        job = service.submit("0" * 32, lambda *_args: {"ok": True})
+        assert job["id"]
+        service.executor.shutdown(wait=True)
+        remaining_ids = {p.stem for p in batch_dir.glob("*.json")}
+        assert remaining_ids == {"a" * 20}
+    finally:
+        service.executor.shutdown(wait=True)

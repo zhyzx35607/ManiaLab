@@ -12,6 +12,7 @@ from dataclasses import replace
 import math
 
 from .domain import Note, note_from
+from .mania_schema import parse_redlines
 from .timing import DIVISIONS
 
 
@@ -25,7 +26,7 @@ class _TimingMap:
     """Read immutable osu! redlines and expose note-local legal subdivisions."""
 
     def __init__(self, *, bpm: float, offset_ms: float, timing_points=None):
-        rows: dict[float, tuple[float, int]] = {}
+        has_redlines = False
         if timing_points is not None:
             if not isinstance(timing_points, (list, tuple)):
                 raise ValueError("timing_points 必须为 TimingPoints 行列表")
@@ -33,30 +34,20 @@ class _TimingMap:
                 if not isinstance(line, str):
                     raise ValueError("timing_points 行必须为字符串")
                 fields = line.split(",")
-                if len(fields) < 7:
-                    continue
-                if fields[6].strip() != "1":
-                    continue
-                try:
-                    red_offset = float(fields[0])
-                    beat_ms = float(fields[1])
-                    meter = int(fields[2])
-                except (ValueError, IndexError) as error:
-                    raise ValueError("TimingPoints 含无效红线") from error
-                if (not math.isfinite(red_offset) or not math.isfinite(beat_ms)
-                        or beat_ms <= 0 or meter <= 0):
-                    raise ValueError("TimingPoints 含无效红线 BPM / Offset / Meter")
-                rows[red_offset] = (beat_ms, meter)
-        if not rows:
-            rows[float(offset_ms)] = (60000.0 / float(bpm), 4)
-            self.source = "single_red_line_fallback"
-        else:
-            self.source = "timing_points"
-        self.offsets = sorted(rows)
-        self.lines = [
-            (offset, rows[offset][0], rows[offset][1])
-            for offset in self.offsets
-        ]
+                if len(fields) >= 7 and fields[6].strip() == "1":
+                    has_redlines = True
+                    break
+        parsed = parse_redlines(
+            timing_points,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            meter=4,
+            strict_lines=True,
+            validate_fallback=False,
+        )
+        self.source = "timing_points" if has_redlines else "single_red_line_fallback"
+        self.offsets = [row.offset_ms for row in parsed]
+        self.lines = [(row.offset_ms, row.beat_ms, row.meter) for row in parsed]
 
     def at(self, time_ms: float) -> tuple[float, float, int]:
         index = bisect_right(self.offsets, time_ms) - 1

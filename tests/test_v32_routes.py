@@ -2332,3 +2332,40 @@ def test_frozen_local_lora_overrides_same_named_bundled_adapter(tmp_path, monkey
     assert len(rows) == 1
     assert rows[0]["path"] == str(portable.resolve())
     assert rows[0]["location"] == "portable"
+
+
+@pytest.mark.parametrize("mode", ["sculptural_legato", "sculptural_peak", "tourney_release"])
+def test_sculptural_rearrange_succeeds_without_torosu_cli(route_app, monkeypatch, mode):
+    import manialab.v32_routes as routes
+    from manialab.torosu_bridge import TorosuBridgeError
+
+    def missing_cli(*_args, **_kwargs):
+        raise TorosuBridgeError("Torosu CLI 尚未构建")
+
+    monkeypatch.setattr(routes, "analyze_osu_text", missing_cli)
+    client = route_app["client"]
+    project_id = route_app["project_id"]
+    response = client.post(
+        f"/api/projects/{project_id}/v32-generate",
+        json={
+            "preset": "hybrid_adaptive",
+            "model_variant": "v32-mini",
+            "generation_strategy": "7k_to_torosu",
+            "pattern_composer_mode": mode,
+            "keys": 7,
+            "keysets": [7],
+            "key_layout": "7k_3_1_3",
+            "difficulty": 5.5,
+            "cfg_scale": 1.0,
+            "hold_note_ratio": 0.3,
+            "timing_confirmed": True,
+        },
+    )
+    assert response.status_code == 200, response.json
+    job = _wait_job(client, response.json["id"])
+    assert job["status"] == "done", job
+    state = route_app["projects"].load(project_id)
+    cand = state["variants"][state["active"]]
+    torosu = cand["report"]["v32"]["torosu"]
+    assert torosu["torosu_cli_available"] is False
+    assert isinstance(torosu["pill_count"], int)

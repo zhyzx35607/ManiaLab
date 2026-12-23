@@ -1,11 +1,12 @@
 """Beat-aligned Ranked section maps and idempotent osu! Kiai timing points."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
 from typing import Any
 
 import numpy as np
+
+from .mania_schema import RedLine, parse_redlines
 
 
 _STEM_NAMES = ("vocals", "drums", "bass", "other")
@@ -15,11 +16,7 @@ _KIAI_ON = ("-100", "4", "2", "0", "100", "0", "1")
 _KIAI_OFF = ("-100", "4", "2", "0", "100", "0", "0")
 
 
-@dataclass(frozen=True)
-class _RedLine:
-    offset_ms: float
-    beat_ms: float
-    meter: int
+_RedLine = RedLine
 
 
 def _audio_mono(samples: Any, *, name: str) -> np.ndarray:
@@ -50,36 +47,15 @@ def _audio_mono(samples: Any, *, name: str) -> np.ndarray:
     return np.ascontiguousarray(audio)
 
 
-def _clock_points(timing_points, *, bpm, offset_ms, meter) -> list[_RedLine]:
-    points: dict[float, _RedLine] = {}
-    for line in timing_points or ():
-        if not isinstance(line, str):
-            continue
-        fields = line.split(",")
-        if len(fields) < 7 or fields[6].strip() != "1":
-            continue
-        try:
-            offset = float(fields[0])
-            beat_ms = float(fields[1])
-            beats_per_bar = int(fields[2])
-        except (IndexError, ValueError):
-            continue
-        if (math.isfinite(offset) and math.isfinite(beat_ms) and beat_ms > 0
-                and beats_per_bar > 0):
-            points[offset] = _RedLine(offset, beat_ms, beats_per_bar)
-    if points:
-        return [points[offset] for offset in sorted(points)]
-
-    try:
-        bpm_value = float(bpm)
-        offset_value = float(offset_ms)
-        meter_value = int(meter)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise ValueError("缺少有效紅線且 BPM / Offset / Meter 備援值無效") from error
-    if (not math.isfinite(bpm_value) or not 10 <= bpm_value <= 1000
-            or not math.isfinite(offset_value) or meter_value <= 0):
-        raise ValueError("BPM / Offset / Meter 超出有效範圍")
-    return [_RedLine(offset_value, 60_000.0 / bpm_value, meter_value)]
+def _clock_points(timing_points, *, bpm, offset_ms, meter) -> list[RedLine]:
+    return parse_redlines(
+        timing_points,
+        bpm=bpm,
+        offset_ms=offset_ms,
+        meter=meter,
+        strict_lines=False,
+        validate_fallback=True,
+    )
 
 
 def _valid_stems(stems, *, sample_rate: int) -> tuple[dict[str, np.ndarray], str] | None:

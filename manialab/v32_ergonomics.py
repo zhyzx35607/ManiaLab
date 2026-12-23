@@ -8,17 +8,12 @@ import math
 import numpy as np
 
 from .domain import Note, note_from
+from .mania_schema import HAND_LANES
 
 
 _MIN_KEYS = 6
 _MAX_KEYS = 10
-_HAND_LANES = {
-    6: (tuple(range(0, 3)), tuple(range(3, 6))),
-    7: (tuple(range(0, 3)), tuple(range(4, 7))),
-    8: (tuple(range(0, 4)), tuple(range(4, 8))),
-    9: (tuple(range(0, 4)), tuple(range(5, 9))),
-    10: (tuple(range(0, 5)), tuple(range(5, 10))),
-}
+_HAND_LANES = HAND_LANES
 _MAX_SAMPLE_SECONDS = 60 * 60
 
 

@@ -45,7 +45,12 @@ def write(path, value):
 
 
 def sources():
-    files = [*sorted((ROOT/'manialab').glob('*.py')), Path(__file__),
+    manialab_files = sorted(
+        path
+        for path in (ROOT / 'manialab').rglob('*.py')
+        if path.is_file() and '__pycache__' not in path.relative_to(ROOT).parts
+    )
+    files = [*manialab_files, Path(__file__),
         ROOT/'assets/pattern-prior.json', ROOT/'assets/arrangement-profiles.json',
         ROOT/'vendor/mapperatorinator/template.osu', ROOT/'vendor/mapperatorinator/event.py']
     return {p.relative_to(ROOT).as_posix(): sha(p) for p in files}

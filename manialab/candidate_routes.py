@@ -14,6 +14,7 @@ from .domain import upstream_events, validate
 from .editing import edit_notes
 from .generation import generate_variant
 from .ln_patterns import analyze_ln_patterns
+from .mania_schema import resolve_pattern_composer_mode
 from .review import review_chart
 from .selection_report import generation_context, resolve_generation_origin
 from .timing import grid_report
@@ -309,33 +310,7 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         vocal_gap_fill = payload.get("vocal_gap_fill", True)
         if type(vocal_gap_fill) is not bool:
             raise ValueError("vocal_gap_fill 必须为布尔值")
-        legacy_composer_modes = {
-            "off": "v32_raw",
-            "balanced": "ranked_composer",
-            "release_focus": "release_composer",
-        }
-        legacy_polish_modes = {
-            "v32_raw": "off",
-            "ranked_composer": "balanced",
-            "release_composer": "release_focus",
-            "sculptural_composer": "release_focus",
-            "sculptural_legato": "release_focus",
-            "sculptural_peak": "balanced",
-            "tourney_release": "release_focus",
-        }
-        pattern_composer_mode = payload.get("pattern_composer_mode")
-        if pattern_composer_mode is None:
-            ranked_polish_mode = payload.get("ranked_polish_mode", "balanced")
-            if ranked_polish_mode not in legacy_composer_modes:
-                raise ValueError(
-                    "ranked_polish_mode 必须为 off、balanced 或 release_focus"
-                )
-            pattern_composer_mode = legacy_composer_modes[ranked_polish_mode]
-        elif pattern_composer_mode not in legacy_polish_modes:
-            raise ValueError(
-                "pattern_composer_mode 必须为 ranked_composer、release_composer、sculptural_composer、sculptural_legato、sculptural_peak、tourney_release 或 v32_raw"
-            )
-        ranked_polish_mode = legacy_polish_modes[pattern_composer_mode]
+        pattern_composer_mode, ranked_polish_mode = resolve_pattern_composer_mode(payload)
         auto_kiai = payload.get("auto_kiai", True)
         if type(auto_kiai) is not bool:
             raise ValueError("auto_kiai 必须为布尔值")
