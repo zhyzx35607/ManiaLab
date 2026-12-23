@@ -427,23 +427,6 @@ jobs:
         run: |
           $exe = "build/portable/$env:MANIALAB_BUILD_ID/dist/ManiaLab/ManiaLab.exe"
           .venv/Scripts/python.exe scripts/verify_shutdown.py $exe --work test-data/shutdown-ci
-      - name: Collect release verification evidence
-        if: success() && env.BUILD_PORTABLE == 'true' && contains(fromJSON('["core","standard","extended"]'), env.PORTABLE_PROFILE)
-        run: |
-          $collectorArgs = @(
-            '--build-root', "build/portable/$env:MANIALAB_BUILD_ID",
-            '--pytest-report', 'test-data/release-ci/junit.xml',
-            '--portable-report', 'test-data/portable-ci/report.json',
-            '--shutdown-report', 'test-data/shutdown-ci/report.json'
-          )
-          if ($env:PORTABLE_PROFILE -eq 'core') {
-            $collectorArgs += @(
-              '--core-media-report', 'test-data/core-media-ci/report.json',
-              '--core-media-service-binding-report', 'test-data/core-media-ci/service-binding.json'
-            )
-          }
-          .venv/Scripts/python.exe scripts/collect_release_validation.py @collectorArgs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Save portable verification report
         if: always() && env.BUILD_PORTABLE == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

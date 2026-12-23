@@ -8,6 +8,10 @@
     <link rel="stylesheet" href="/static/style.css" />
     <script src="/static/audio-clock.js" defer></script>
     <script src="/static/chart-preview.js" defer></script>
+    <script src="/static/js/core.js" defer></script>
+    <script src="/static/js/timing-ui.js" defer></script>
+    <script src="/static/js/chart-canvas.js" defer></script>
+    <script src="/static/js/batch-ui.js" defer></script>
     <script src="/static/app.js" defer></script>
     <script src="/static/timing-detail.js" defer></script>
     <script src="/static/note-editor.js" defer></script>
@@ -96,7 +100,6 @@
                     <option value="v32">V32 旗舰版 · 谱师风格最佳</option>
                   </optgroup>
                   <optgroup label="本地 CPU 制谱">
-                    <option value="traditional">传统 CPU · 旧版路线</option>
                     <option value="sculptural">全曲构型 · 华语放手 / 高难</option>
                   </optgroup>
                 </select>
@@ -311,9 +314,6 @@
                 </div>
               </details>
 
-              <label id="batchTraditionalSettings" class="range-field hidden">密度上限 / 秒（仅传统 CPU 引擎生效） <output id="batchDensityOut">7</output>
-                <input id="batchDensity" type="range" min="1" max="50" step="1" value="7" />
-              </label>
               <div class="batch-actions">
                 <button id="batchGenerate" class="primary full" type="button" disabled>统一预设并生成全部</button>
                 <a id="batchDownloadPack" class="button primary full hidden disabled" aria-disabled="true">下载合集包（单个 .osz）</a>
@@ -342,10 +342,7 @@
           <label class="field">
             分析方式
             <select id="analysisEngine">
-              <option value="deep4piano">主声部：鼓、钢琴、人声、其他伴奏</option>
-              <option value="deep6">完整六声部：鼓、贝斯、人声、其他、吉他、钢琴</option>
-              <option value="deep">兼容四声部：鼓、贝斯、人声、其他伴奏</option>
-              <option value="basic" selected>快速：直接分析混音</option>
+              <option value="fast_timing" selected>极速拍线（推荐）</option>
             </select>
           </label>
           <p id="separationStatus" class="muted compact">检查声部分离组件…</p>
@@ -414,84 +411,7 @@
           <p id="timingReport" class="muted compact"></p>
         </section>
 
-        <details id="legacyTools" class="legacy-tools">
-          <summary>旧版传统工具（仅传统 CPU 引擎）</summary>
-          <p class="muted compact">以下选项仅影响旧版 CPU 采音工作流；使用 V32 时无需调整。</p>
-          <details class="analysis-advanced">
-            <summary>旧版起音与持续音门槛 <span>通常使用默认值</span></summary>
-            <div class="details-body">
-              <label class="range-field">起音门槛 <output id="onset_thresholdOut"></output>
-                <input id="onset_threshold" type="range" min=".1" max=".9" step=".05" value=".45" /></label>
-              <label class="range-field">持续音门槛 <output id="frame_thresholdOut"></output>
-                <input id="frame_threshold" type="range" min=".1" max=".8" step=".05" value=".3" /></label>
-              <p class="muted">低门槛保留更多弱音，也可能引入混响和误检。调整后重新分析即可复用模型结果。</p>
-            </div>
-          </details>
-          <details id="singleTraditionalSettings" class="advanced-settings legacy-traditional-settings hidden">
-            <summary>传统采音与 LN 参数 <span>仅传统 CPU 引擎生效</span></summary>
-            <label class="range-field">密度上限 / 秒 <output id="densityOut"></output>
-              <input id="density" type="range" min="1" max="50" step="1" value="7" /></label>
-            <label class="range-field">LN 目标比例 <output id="ln_ratioOut"></output>
-              <input id="ln_ratio" type="range" min="0" max="1" step=".01" value=".55" /></label>
-            <p class="muted compact">LN 数量 ÷ 总物件数。先保留起音，再选择有持续证据且不堵轨的 LN。</p>
-            <label class="range-field">跨音高人声长条 <output id="phrase_lnOut"></output>
-              <input id="phrase_ln" type="range" min="0" max="1" step=".05" value=".65" /></label>
-            <p class="muted compact">深度分析时，把连续人声中的变音连接为长条候选。</p>
-            <label class="range-field">最短 LN / ms <output id="min_lnOut"></output>
-              <input id="min_ln" type="range" min="100" max="2000" step="20" value="240" /></label>
-            <label class="range-field">最大同时 LN <output id="max_heldOut"></output>
-              <input id="max_held" type="range" min="1" max="10" step="1" value="5" /></label>
-            <label class="range-field">单次起音最多物件 <output id="chord_sizeOut"></output>
-              <input id="chord_size" type="range" min="1" max="10" step="1" value="4" /></label>
-            <details class="voice-preferences">
-              <summary>声部取舍 <span>深度分析后有效</span></summary>
-              <p class="muted compact">1 为默认，0 不采该声部。调高会在密度限制下优先保留该声部起音。</p>
-              <label class="range-field">鼓 / 打击 <output id="drums_weightOut"></output><input id="drums_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
-              <label class="range-field">贝斯 <output id="bass_weightOut"></output><input id="bass_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
-              <label class="range-field">人声 <output id="vocals_weightOut"></output><input id="vocals_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
-              <label class="range-field">其余伴奏 <output id="other_weightOut"></output><input id="other_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
-              <label class="range-field">吉他（六声部） <output id="guitar_weightOut"></output><input id="guitar_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
-              <label class="range-field">钢琴（六声部） <output id="piano_weightOut"></output><input id="piano_weight" type="range" min="0" max="2" step=".1" value="1" /></label>
-            </details>
-            <label class="field">采音侧重<select id="focus">
-              <option value="balanced">音高与瞬态均衡</option>
-              <option value="pitched">优先有音高的声音</option>
-              <option value="transient">优先节奏瞬态</option>
-            </select></label>
-          </details>
-          <div id="legacyDynamicTools" class="legacy-dynamic-tools"></div>
-          <details class="reference-style">
-            <summary>从参考谱取偏好 <span>本机 .osu</span></summary>
-            <p class="muted">选择喜欢的 6–10K 谱面，提取密度、LN 比例和占轨规模，套用到当前项目。</p>
-            <label class="field">读取并套用参考谱<input id="referenceStyleFile" type="file" accept=".osu" /></label>
-            <p id="referenceStyleInfo" class="muted">不复制原谱音符或时间，也不保证相同手感。</p>
-          </details>
-          <details>
-            <summary>接入大模型 API <span>可选</span></summary>
-            <div class="details-body">
-              <p class="muted">API 读取段落统计和你的要求，调整编排偏好。不上传音频，密钥不保存。</p>
-              <label class="field">API Base URL<input id="endpoint" placeholder="https://your-provider.example/v1" autocomplete="off" /></label>
-              <label class="field">模型名<input id="model" placeholder="服务商提供的模型 ID" autocomplete="off" /></label>
-              <label class="field">API Key<input id="apiKey" type="password" placeholder="本地服务可留空" autocomplete="off" /></label>
-              <label class="field">编排要求<textarea id="instruction" rows="3" placeholder="例如：持续音明显的段落多保留长条，最多同时按住 4 轨。"></textarea></label>
-              <button id="plan" class="secondary full" type="button">生成编排建议</button>
-              <button id="clearPlan" class="quiet full" type="button">清除段落建议</button>
-              <p id="planText" class="plan-text"></p>
-            </div>
-          </details>
-          <details>
-            <summary>Mapperatorinator 原模型 <span>可选</span></summary>
-            <div class="details-body">
-              <p class="muted">保留原项目 CPU 神经网络入口，用于与当前 V32 结果比较。</p>
-              <p id="engineStatus" class="muted">检查引擎状态…</p>
-              <button id="engineInstall" class="secondary full" type="button">自动安装原模型引擎</button>
-              <label class="field">测试长度 / 秒（0 = 全曲）<input id="engineSeconds" type="number" min="0" max="1200" value="30" /></label>
-              <label class="check"><input id="engineUseTiming" type="checkbox" checked />向模型提供当前已确认的 BPM / Offset</label>
-              <button id="engineGenerate" class="secondary full" type="button">原模型生成（保留模型键型）</button>
-            </div>
-          </details>
-        </details>
-      </aside>
+              </aside>
 
       <article>
         <div class="project-head">
@@ -810,7 +730,6 @@
                   <option value="v32">V32 旗舰版 · 谱师风格最佳</option>
                 </optgroup>
                 <optgroup label="本地 CPU 制谱">
-                  <option value="traditional">传统 CPU · 旧版路线</option>
                   <option value="sculptural">全曲构型 · 华语放手 / 高难</option>
                 </optgroup>
               </select>

@@ -16,6 +16,11 @@ on:
         required: false
         default: ""
         type: string
+      prerelease:
+        description: Mark published release as prerelease
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   actions: read
@@ -32,6 +37,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           RUN_ID: ${{ inputs.run_id }}
           RELEASE_ID: ${{ inputs.release_id }}
+          PRERELEASE: ${{ inputs.prerelease }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -50,5 +56,9 @@ jobs:
             fi
           fi
           gh release upload "$TAG" "dist_assets/$ZIP_NAME" "dist_assets/SHA256SUMS.txt" --repo "$REPO" --clobber
-          gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease
+          if [ "$PRERELEASE" = "true" ]; then
+            gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease
+          else
+            gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease=false
+          fi
           gh release view "$TAG" --repo "$REPO" --json url,assets
