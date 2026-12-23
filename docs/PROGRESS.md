@@ -1,29 +1,28 @@
 # ManiaLab 2.0 续接进度
 
-更新：2026-12-23。分支 `refactor/ticket-01-core-modularization`（基于 `v0.2.0`）：完成重构工单 #01（核心模块化 + P0 缺陷修复 + 子包打包兼容）。严禁提交 `workspace_exp/` 实验目录、参考谱/音频或预训练模型权重。
+更新：2026-12-23。基于 `v0.2.0` 的全项目 4 张重构工单（#01–#04）已全部完成并合入本地 `main`（未 push、未打 tag、未发 Release）。严禁提交 `workspace_exp/`、参考谱/音频或模型权重。
 
 ## 当前基线
 
-- 唯一开发目录：当前仓库根目录（单 worktree，不绑定固定盘符），特性分支 `refactor/ticket-01-core-modularization`。
-- 实测推荐批量参数（9 首真曲验证）：`ln_focus`（精致 LN）+ `5.5★` + `ranked_composer`（分段动态起伏）+ `LN 55%` + 默认平衡谱师 + 防漏音 `+0.4` + Demucs 分离重混与双路补洞 + `保持原密度` + `保留原 LN` + `CFG 1.5` + `混合 LN`。
-- 历史 `git stash` 条目原样保留；本工单保持出谱算法与 `v0.2.0` 严格行为等价，旧 CPU 引擎下线、生谱管线瘦身及前端拆分解耦留待后续工单。
+- 唯一开发目录：当前仓库根目录（单 worktree，不绑定固定盘符），仅保留 `main` 分支。
+- 架构：纯 **V32 + Torosu + Workbench**；`manialab/mania_schema.py` 单一真相源，`manialab/sculptural/` 与 `manialab/v32/` 子包化，前端零构建拆分至 `static/js/`。
+- 真实歌曲 A/B 对比包已输出至忽略目录 `workspace_exp/refactor_ticket03_ab_compare/`，待用户 osu! 实打验收。
 
 ## 最近 5 张工单
 
-### 1. 重构工单 #01 — 核心模块化、P0 止血与子包打包兼容（当前分支）
-- 抽出单一真相源 `manialab/mania_schema.py`（6–10K 手型分区、编排模式白名单与红线解析），消除 4–5 处重复定义。
-- 无损拆分 `manialab/sculptural_composer.py`（5,536 行 → `manialab/sculptural/` 7 个无环子模块 + 17 行门面）与 `manialab/v32_routes.py`（3,109 行 → `manialab/v32/` 3 个子模块 + 薄路由壳，合并多键数物化重复逻辑）。
-- 升级 `scripts/build_provenance.py` 与 `scripts/replay_frozen_generation.py` 递归收集 `manialab/**/*.py`，支持子包镜像到 `_internal/worker_src/`。
-- 修复 4 项 P0 工程缺陷：2 个 `test_v32_worker_packaging.py` 回归失败、训练套件 Mapperatorinator commit pin 同步至 `98c71eaf`、批量历史淘汰改为按 `created_at` 排序、构型重排模式在缺失 `torosu-cli` 时优雅降级为纯 Python `pill_count`。
+### 1. 重构工单 #04 — 前端零构建模块化、CI 收口与文档同步（当前）
+- 移除 `static/index.html` 与 `static/app.js` 中遗留旧 CPU 面板与死引用，按职责拆分出 `static/js/{core,timing-ui,chart-canvas,batch-ui}.js`。
+- 移除死脚本 `scripts/collect_release_validation.py` 及 `.github/workflows/windows.yml` 对应旧步骤；`.github/workflows/publish-workbench-release.yml` 增加 `prerelease` 布尔输入（默认 `false`）。
+- 同步 `README.md`、`ROADMAP.md`、`docs/{architecture,development,PROGRESS}.md`、`scripts/README.md`。
 
-### 2. `v0.2.0-rc.24` → `v0.2.0` — 批量模式白名单热修与正式版发布（`58a3944` → `v0.2.0`）
-- 修复 `manialab/candidate_routes.py` 遗漏 `"tourney_release"` 导致批量生成报 `pattern_composer_mode` 非法的问题，并发布 GitHub 正式版 `v0.2.0`。
+### 2. 重构工单 #03 — 制谱管线冗余消除、密度隔离修复与真曲 A/B 包（`ef338d9`）
+- `sculptural_rearrange` 模式跳过多余的前置 `ranked_composer` 改写；修复 `retain_model_7k` 污染多键数次目标 `torosu_density` 的缺陷；产出两首真曲 8 组 `.osz` A/B 对比包。
 
-### 3. `v0.2.0-rc.23` — 赛图放手协调 `tourney_release` v7（`264c78f`）
-- 新增 `tourney_release` v7（`赛图放手协调 · 全曲融合（2–4★）`），兼顾长轨锁指、句间断条与双手均衡。
+### 3. 重构工单 #02 — 彻底移除旧 CPU 引擎、资产、脚本、UI 与旧 profile（`b6e6621`）
+- 删除 44 个旧 `manialab/` 模块、5 个旧资产、27 个旧脚本、8 个旧 JS、4 份旧研究协议文档、102 个旧测试文件及 `extended-release.yml`（净删 44,905 行，测试耗时降至 ~65s）。
 
-### 4. `v0.2.0-rc.22` — 严格红线网格吸附修复（`b7e41a6`）
-- 将弹性长条尾端严格吸附至本地红线网格（误差 `<= 0.501ms`）。
+### 4. 重构工单 #01 — 核心模块化、单一真相源与 P0 止血（`a4bc549`）
+- 新增 `manialab/mania_schema.py`；拆分 `sculptural_composer.py` 与 `v32_routes.py`；修复 2 个失败回归、训练 commit pin 分叉（同步 `98c71eaf`）、批量淘汰顺序 Bug 及 `torosu-cli` 缺失降级。
 
-### 5. `v0.2.0-rc.21` — 弹性粗犷 6K–10K 多键重排与兜底回退（`97666e6`）
-- 落地 `v2_bold_multikey` 弹性 6K–10K 重排与 `_run_sculptural_rearrange_with_fallback()` 外科级放手回退。
+### 5. `v0.2.0-rc.24` → `v0.2.0` — 正式版发布（`58a3944` → `65781dc`）
+- 修复批量路由遗漏 `"tourney_release"`，经 9 首真曲批量实测后发布 `v0.2.0`。
