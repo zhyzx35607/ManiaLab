@@ -136,10 +136,8 @@ def test_http_fast_timing_analysis_skips_basic_pitch_and_preserves_traditional_f
         json={"mode": "audio", "settings": {"keys": 10}},
         headers=headers,
     )
-    assert traditional.status_code == 200, traditional.json
-    traditional_job = _wait_job(client, traditional.json["id"])
-    assert traditional_job["status"] == "error"
-    assert "补跑完整采音分析" in traditional_job["message"]
+    assert traditional.status_code == 400, traditional.json
+    assert "传统 CPU 生谱引擎已下线" in traditional.json["error"]
 
     batch_traditional = client.post(
         "/api/batch/generate",
@@ -152,25 +150,5 @@ def test_http_fast_timing_analysis_skips_basic_pitch_and_preserves_traditional_f
         headers=headers,
     )
     assert batch_traditional.status_code == 400
-    assert "补跑完整采音分析" in batch_traditional.json["error"]
-
-    app.extensions["analysis_services"].analyze = lambda *_args, **_kwargs: {
-        "revision": 9,
-        "audio_sha256": state["analysis"]["audio_sha256"],
-        "tempo": state["analysis"]["tempo"],
-        "waveform": [0.0, 1.0],
-        "candidates": [{"id": "full"}],
-        "timing_attacks": [],
-    }
-    full = client.post(
-        f"/api/projects/{project_id}/analyze",
-        json={"engine": "basic", "settings": {}},
-        headers=headers,
-    )
-    assert full.status_code == 200, full.json
-    full_job = _wait_job(client, full.json["id"])
-    assert full_job["status"] == "done", full_job
-    full_state = app.extensions["projects"].load(project_id)
-    assert full_state["analysis"].get("fast_timing_only") is None
-    assert len(full_state["analysis"]["candidates"]) == 1
+    assert "补跑完整采音分析" in batch_traditional.json["error"] or "已下线" in batch_traditional.json["error"]
     app.extensions["task_service"].shutdown()

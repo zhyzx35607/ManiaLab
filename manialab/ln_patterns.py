@@ -15,7 +15,7 @@ from .timing import BeatClock
 
 
 def hand_matrix(keys, key_layout=None):
-    from .layout import fingers
+    from .arrange_config import key_layout_profile as fingers
     return np.array([[.5, .5] if h == 2 else [1., 0.] if h == 0 else [0., 1.]
                      for h, _ in fingers(keys, key_layout)])
 

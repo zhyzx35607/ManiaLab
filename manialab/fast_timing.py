@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .audio import decode
+from .audio_io import decode
 from .audio_analysis import rhythmic_evidence
 from .audio_cache import sha256_file
 from .audio_config import SR

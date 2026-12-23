@@ -22,8 +22,7 @@ jobs:
       PYTHONIOENCODING: utf-8
       MANIALAB_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       CARGO_TARGET_DIR: ${{ github.workspace }}\build\torosu-cli-target
-      # v0.2 tags and marked PRs exercise the lightweight Workbench release.
-      PORTABLE_PROFILE: ${{ (startsWith(github.ref, 'refs/tags/v0.2.') || (github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[portable]'))) && 'workbench' || 'core' }}
+      PORTABLE_PROFILE: 'workbench'
       BUILD_PORTABLE: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[portable]') || (github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[portable]')) }}
     defaults:
       run:

@@ -145,32 +145,3 @@ def test_torosu_generation_rejects_regional_rewrite_before_mutating_state():
 
     assert state["variants"] == [{"candidate_id": "existing"}]
     assert state["active"] == 0
-
-
-def test_audio_generation_passes_effective_offset_and_detected_meter(monkeypatch):
-    note = Note(1000, 1000, source="pitch", voice="piano", id="note")
-    state = dict(
-        analysis=dict(
-            revision=13, duration=5, candidates=[note.data()], phrase_candidates=[],
-            timing_attacks=[], structure=dict(segments=[dict(start_ms=0, end_ms=5000)]),
-        ),
-        variants=[], active=-1,
-    )
-    prefs = arrange_config.parameters({"layout_engine": "torosu", "ln_ratio": 0})
-    observed = {}
-
-    def capture(selected, _prefs, _locked, **kwargs):
-        observed.update(kwargs)
-        return [replace(selected[0], lane=0)]
-
-    monkeypatch.setattr(generation, "assign_lanes", capture)
-    generation.generate_variant(
-        state, {"mode": "audio", "timing_confirmed": True}, prefs,
-        {"bpm": 120, "offset": 0, "division": 4, "audio_shift_ms": 0, "meter": 3},
-        lambda *_: None, lambda: False,
-    )
-
-    assert observed["source_keys"] is None
-    assert observed["offset_ms"] == 0
-    assert observed["meter"] == 3
-    assert state["variants"][-1]["meter"] == 3

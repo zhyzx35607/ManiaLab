@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import replace
 import logging
 import math
 from pathlib import Path
@@ -13,32 +12,22 @@ from flask import Flask, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from . import __version__
-from .arrange import DEFAULTS, parameters
-from .meter import meter_for_clock, stable_audio_clock, valid_audio_clock
-from .timing import DIVISIONS
-from .audio import analyze, analyze_deep
-from .separation import Separator
-from .provided_stems import ProvidedStemSeparator,prepare_provided_stems,provided_stem_identity
-from .piano import PianoDetector
-from .guitar import GuitarDetector
-from .instrument_detector import InstrumentDetector
-from .pattern_prior import prior_status
-from .style import describe_chart
 from .analysis_routes import register_analysis_routes
+from .arrange import DEFAULTS, parameters
 from .candidate_routes import register_candidate_routes
 from .export_routes import register_export_routes
-from .planner import plan
+from .meter import meter_for_clock, stable_audio_clock, valid_audio_clock
 from .playback_routes import register_playback_routes
 from .project_routes import register_project_routes
-from .arrangement_routes import register_arrangement_routes
+from .separation import Separator
+from .storage import MAX_IMPORT_BYTES, Projects, safe_path
+from .style import describe_chart
+from .task_service import ProjectTasks
+from .timing import DIVISIONS
 from .timing_routes import register_timing_routes
-from .upstream_routes import register_upstream_routes
 from .torosu_bridge import TorosuBridgeError, _cli_path
 from .v32_engine import V32Engine
 from .v32_routes import register_v32_routes
-from .storage import MAX_IMPORT_BYTES, Projects, safe_path
-from .task_service import ProjectTasks
-from .upstream import MapperEngine
 
 
 logger = logging.getLogger(__name__)
@@ -51,26 +40,21 @@ def create_app(resources, data_root):
     app.config["TOKEN"] = secrets.token_urlsafe(32)
     projects = Projects(Path(data_root) / "projects")
     task_service = ProjectTasks(projects, logger)
-    engine = MapperEngine(data_root, resources)
     v32_engine = V32Engine(data_root, resources)
-    separator = Separator(resources)
     v32_separator = Separator(resources, profile="six")
-    piano_detector = PianoDetector(resources)
-    guitar_detector = GuitarDetector(resources)
-    instrument_detector = InstrumentDetector(resources)
-    analysis_services = SimpleNamespace(
-        parameters=parameters,
-        analyze=analyze,
-        analyze_deep=analyze_deep,
-        Separator=Separator,
-        ProvidedStemSeparator=ProvidedStemSeparator,
-        prepare_provided_stems=prepare_provided_stems,
-        provided_stem_identity=provided_stem_identity,
+    analysis_services = SimpleNamespace(parameters=parameters)
+    app.extensions.update(
+        projects=projects,
+        jobs=task_service.jobs,
+        executor=task_service.executor,
+        task_service=task_service,
+        analysis_services=analysis_services,
+        v32_engine=v32_engine,
+        v32_separator=v32_separator,
     )
-    app.extensions.update(projects=projects, jobs=task_service.jobs, executor=task_service.executor,
-                          task_service=task_service, analysis_services=analysis_services,
-                          v32_engine=v32_engine, v32_separator=v32_separator)
-    register_project_routes(app, projects, task_service, parameters=parameters, describe_chart=describe_chart)
+    register_project_routes(
+        app, projects, task_service, parameters=parameters, describe_chart=describe_chart,
+    )
 
     @app.before_request
     def protect():
@@ -85,7 +69,11 @@ def create_app(resources, data_root):
     @app.after_request
     def headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; "
+            "frame-ancestors 'none'"
+        )
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -104,23 +92,23 @@ def create_app(resources, data_root):
 
     @app.get("/api/status")
     def status():
-        separator_status = separator.status()
+        separator_status = v32_separator.status()
         v32_status = v32_engine.status()
-        v32_status["separation_available"] = bool(
-            separator_status.get("profiles", {}).get("six", {}).get("available")
-        )
+        v32_status["separation_available"] = bool(separator_status.get("available"))
         try:
             torosu_path = _cli_path()
             torosu_status = {"ready": True, "path": str(torosu_path)}
         except TorosuBridgeError:
             torosu_status = {"ready": False, "path": None}
-        return jsonify(version=__version__, defaults=DEFAULTS, projects=projects.recent(),
-                       capabilities={"audio": True, "remap": True, "api_planner": True,
-                                     "trained_10k": False, "v32": True},
-                       engine=engine.status(), separator=separator_status, piano=piano_detector.status(),
-                       guitar=guitar_detector.status(), instruments=instrument_detector.status(),
-                       pattern_prior=prior_status(), v32_engine=v32_status,
-                       torosu=torosu_status)
+        return jsonify(
+            version=__version__,
+            defaults=DEFAULTS,
+            projects=projects.recent(),
+            capabilities={"audio": True, "remap": True, "v32": True},
+            separator=separator_status,
+            v32_engine=v32_status,
+            torosu=torosu_status,
+        )
 
     def current_audio(state):
         if state.get("audio"):
@@ -200,9 +188,6 @@ def create_app(resources, data_root):
         division = payload.get("division", detected_for_request.get("division", 4))
         if type(division) is not int or division not in DIVISIONS:
             raise ValueError("拍内细分必须为 3、4、6、8、12、16 或 48")
-        # Subdivision is a snapping resolution choice, not evidence that the
-        # detected BPM/phase changed. In particular, 48-way V32 snapping must
-        # still accept a stable quarter-note clock and retain triplets.
         unchanged = abs(bpm - detected_for_request["bpm"]) < .0001 and abs(offset - detected_offset) < .01
         clock = dict(
             bpm=bpm,
@@ -217,36 +202,19 @@ def create_app(resources, data_root):
         return detected_for_request | clock | {"meter": meter_for_clock(analysis, clock)}
 
     register_analysis_routes(
-        app, projects=projects, task_service=task_service, resources=resources,
-        current_audio=current_audio, submit=submit, requested_shift=requested_shift,
-        separator=separator, piano_detector=piano_detector, guitar_detector=guitar_detector,
-        instrument_detector=instrument_detector, services=analysis_services,
-    )
-    register_timing_routes(app, projects=projects, requested_tempo=requested_tempo)
-    register_arrangement_routes(
         app,
         projects=projects,
         task_service=task_service,
-        resources=resources,
-        submit=submit,
-        parameters=parameters,
-        requested_shift=requested_shift,
         current_audio=current_audio,
-        planner=plan,
+        submit=submit,
+        requested_shift=requested_shift,
+        services=analysis_services,
     )
+    register_timing_routes(app, projects=projects, requested_tempo=requested_tempo)
     register_candidate_routes(
         app,
         submit=submit,
         parameters=parameters,
-        requested_tempo=requested_tempo,
-    )
-
-    register_upstream_routes(
-        app,
-        engine=engine,
-        projects=projects,
-        submit=submit,
-        current_audio=current_audio,
         requested_tempo=requested_tempo,
     )
     register_v32_routes(

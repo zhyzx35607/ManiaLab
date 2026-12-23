@@ -87,10 +87,8 @@ def source_snapshot_paths(root, enabled):
         root / 'vendor/mapperatorinator/template.osu',
         *sorted(path for path in (root / 'static').rglob('*') if path.is_file()),
         *documentation_inputs,
-        root / 'assets/pattern-prior.json', root / 'assets/arrangement-profiles.json',
-        root / 'assets/model-manifest.json', root / 'assets/piano-model.json',
-        root / 'assets/guitar-model.json', root / 'assets/deep-models.json',
-        root / 'manialab/tsumugi-source.json', *license_inputs,
+        root / 'assets/model-manifest.json', root / 'assets/deep-models.json',
+        *license_inputs,
     ]
     engine_root = root / 'engines' / 'torosu_cli'
     if engine_root.is_dir():

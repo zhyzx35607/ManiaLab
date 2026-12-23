@@ -2,7 +2,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from manialab.audio import rhythmic_evidence, SR, fuse_attacks
+from manialab.audio_analysis import rhythmic_evidence, fuse_attacks
+from manialab.audio_config import SR
 from manialab.domain import Note
 from manialab.timing import (
     BeatClock,

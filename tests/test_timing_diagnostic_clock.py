@@ -75,17 +75,6 @@ def test_sparse_http_check_reports_unassessed_evidence(project):
     assert report['insufficient_windows'] == [dict(start_ms=0,end_ms=12000,attacks=1)]
 
 
-def test_generated_diagnostics_match_http_check_without_changing_evidence(project):
-    app,client,headers,state = project
-    tempo = dict(bpm=120,offset=-22,division=4,audio_shift_ms=22.5,stable=False)
-    report = client.post(f"/api/projects/{state['id']}/timing-check",json=tempo,headers=headers).json
-    original = deepcopy(state['analysis'])
-    generate_variant(state,dict(mode='audio',snap=True,timing_confirmed=True),parameters(),tempo,
-        lambda *_:None,lambda:False)
-    variant = state['variants'][-1]
-    assert variant['timing_sections'] == report['sections']
-    assert variant['timing_diagnostics'] == report
-    assert state['analysis'] == original
 
 
 def test_unordered_attacks_do_not_drop_later_windows():
