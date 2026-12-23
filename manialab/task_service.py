@@ -164,7 +164,8 @@ class ProjectTasks:
     def _load_batch_jobs(self):
         if not self.batch_root.is_dir():
             return
-        for path in self.batch_root.glob("*.json"):
+        loaded = []
+        for path in sorted(self.batch_root.glob("*.json")):
             try:
                 record = json.loads(path.read_text(encoding="utf-8"))
                 if record.get("schema_version") != 1:
@@ -188,11 +189,14 @@ class ProjectTasks:
                                 message="上次运行中断，可续跑。",
                             )
                     self._persist_batch_job(job)
-                self.jobs[job["id"]] = job
-                if isinstance(job.get("_resume_spec"), dict):
-                    self._resume_specs[job["id"]] = job["_resume_spec"]
+                loaded.append(job)
             except (OSError, TypeError, ValueError, json.JSONDecodeError) as error:
                 self.logger.warning("Ignoring unreadable persistent batch job %s: %s", path, error)
+        loaded.sort(key=lambda job: (float(job.get("created_at") or 0.0), job["id"]))
+        for job in loaded:
+            self.jobs[job["id"]] = job
+            if isinstance(job.get("_resume_spec"), dict):
+                self._resume_specs[job["id"]] = job["_resume_spec"]
 
     def recent_batches(self, *, limit=20):
         if type(limit) is not int or not 1 <= limit <= 100:
@@ -227,6 +231,9 @@ class ProjectTasks:
             job_id for job_id, job in self.jobs.items()
             if job["status"] in JOB_HISTORY_STATUSES
         ]
+        completed.sort(
+            key=lambda job_id: (float(self.jobs[job_id].get("created_at") or 0.0), job_id),
+        )
         excess = max(0, len(completed) - self.completed_job_limit + 1)
         for job_id in completed[:excess]:
             job = self.jobs.pop(job_id)
@@ -283,7 +290,7 @@ class ProjectTasks:
             self._prune_completed_for_submission()
             job_id = secrets.token_hex(10)
             job = dict(id=job_id, project=project_id, status="queued", progress=0,
-                       message="等待运行", cancel=False)
+                       message="等待运行", cancel=False, created_at=time.time())
             if global_job:
                 job["global"] = True
             cancellation = CancellationContext(parent=self._shutdown_cancellation)

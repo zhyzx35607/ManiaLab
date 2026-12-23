@@ -10,14 +10,9 @@ from dataclasses import replace
 from math import inf
 from typing import Iterable
 
+from .mania_schema import HAND_LANES
 
-_HAND_LANES = {
-    6: (tuple(range(0, 3)), tuple(range(3, 6))),
-    7: (tuple(range(0, 3)), tuple(range(4, 7))),  # lane 4 is the either-hand thumb
-    8: (tuple(range(0, 4)), tuple(range(4, 8))),
-    9: (tuple(range(0, 4)), tuple(range(5, 9))),  # center thumb is lane 5
-    10: (tuple(range(0, 5)), tuple(range(5, 10))),
-}
+_HAND_LANES = HAND_LANES
 _MIN_SAFE_ONSET_GAP_MS = 125
 
 

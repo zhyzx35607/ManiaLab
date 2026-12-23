@@ -54,6 +54,15 @@ def _source_tree_files(root, relative_directory):
     return sorted(files)
 
 
+def _manialab_python_files(root):
+    root = Path(root).resolve()
+    return tuple(
+        path
+        for path in _source_tree_files(root, 'manialab')
+        if path.suffix == '.py' and '__pycache__' not in path.relative_to(root).parts
+    )
+
+
 def source_snapshot_paths(root, enabled):
     """Return the canonical source inputs hashed into a portable build manifest."""
     from scripts.package_assets import MAPPER_INSTALLER_FILES, lora_adapter_files
@@ -72,7 +81,7 @@ def source_snapshot_paths(root, enabled):
         root / 'requirements-lock.txt',
         root / 'scripts/build_windows.py', root / 'scripts/package_assets.py',
         root / 'scripts/worker_inventory.py', root / 'scripts/build_provenance.py',
-        *sorted((root / 'manialab').glob('*.py')),
+        *_manialab_python_files(root),
         *sorted((root / 'assets').glob('*.py')),
         *sorted((root / 'vendor').rglob('*.py')),
         root / 'vendor/mapperatorinator/template.osu',
@@ -147,11 +156,10 @@ def v32_worker_source_mirror_files(source_root):
     source_root = Path(source_root).resolve()
     manialab_files = sorted(
         path.relative_to(source_root).as_posix()
-        for path in (source_root / 'manialab').glob('*.py')
-        if path.is_file()
+        for path in _manialab_python_files(source_root)
     )
     if not manialab_files:
-        raise ValueError('No manialab/*.py modules found for V32 worker source mirror')
+        raise ValueError('No manialab/**/*.py modules found for V32 worker source mirror')
     vendor_files = []
     for relative in V32_WORKER_VENDOR_FILES:
         candidate = source_root / relative

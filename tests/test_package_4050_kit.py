@@ -113,3 +113,14 @@ def test_build_refuses_output_inside_checkout_except_ignored_target(tmp_path):
     paths["output"] = paths["root"] / "somewhere" / "portable_4050_kit"
     with pytest.raises(ValueError, match="restricted to ignored"):
         build_kit(**paths)
+
+
+def test_mapperatorinator_commit_pin_stays_aligned_across_runtime_and_training():
+    from manialab import upstream
+    from training import train_10k_lora
+
+    manifest_path = Path(__file__).resolve().parents[1] / "assets" / "model-manifest.json"
+    manifest_commit = json.loads(manifest_path.read_text(encoding="utf-8"))["mapperatorinator"]["commit"]
+    assert upstream.SOURCE_COMMIT == manifest_commit
+    assert train_10k_lora.MAPPERATORINATOR_COMMIT == manifest_commit
+    assert SOURCE_COMMIT == manifest_commit

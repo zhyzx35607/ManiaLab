@@ -24,7 +24,7 @@ import zipfile
 
 
 KIT_RELATIVE = Path("workspace_exp") / "lora_6_10k_kit"
-MAPPERATORINATOR_COMMIT = "5884d1bcb57494f09fe3d74f3a6b58ca0d2960aa"
+MAPPERATORINATOR_COMMIT = "98c71eafdc13cd30968ea4523009f36d0d2e4d59"
 _MODEL_FILES = ("config.json", "generation_config.json", "model.safetensors", "tokenizer.json")
 SUPPORTED_KEYCOUNTS = (6, 7, 8, 9, 10)
 TIER_SAMPLE_FACTORS = {1: 4.0, 2: 2.0, 3: 1.0}

@@ -23,7 +23,7 @@ MODEL_FILES = (
     "gamemode=3/tokenizer.json",
     "model-revision.json",
 )
-SOURCE_COMMIT = "5884d1bcb57494f09fe3d74f3a6b58ca0d2960aa"
+SOURCE_COMMIT = "98c71eafdc13cd30968ea4523009f36d0d2e4d59"
 WHISPER_CONFIGS = {
     "models--openai--whisper-base": "e37978b90ca9030d5170a5c07aadb050351a65bb",
     "models--openai--whisper-small": "973afd24965f72e36ca33b3055d56a652f456b4d",

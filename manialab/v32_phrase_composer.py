@@ -8,15 +8,16 @@ import math
 import numpy as np
 
 from .domain import Note, validate
+from .mania_schema import (
+    HAND_LANES,
+    PATTERN_COMPOSER_MODES,
+    SCULPTURAL_REARRANGE_MODES,
+    parse_redlines,
+    sculptural_rearrange_style,
+)
 
 
-_HAND_LANES = {
-    6: (tuple(range(0, 3)), tuple(range(3, 6))),
-    7: (tuple(range(0, 3)), tuple(range(4, 7))),
-    8: (tuple(range(0, 4)), tuple(range(4, 8)),),
-    9: (tuple(range(0, 4)), tuple(range(5, 9))),
-    10: (tuple(range(0, 5)), tuple(range(5, 10))),
-}
+_HAND_LANES = HAND_LANES
 
 
 def _redlines(timing_points, *, bpm: float, offset_ms: float):
@@ -27,20 +28,14 @@ def _redlines(timing_points, *, bpm: float, offset_ms: float):
             or not isinstance(offset_ms, (int, float))
             or not math.isfinite(offset_ms)):
         raise ValueError("offset_ms 必须为有限数值")
-    result = []
-    for line in timing_points or ():
-        fields = line.split(",") if isinstance(line, str) else []
-        if len(fields) < 7 or fields[6].strip() != "1":
-            continue
-        try:
-            offset, beat, meter = float(fields[0]), float(fields[1]), int(fields[2])
-        except (ValueError, IndexError):
-            continue
-        if math.isfinite(offset) and math.isfinite(beat) and beat > 0 and meter > 0:
-            result.append((offset, beat, meter))
-    if not result:
-        result.append((float(offset_ms), 60_000.0 / float(bpm), 4))
-    return sorted(result)
+    parsed = parse_redlines(
+        timing_points,
+        bpm=bpm,
+        offset_ms=offset_ms,
+        strict_lines=False,
+        validate_fallback=False,
+    )
+    return [(row.offset_ms, row.beat_ms, row.meter) for row in parsed]
 
 
 def _clock_at(time_ms: int, redlines):
@@ -477,15 +472,7 @@ def compose_ranked_phrases(
     analysis: dict | None = None,
 ) -> tuple[list[Note], dict]:
     """Preserve V32/Torosu layout; perform surgical LN collision handovers or sculptural refinement."""
-    if mode not in (
-        "ranked_composer",
-        "release_composer",
-        "sculptural_composer",
-        "sculptural_legato",
-        "sculptural_peak",
-        "tourney_release",
-        "v32_raw",
-    ):
+    if mode not in PATTERN_COMPOSER_MODES:
         raise ValueError("pattern_composer_mode 无效")
     original = list(notes)
     if keys not in range(6, 11) or not original:
@@ -497,13 +484,10 @@ def compose_ranked_phrases(
         report["surgical_health"] = _surgical_health(original, original, keys)
         return original, report
 
-    if mode in ("sculptural_legato", "sculptural_peak", "tourney_release"):
+    if mode in SCULPTURAL_REARRANGE_MODES:
         from .sculptural_composer import rearrange_v32_notes_sculptural
 
-        style = (
-            "tourney_release" if mode == "tourney_release"
-            else ("legato_release" if mode == "sculptural_legato" else "ranked_peak")
-        )
+        style = sculptural_rearrange_style(mode)
         composed, sculpt_report = rearrange_v32_notes_sculptural(
             original,
             keys=keys,
