@@ -23,6 +23,19 @@ function draw(){
 
 function tick(){if(!audio.paused)draw();requestAnimationFrame(tick);}
 
+function inspectNote(note){
+  if(!note)return;
+  selected=note.id;
+  window.renderNoteEditor?.(note);
+  const voiceNames={drums:'鼓 / 打击',bass:'贝斯',vocals:'人声',other:'其余伴奏',guitar:'吉他',piano:'钢琴',mix:'完整混音'};
+  const origin=note.source==='manual'?'人工添加物件':note.source==='import'?'原谱物件':note.source==='pitch'?`音高 MIDI ${note.pitch??'—'}`:(note.source||'谱面物件');
+  const parts=[`${note.end>note.start?'LN / 持续音':'短键 / 瞬态'} · 起点 ${note.start} ms · 终点 ${note.end} ms · 长度 ${note.end-note.start} ms`,origin];
+  if(Number.isInteger(note.lane)&&note.lane>=0)parts.push(`轨道 ${note.lane+1}`);
+  parts.push(`声部 ${voiceNames[note.voice]||note.voice||'mix'}`);
+  if($('inspector'))$('inspector').textContent=parts.join(' · ');
+  draw();
+}
+
 function drawBeatGrid(c,left,width,bottom,scale,t,span){
   if($('mode').value==='audio'){
     const p=timingPoints()[0],div=Number($('division').value);

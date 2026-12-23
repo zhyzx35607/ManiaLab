@@ -245,6 +245,7 @@ test('single and batch live V32 routes accept default anti-leak options and expo
     timeout: 60000,
   });
   await expect(page.locator('#batchGenerate')).toBeEnabled();
+  await page.locator('#batchTimingConfirmed').check();
   const batchResponse = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/batch/generate'
       && response.request().method() === 'POST',
@@ -266,7 +267,7 @@ test('single and batch live V32 routes accept default anti-leak options and expo
     torosu_ln_mode: 'keep',
     scribe: 'zhyzx35607',
     version_suffix: '',
-    timing_confirmed: false,
+    timing_confirmed: true,
   });
   const batchJobId = (await response.json()).id;
   await expect(page.locator('#batchStatus')).toContainText('统一生成结束：2/2 首成功', {

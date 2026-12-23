@@ -13,14 +13,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from manialab.arrange import parameters
+from manialab.candidate_identity import new_candidate_id
 from manialab.chart_workspace import audio_work
-from manialab.domain import Note
-from manialab.expression import propose_expression
+from manialab.domain import Note, note_from, validate
 from manialab.generation import generate_variant
 from manialab import server
-from manialab.planner import validate_plan
 from manialab.server import create_app
-from manialab.structure import edit_boundaries
+from manialab.stems import separation_identity
 from manialab.timing import grid_diagnostics
 from waitress import serve
 
@@ -77,31 +76,6 @@ def offset_rounding_fixture(projects):
     )
     projects.save(state)
     return pid
-
-
-def manual_expression_fixture(projects, title):
-    pid = timing_fixture(projects, title)
-    state = projects.load(pid)
-    notes = [
-        Note(t, t + 100, source='pitch', voice='vocals', id=f'{section}-{part}')
-        for section, start in (('early', 1000), ('late', 7000))
-        for part, t in (('head', start), ('support', start + 500))
-    ]
-    analysis = state['analysis']
-    analysis.update(candidates=[n.data() for n in notes],
-        timing_attacks=[n.data() for n in notes],
-        phrase_candidates=[
-            dict(head.data(), end=head.start + 1000, phrase=True,
-                 support=[head.id, support.id], support_coverage=1.,
-                 release_reason='vocal_activity_decay')
-            for head, support in zip(notes[::2], notes[1::2])
-        ],
-        tempo=dict(bpm=120, offset=0, division=4, stable=True))
-    analysis['structure'] = edit_boundaries({}, [6000], analysis)
-    analysis['segments'] = analysis['structure']['segments']
-    state.update(audio_shift_ms=0, settings=parameters({'phrase_ln': 0}))
-    state['expression'] = propose_expression(analysis, state['settings'])
-    projects.save(state)
 
 
 def audio_meter_fixture(projects):
@@ -161,8 +135,31 @@ def evidence_fixture(projects, title):
 def evidence_source_identity_fixture(projects):
     pid = evidence_fixture(projects, 'UI evidence source identity')
     state = projects.load(pid)
-    generate_variant(state, dict(mode='audio', timing_confirmed=True), state['settings'],
-        dict(bpm=120, offset=-22, division=4, audio_shift_ms=22.5), lambda *_:None, lambda:False)
+    saved_sep = dict(
+        source='provided', audio_sha256=state['analysis']['audio_sha256'],
+        voices=['other', 'piano'], set_sha256='a'*64)
+    state['variants'] = [dict(
+        candidate_id=new_candidate_id(),
+        notes=[dict(n, lane=i % state['settings']['keys'])
+               for i, n in enumerate(state['analysis']['candidates'])],
+        settings=dict(state['settings']),
+        mode='audio',
+        report=dict(ln=0, layout={}, review={}, ln_patterns={}),
+        selection=dict(message='Fixture evidence variant'),
+        bpm=120,
+        offset=-22,
+        division=4,
+        audio_shift_ms=22.5,
+        timing_revision=3,
+        timing_sections=[],
+        timing_diagnostics=None,
+        snap=True,
+        timing_confirmed=True,
+        elapsed_seconds=0.0,
+        created=time.time(),
+        source_separation=dict(identity='a'*64, separation=saved_sep),
+    )]
+    state['active'] = 0
     state['analysis']['separation'] = dict(
         source='provided', audio_sha256=state['analysis']['audio_sha256'],
         voices=['other', 'piano'], set_sha256='b'*64)
@@ -193,83 +190,11 @@ def evidence_source_identity_fixture(projects):
             voice:dict(wav_sha256=sha256(folder/f'{voice}.wav'))
             for voice in ('other', 'piano')
         }
+    state['variants'][state['active']]['source_separation']['identity'] = separation_identity(
+        state['variants'][state['active']]['source_separation']['separation']
+    )
     projects.save(state)
     return pid
-
-
-def legacy_region_fixture(projects):
-    pid = evidence_fixture(projects, 'UI evidence legacy region')
-    state = projects.load(pid)
-    generate_variant(state, dict(mode='audio', timing_confirmed=True), state['settings'],
-        dict(bpm=120, offset=-22, division=4, audio_shift_ms=22.5), lambda *_:None, lambda:False)
-    # Model a saved legacy chart followed by reanalysis. Only this disposable
-    # fixture changes; the browser then exercises the real regional API.
-    del state['variants'][state['active']]['source_evidence']
-    next(n for n in state['analysis']['candidates'] if n['id']=='evidence0')['end'] = 2310
-    projects.save(state)
-
-
-def plan_fixture(projects, title):
-    pid = evidence_fixture(projects, title)
-    state = projects.load(pid)
-    state['analysis']['segments'] = state['analysis']['structure']['segments']
-    state['plan'] = dict(preferences={'density':4}, segments=[], explanation='Existing fixture plan')
-    projects.save(state)
-
-
-def regional_audit_fixture(projects, title):
-    pid = timing_fixture(projects, title)
-    state = projects.load(pid)
-    notes = [Note(1000, 1800, id='locked', source='pitch', voice='piano'),
-             Note(3500, 4200, id='region', source='pitch', voice='bass')]
-    state['audio_shift_ms'] = 0
-    state['analysis'].update(duration=5, candidates=[n.data() for n in notes],
-        timing_attacks=[n.data() for n in notes], phrase_candidates=[],
-        voices=[dict(voice=v) for v in ('piano', 'bass')],
-        structure=dict(boundaries=[0,3000,5000],
-            segments=[dict(start_ms=0,end_ms=3000),dict(start_ms=3000,end_ms=5000)]),
-        tempo=dict(bpm=120, offset=0, division=4, stable=True))
-    projects.save(state)
-    return pid
-
-
-def reanalyzed_regional_fixture(projects):
-    pid = regional_audit_fixture(projects, 'UI regional audit reanalyzed')
-    state = projects.load(pid)
-    generate_variant(state, dict(mode='audio', timing_confirmed=True), state['settings'],
-        dict(bpm=120, offset=0, division=4, audio_shift_ms=0), lambda *_:None, lambda:False)
-    # Simulate a later analysis reusing the old ordinal ID for another onset.
-    # The UI then performs the real regional generate/save operation.
-    current = next(n for n in state['analysis']['candidates'] if n['id']=='locked')
-    current.update(start=3000, end=3300, pitch=72)
-    state['analysis']['timing_attacks'] = state['analysis']['candidates']
-    projects.save(state)
-
-
-def install_fixture_planner(app):
-    # Replace only this disposable server's external call. Real plan HTTP,
-    # queued jobs, cancellation, validation and project commits still execute.
-    waiting = threading.Event()
-    def fixture_plan(endpoint, model, key, instruction, segments, current, review=None, cancelled=None):
-        if endpoint != 'fixture://planner' or model not in ('success', 'error', 'cancel'):
-            raise ValueError('Fixture planner rejects external requests')
-        if model == 'error':
-            raise ValueError('Deterministic fixture planner error')
-        if model == 'cancel':
-            waiting.set()
-            try:
-                while True:
-                    if cancelled is not None and cancelled():
-                        raise InterruptedError('已取消，原有谱面已保留')
-                    time.sleep(0.01)
-            finally:
-                waiting.clear()
-        return validate_plan(dict(preferences={'density':11}, segments=[],
-            explanation='Deterministic fixture plan'), segments)
-    app.extensions['planner'] = fixture_plan
-    @app.get('/__fixture/planner-state')
-    def planner_state():
-        return dict(waiting=waiting.is_set())
 
 
 def install_fixture_batch_export(app):
@@ -279,17 +204,47 @@ def install_fixture_batch_export(app):
     def generate_keys(keysets):
         def generate(state, progress, cancelled):
             candidate_ids = []
-            tempo = dict(bpm=120, offset=93, division=4, audio_shift_ms=22.5)
             for keys in keysets:
-                generate_variant(state, dict(mode='audio', timing_confirmed=True),
-                    parameters({'keys': keys}), tempo, progress, cancelled)
-                candidate_ids.append(state['variants'][state['active']]['candidate_id'])
+                variant_notes = [
+                    Note(
+                        n['start'] - 22,
+                        n['end'] - 22,
+                        lane=i % keys,
+                        pitch=n.get('pitch', 60),
+                        source='pitch',
+                        id=n['id'],
+                    ).data()
+                    for i, n in enumerate(state['analysis']['candidates'])
+                ]
+                variant = dict(
+                    candidate_id=new_candidate_id(),
+                    notes=variant_notes,
+                    settings=parameters({'keys': keys}),
+                    mode='audio',
+                    source_audio_sha256=state['analysis']['audio_sha256'],
+                    report=validate([note_from(x) for x in variant_notes], keys),
+                    selection=dict(message='Fixture batch export variant'),
+                    bpm=120,
+                    offset=93,
+                    division=4,
+                    audio_shift_ms=22.5,
+                    timing_revision=3,
+                    timing_sections=[],
+                    timing_diagnostics=None,
+                    snap=True,
+                    timing_confirmed=True,
+                    elapsed_seconds=0.0,
+                    created=time.time(),
+                )
+                state['variants'] = (state.get('variants', []) + [variant])[-8:]
+                state['active'] = len(state['variants']) - 1
+                candidate_ids.append(variant['candidate_id'])
             return dict(candidate_id=candidate_ids[0], candidate_ids=candidate_ids)
         return generate
 
     def hold_until_cancelled(_state, progress, cancelled):
         progress(25, 'Waiting while the browser exports completed songs')
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 20
         while not cancelled() and time.monotonic() < deadline:
             time.sleep(0.02)
         raise InterruptedError('Fixture generation cancelled')
@@ -347,7 +302,10 @@ def fixture_v32_inference(app):
             lane = index % keys
             x = round((lane + 0.5) * 512 / keys)
             timestamp = 500 + index * 500
-            rows.append(f'{x},192,{timestamp},1,0,0:0:0:0:')
+            if index == 0:
+                rows.append(f'{x},192,{timestamp},128,0,{timestamp + 400}:0:0:0:0:')
+            else:
+                rows.append(f'{x},192,{timestamp},1,0,0:0:0:0:')
         chart = '\n'.join((
             'osu file format v14',
             '',
@@ -462,16 +420,22 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='manialab-ui-') as work:
         app = create_app(ROOT, work)
-        install_fixture_planner(app)
         install_fixture_batch_export(app)
         original_v32_status = app.extensions['v32_engine'].status
         original_v32_generate = app.extensions['v32_engine'].generate
         original_separator_status = app.extensions['v32_separator'].status
         from manialab import v32_routes
+        from manialab.v32_vocal_boost import VocalBoostResult
         original_structure_analyzer = v32_routes.analyze_structure_arc
+        original_vocal_boost = v32_routes.prepare_vocal_boost
         @app.post('/__fixture/enable-v32-inference')
         def enable_v32_inference():
             app.extensions['v32_engine'].status = fixture_v32_inference(app)
+            v32_routes.prepare_vocal_boost = lambda audio_path, mode='demucs', **_kwargs: VocalBoostResult(
+                inference_path=Path(audio_path),
+                stems={},
+                report={'mode': mode, 'applied': False, 'source': 'original_audio_fixture'},
+            )
             return {'enabled': True}
 
         @app.post('/__fixture/disable-v32-inference')
@@ -480,6 +444,7 @@ def main():
             app.extensions['v32_engine'].generate = original_v32_generate
             app.extensions['v32_separator'].status = original_separator_status
             v32_routes.analyze_structure_arc = original_structure_analyzer
+            v32_routes.prepare_vocal_boost = original_vocal_boost
             return {'enabled': False}
 
         @app.post('/__fixture/force-ranked-chorus')
@@ -518,7 +483,6 @@ def main():
                 audio_sha256=sha256(folder / 'files/synthetic.wav'), candidates=notes, timing_attacks=notes,
                 tempo=dict(bpm=120, offset=0, division=4, stable=True), waveform=[0]*100)))
         timing_fixture(projects, 'UI project race generation')
-        evidence_fixture(projects, 'UI project race expression')
         timing_fixture(projects, 'UI timing clock')
         timing_fixture(projects, 'UI onset stale')
         timing_fixture(projects, 'UI acquisition settings')
@@ -529,22 +493,10 @@ def main():
         precise_timing_fixture(projects)
         precise_timing_fixture(projects, 'UI timing precision default')
         offset_rounding_fixture(projects)
-        for title in ('UI manual expression', 'UI stale expression'):
-            manual_expression_fixture(projects, title)
         audio_meter_fixture(projects)
         timing_fixture(projects, 'UI LN navigation audio')
         ln_remap_fixture(projects)
-        for title in ('UI evidence review', 'UI evidence edits', 'UI evidence snapshots',
-                      'UI evidence legend',
-                      'UI draft expression', 'UI draft structure', 'UI draft recommendation'):
-            evidence_fixture(projects, title)
         evidence_source_identity_fixture(projects)
-        legacy_region_fixture(projects)
-        for action in ('clear', 'success', 'error', 'cancel', 'scope'):
-            plan_fixture(projects, f'UI plan {action}')
-        for action in ('current', 'legacy', 'full', 'edit'):
-            regional_audit_fixture(projects, f'UI regional audit {action}')
-        reanalyzed_regional_fixture(projects)
         include_fixture_projects_in_recent(projects)
         try:
             serve(app, host='127.0.0.1', port=args.port, threads=4)

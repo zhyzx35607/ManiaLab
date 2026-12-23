@@ -24,21 +24,15 @@ async function installV32Status(page) {
   await page.route('**/api/status', route => route.fulfill({ json: status }));
 }
 
-test('legacy CPU tools are collected under one collapsed footer and diagnostics wrap', async ({ page }) => {
+test('pure V32 workbench removes legacy CPU tools and diagnostics wrap', async ({ page }) => {
   await installV32Status(page);
   await page.goto('/');
 
   await expect(page.locator('.left .section-title .step')).toHaveText(['01', '02']);
   await expect(page.locator('.right .section-title .step')).toHaveText(['03']);
   await expect(page.locator('.right h2')).toContainText('V32');
-  expect(await page.locator('#legacyTools').evaluate(node => node.open)).toBe(false);
-  expect(await page.locator('#singleTraditionalSettings').evaluate(node => !!node.closest('#legacyTools'))).toBe(true);
-  await expect(page.locator('#referenceStyleFile').locator('xpath=ancestor::details[1]'))
-    .toHaveClass(/reference-style/);
-  await expect(page.locator('#legacyDynamicTools #providedStemsPanel')).toHaveCount(1);
-  await expect(page.locator('#legacyDynamicTools #instrumentDetector')).toHaveCount(1);
-  await expect(page.locator('#legacyDynamicTools #guitarDetector')).toHaveCount(1);
-  await expect(page.locator('#legacyDynamicTools #pianoSpecialist')).toHaveCount(1);
+  await expect(page.locator('#legacyTools')).toHaveCount(0);
+  await expect(page.locator('#singleTraditionalSettings')).toHaveCount(0);
   await expect(page.locator('#division')).toHaveValue('12');
 
   const layout = await page.locator('#batchStatus').evaluate(node => ({
@@ -58,12 +52,6 @@ test('legacy CPU tools are collected under one collapsed footer and diagnostics 
   }));
   expect(overflow.document).toBeLessThanOrEqual(1);
   expect(overflow.status).toBeLessThanOrEqual(1);
-
-  await page.locator('#legacyTools > summary').click();
-  expect(await page.locator('#legacyTools').evaluate(node => node.open)).toBe(true);
-  await page.locator('#legacyTools .analysis-advanced > summary').click();
-  await expect(page.locator('#onset_threshold')).toBeVisible();
-  await expect(page.locator('#engineGenerate')).toBeAttached();
 });
 
 test('a V32 LoRA mismatch blocks generation until the matching engine is selected', async ({ page }) => {

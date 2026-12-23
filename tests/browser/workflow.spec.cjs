@@ -4,51 +4,58 @@ test('audio candidate: generate, change keys, edit, reopen and export', async ({
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/');
-  await expect(page.locator('#recent option')).toContainText(['打开已保存项目', 'UI synthetic']);
-  await page.locator('#recent').selectOption({ label: 'UI synthetic' });
-  await expect(page.locator('#projectTitle')).toHaveText('UI synthetic');
-  await page.locator('#timingConfirmed').check();
-  await page.locator('#generate').click();
-  await expect(page.locator('#message')).toContainText('结构检查通过');
-  const generatedPid = await page.locator('#recent').inputValue();
-  const generatedProject = await (await page.request.get(`/api/projects/${generatedPid}`)).json();
-  const generatedCandidate = generatedProject.variants[generatedProject.active].candidate_id;
-  await expect(page.locator('#exportJson')).toHaveAttribute(
-    'href', `/api/projects/${generatedPid}/export/json?candidate_id=${generatedCandidate}`,
-  );
-  await expect(page.locator('#exportOsz')).toHaveAttribute('href', /export\/osz\?candidate_id=[0-9a-f]{32}$/);
-  await page.locator('[data-key="6"]').click();
-  await expect(page.locator('#gridReport')).toContainText('当前预览仍是 10K');
-  await expect(page.locator('#exportOsz')).not.toHaveAttribute('href');
-  await page.locator('#generate').click();
-  await expect(page.locator('#variants option:checked')).toContainText('6K');
-  await expect(page.locator('#exportOsz')).toHaveAttribute('href', /export\/osz\?candidate_id=[0-9a-f]{32}$/);
-  await page.locator('#noteEditor').evaluate(element => { element.open = true; });
-  await page.locator('#editStart').fill('11500');
-  await page.locator('#editEnd').fill('11500');
-  await page.locator('#editLane').fill('1');
-  await page.locator('#editAdd').click();
-  await expect(page.locator('#variants option:checked')).toContainText('已修正 1 次');
-  const pid = await page.locator('#recent').inputValue();
-  await page.reload();
-  await page.locator('#recent').selectOption(pid);
-  await expect(page.locator('#variants option:checked')).toContainText('已修正 1 次');
-  await page.locator('#bpm').fill('121');
-  await expect(page.locator('#exportOsz')).not.toHaveAttribute('href');
-  await page.locator('#bpm').fill('120');
-  const project = await (await page.request.get(`/api/projects/${pid}`)).json();
-  const candidate = project.variants[project.active].candidate_id;
-  for (const [id, kind] of [['exportOsu', 'osu'], ['exportOsz', 'osz'], ['exportJson', 'json']]) {
-    await expect(page.locator(`#${id}`)).toHaveAttribute('href', `/api/projects/${pid}/export/${kind}?candidate_id=${candidate}`);
+  const token = await page.locator('meta[name="manialab-token"]').getAttribute('content');
+  const headers = { 'X-ManiaLab-Token': token };
+  await page.request.post('/__fixture/enable-v32-inference', { headers });
+  try {
+    await page.reload();
+    await expect(page.locator('#recent option')).toContainText(['打开已保存项目', 'UI synthetic']);
+    await page.locator('#recent').selectOption({ label: 'UI synthetic' });
+    await expect(page.locator('#projectTitle')).toHaveText('UI synthetic');
+    await page.locator('#generate').click();
+    await expect(page.locator('#message')).toContainText('V32 候选已保存');
+    const generatedPid = await page.locator('#recent').inputValue();
+    const generatedProject = await (await page.request.get(`/api/projects/${generatedPid}`)).json();
+    const generatedCandidate = generatedProject.variants[generatedProject.active].candidate_id;
+    await expect(page.locator('#exportJson')).toHaveAttribute(
+      'href', `/api/projects/${generatedPid}/export/json?candidate_id=${generatedCandidate}`,
+    );
+    await expect(page.locator('#exportOsz')).toHaveAttribute('href', /export\/osz\?candidate_id=[0-9a-f]{32}$/);
+    await page.locator('[data-key="6"]').click();
+    await expect(page.locator('#gridReport')).toContainText('当前预览仍是 10K');
+    await expect(page.locator('#exportOsz')).not.toHaveAttribute('href');
+    await page.locator('#generate').click();
+    await expect(page.locator('#variants option:checked')).toContainText('6K');
+    await expect(page.locator('#exportOsz')).toHaveAttribute('href', /export\/osz\?candidate_id=[0-9a-f]{32}$/);
+    await page.locator('#noteEditor').evaluate(element => { element.open = true; });
+    await page.locator('#editStart').fill('11500');
+    await page.locator('#editEnd').fill('11500');
+    await page.locator('#editLane').fill('1');
+    await page.locator('#editAdd').click();
+    await expect(page.locator('#variants option:checked')).toContainText('已修正 1 次');
+    const pid = await page.locator('#recent').inputValue();
+    await page.reload();
+    await page.locator('#recent').selectOption(pid);
+    await expect(page.locator('#variants option:checked')).toContainText('已修正 1 次');
+    await page.locator('#bpm').fill('121');
+    await expect(page.locator('#exportOsz')).not.toHaveAttribute('href');
+    await page.locator('#bpm').fill('120');
+    const project = await (await page.request.get(`/api/projects/${pid}`)).json();
+    const candidate = project.variants[project.active].candidate_id;
+    for (const [id, kind] of [['exportOsu', 'osu'], ['exportOsz', 'osz'], ['exportJson', 'json']]) {
+      await expect(page.locator(`#${id}`)).toHaveAttribute('href', `/api/projects/${pid}/export/${kind}?candidate_id=${candidate}`);
+    }
+    const downloadPromise = page.waitForEvent('download');
+    await page.locator('#exportOsz').click();
+    const download = await downloadPromise;
+    expect(await download.failure()).toBeNull();
+    const exported = await page.request.get(`/api/projects/${pid}/export/osu`);
+    expect(exported.ok()).toBeTruthy();
+    expect(await exported.text()).toMatch(/CircleSize:\s*6/);
+    expect(errors).toEqual([]);
+  } finally {
+    await page.request.post('/__fixture/disable-v32-inference', { headers });
   }
-  const downloadPromise = page.waitForEvent('download');
-  await page.locator('#exportOsz').click();
-  const download = await downloadPromise;
-  expect(await download.failure()).toBeNull();
-  const exported = await page.request.get(`/api/projects/${pid}/export/osu`);
-  expect(exported.ok()).toBeTruthy();
-  expect(await exported.text()).toMatch(/CircleSize:\s*6/);
-  expect(errors).toEqual([]);
 });
 
 test('imported chart retains strict times after changing target keys', async ({ page }) => {

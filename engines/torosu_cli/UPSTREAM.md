@@ -1,7 +1,7 @@
 # Upstream Source
 
 The copied Torosu algorithm sources in this crate are from
-`D:\project\Torosu` at commit `83e7df6d71383975f247e2807ab30ee5a95788b5`.
+https://github.com/Manolo-dl/Torosu at commit `83e7df6d71383975f247e2807ab30ee5a95788b5`.
 That checkout was read-only during this work.
 
 Copied production modules:
