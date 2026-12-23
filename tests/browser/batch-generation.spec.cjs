@@ -66,194 +66,6 @@ function oszBuffer(){
   return zipBuffer({'Track.osu':'osu file format v14\n[HitObjects]\n','track.wav':'audio'});
 }
 
-test('batch-wide rice preset requires timing acknowledgement and downloads successful candidates', async ({ page }) => {
-  const ids = ['batch-onset-one', 'batch-onset-two', 'batch-onset-failed'];
-  const titles = ['Onset Song One', 'Onset Song Two', 'Failed Song'];
-  const projectState = new Map(ids.map((id,index) =>
-    [id, project(id, titles[index], index !== 1)]));
-  let analysisPoll = 0;
-  let generationPoll = 0;
-  let generationRequest = null;
-  let generationSubmitted = false;
-  let bundleItems = null;
-
-  await page.route('**/api/import', async route => {
-    const body = route.request().postData() || '';
-    const index = ids.findIndex((id, i) => body.includes(`song-${i + 1}.wav`));
-    await route.fulfill({ json:project(ids[index],titles[index],index!==1) });
-  });
-  await page.route('**/api/batch/analyze', async route => route.fulfill({ json:{
-    id:'batch-analysis', status:'queued', batch:true, progress:0,
-    items:ids.map((id,index)=>({project:id,title:titles[index],status:'queued',progress:0})),
-  } }));
-  await page.route('**/api/jobs/batch-analysis', async route => {
-    analysisPoll++;
-    await route.fulfill({ json:{
-      id:'batch-analysis',status:'done',batch:true,progress:100,message:'批量分析完成',
-      items:ids.map((id,index)=>index===2
-        ?{project:id,title:titles[index],status:'error',progress:100,message:'合成分析失败'}
-        :{project:id,title:titles[index],status:'done',progress:100,message:'完成',
-          result:{candidates:12}}),
-    } });
-  });
-  await page.route(/\/api\/projects\/batch-onset-(one|two|failed)$/, async route => {
-    const id=new URL(route.request().url()).pathname.split('/').at(-1);
-    await route.fulfill({json:projectState.get(id)});
-  });
-  await page.route('**/api/batch/generate', async route => {
-    generationSubmitted=true;
-    generationRequest=route.request().postDataJSON();
-    await route.fulfill({json:{
-      id:'batch-generation',status:'queued',batch:true,progress:0,
-      items:generationRequest.projects.map(id=>({
-        project:id,title:projectState.get(id).title,status:'queued',progress:0,
-      })),
-    }});
-  });
-  await page.route('**/api/jobs/batch-generation', async route => {
-    generationPoll++;
-    await route.fulfill({json:{
-      id:'batch-generation',status:'done',batch:true,progress:100,message:'批量生成完成',
-      items:[
-        {project:ids[0],title:titles[0],status:'done',progress:100,result:{candidate_id:'a'.repeat(32),report:{ln:0}}},
-        {project:ids[1],title:titles[1],status:'done',progress:100,result:{candidate_id:'b'.repeat(32),report:{ln:0}}},
-      ],
-    }});
-  });
-
-  await page.goto('/');
-  await page.locator('[data-work-mode="batch"]').click();
-  await page.locator('#batchFiles').setInputFiles(ids.map((_,i)=>audioFile(`song-${i+1}.wav`)));
-  await page.locator('#batchAnalyze').click();
-  await expect(page.locator('#batchStatus')).toContainText('批次完成：2/3 首成功');
-  await expect(page.locator('#batchGenerate')).toBeEnabled();
-  await expect(page.locator('#batchGenerateControls')).toBeVisible();
-  expect(analysisPoll).toBeGreaterThan(0);
-
-  await page.locator('[name="batchKeyset"][value="7"]').check();
-  await page.locator('[name="batchKeyset"][value="10"]').uncheck();
-  await expect(page.locator('#batchKeyLayout')).toHaveValue('7k_3_1_3');
-  await page.locator('#batchEngine').selectOption('traditional');
-  await page.locator('#batchPreset').selectOption('rice_stream');
-  await page.locator('#legacyTools').evaluate(element => { element.open = true; });
-  await expect(page.locator('#batchDensity')).toHaveValue('8');
-  await page.locator('#batchDensity').fill('17');
-
-  await page.locator('#batchGenerate').click();
-  await expect(page.locator('#message')).toContainText('Onset Song Two');
-  expect(generationSubmitted).toBe(false);
-
-  await page.locator('#batchTimingConfirmed').check();
-  await page.locator('#batchGenerate').click();
-  await expect(page.locator('#batchStatus')).toContainText('统一生成结束：2/2 首成功');
-  await expect(page.locator('#batchStatus')).toContainText('Failed Song');
-  await expect(page.locator('#batchStatus [data-batch-download]')).toHaveCount(2);
-  expect(generationPoll).toBeGreaterThan(0);
-  expect(generationRequest).toMatchObject({
-    projects:ids.slice(0,2),preset:'rice_stream',engine:'traditional',keys:7,key_layout:'7k_3_1_3',
-    density:17,timing_confirmed:true,
-  });
-  expect(generationRequest.hold_note_ratio).toBeGreaterThan(0);
-  const firstDownload=page.locator('#batchStatus [data-batch-download]').first();
-  await expect(firstDownload).toHaveAttribute('href',new RegExp(`${ids[0]}.*candidate_id=${'a'.repeat(32)}`));
-
-  await page.route(/\/api\/batch\/export-osz/, async route => {
-    const url=new URL(route.request().url());
-    bundleItems=url.searchParams.get('items');
-    await route.fulfill({
-      status:200,
-      headers:{'content-type':'application/zip','content-disposition':'attachment; filename="ManiaLab-batch-osz.zip"'},
-      body:zipBuffer({'Track.osz':oszBuffer()}),
-    });
-  });
-  const downloadPromise=page.waitForEvent('download');
-  await page.locator('#batchDownloadAll').click();
-  await downloadPromise;
-  expect(bundleItems).toBe(`${ids[0]}:${'a'.repeat(32)},${ids[1]}:${'b'.repeat(32)}`);
-});
-
-test('seven unstable songs continue with explicit confirmation and a valid default division', async ({ page }) => {
-  const ids = Array.from({ length: 7 }, (_, index) => `unstable-song-${index + 1}`);
-  const titles = [
-    '木兰行', '飘风归', 'My Love', '第57次取消发送', '童话镇', '送你一朵小红花', '一路生花',
-  ];
-  const projects = new Map(ids.map((id, index) => {
-    const value = project(id, titles[index], false);
-    value.analysis.tempo.reliability = '起音覆盖不足，自动拍线需要确认';
-    return [id, value];
-  }));
-  let generationRequest;
-
-  await page.route('**/api/import', async route => {
-    const body = route.request().postDataBuffer()?.toString('latin1') || '';
-    const index = ids.findIndex((_id, row) => body.includes(`unstable-song-${row + 1}.wav`));
-    await route.fulfill({ json: projects.get(ids[index]) });
-  });
-  await page.route('**/api/batch/analyze', async route => route.fulfill({ json: {
-    id: 'unstable-seven-analysis', status: 'queued', batch: true, progress: 0,
-    items: ids.map((id, index) => ({
-      project: id, title: titles[index], status: 'queued', progress: 0,
-    })),
-  } }));
-  await page.route('**/api/jobs/unstable-seven-analysis', route => route.fulfill({ json: {
-    id: 'unstable-seven-analysis', status: 'done', batch: true, progress: 100,
-    items: ids.map((id, index) => ({
-      project: id, title: titles[index], status: 'done', progress: 100,
-      result: { fast_timing_only: false },
-    })),
-  } }));
-  await page.route('**/api/projects/unstable-song-*', async route => {
-    const id = new URL(route.request().url()).pathname.split('/').at(-1);
-    await route.fulfill({ json: projects.get(id) });
-  });
-  await page.route('**/api/batch/generate', async route => {
-    generationRequest = route.request().postDataJSON();
-    await route.fulfill({ json: {
-      id: 'unstable-seven-generation', status: 'queued', batch: true, progress: 0,
-      items: generationRequest.projects.map((id, index) => ({
-        project: id, title: titles[index], status: 'queued', progress: 0,
-      })),
-    } });
-  });
-  await page.route('**/api/jobs/unstable-seven-generation', route => route.fulfill({ json: {
-    id: 'unstable-seven-generation', status: 'done', batch: true, progress: 100,
-    generation_total: ids.length,
-    items: ids.map((id, index) => ({
-      project: id, title: titles[index], status: 'done', progress: 100,
-      result: { candidate_id: (index + 1).toString(16).padStart(32, '0') },
-    })),
-  } }));
-
-  await page.goto('/');
-  await page.locator('[data-work-mode="batch"]').click();
-  await page.locator('#batchFiles').setInputFiles(ids.map((_id, index) => ({
-    name: `unstable-song-${index + 1}.wav`,
-    mimeType: 'audio/wav',
-    buffer: Buffer.from(`audio fixture ${index}`),
-  })));
-  await page.locator('#batchAnalyze').click();
-  await expect(page.locator('#batchStatus')).toContainText('批次完成：7/7 首成功');
-
-  await page.locator('#batchEngine').selectOption('traditional');
-  await expect(page.locator('#batchDivision')).toHaveValue('4');
-  await expect(page.locator('#batchTimingConfirmed')).toBeVisible();
-  await expect(page.locator('#batchTimingConfirmText')).toContainText('按当前 BPM / Offset 继续');
-  await page.locator('#batchGenerate').click();
-  await expect(page.locator('#message')).toContainText('7 首歌曲');
-  await expect(page.locator('#message')).toContainText('起音覆盖不足');
-  expect(generationRequest).toBeUndefined();
-
-  await page.locator('#batchTimingConfirmed').check();
-  await page.locator('#batchGenerate').click();
-  await expect(page.locator('#batchStatus')).toContainText('统一生成结束：7/7 首成功');
-  expect(generationRequest).toMatchObject({
-    engine: 'traditional',
-    projects: ids,
-    division: 4,
-    timing_confirmed: true,
-  });
-});
-
 test('batch full-song style selects the CPU analysis route and forwards legato style', async ({ page }) => {
   const ids = ['sculptural-batch-one', 'sculptural-batch-two'];
   const titles = ['Sculptural Song One', 'Sculptural Song Two'];
@@ -319,7 +131,7 @@ test('batch full-song style selects the CPU analysis route and forwards legato s
   })));
   await page.locator('#batchAnalyze').click();
   await expect(page.locator('#batchStatus')).toContainText('批次完成：2/2 首成功');
-  expect(analysisRequest.engine).not.toBe('fast_timing');
+  expect(analysisRequest.engine).toBe('fast_timing');
 
   await page.locator('#batchSelectAllKeysets').click();
   await expect(page.locator('[name="batchKeyset"]:checked')).toHaveCount(5);
@@ -338,61 +150,21 @@ test('batch full-song style selects the CPU analysis route and forwards legato s
   });
 });
 
-test('changing to a different rice preset shows the existing candidate as stale and blocks chart export', async ({ page }) => {
-  await page.goto('/');
-  await expect(page.locator('#recent option')).toContainText(['UI onset stale']);
-  await page.locator('#recent').selectOption({label:'UI onset stale'});
-  await expect(page.locator('#projectTitle')).toHaveText('UI onset stale');
-  await page.locator('#singleEngine').selectOption('traditional');
-  await page.locator('#preset').selectOption('hybrid_adaptive');
-  await page.locator('#timingConfirmed').check();
-  await page.locator('#generate').click();
-  await expect(page.locator('#message')).toContainText('结构检查通过');
-  const projectId=await page.locator('#recent').inputValue();
-  const project=await (await page.request.get(`/api/projects/${projectId}`)).json();
-  const candidate=project.variants[project.active];
-  expect(candidate.report.ln).toBeGreaterThan(0);
-  await expect(page.locator('#preset')).toHaveValue('hybrid_adaptive');
-  await page.locator('#legacyTools').evaluate(details=>{details.open=true;});
-  await page.locator('#singleTraditionalSettings').evaluate(details=>{details.open=true;});
-  await page.locator('#ln_ratio').fill('0.35');
-  await expect(page.locator('#preset')).toHaveValue('custom');
-  await expect(page.locator('#candidateDraftStatus')).toContainText('只用于下一次生成');
-  await page.locator('#preset').selectOption('rice_stream');
-  await expect(page.locator('#preset')).toHaveValue('rice_stream');
-  await expect(page.locator('#candidateDraftStatus')).toContainText(
-    `当前候选实际含 ${candidate.report.ln} 个 LN`,
-  );
-  for(const id of ['exportOsu','exportOsz']){
-    await expect(page.locator('#'+id)).not.toHaveAttribute('href',/.+/);
-    await expect(page.locator('#'+id)).toHaveClass(/disabled/);
-  }
-});
-
-test('changing acquisition thresholds leaves the existing candidate exportable', async ({ page }) => {
-  await page.goto('/');
-  await expect(page.locator('#recent option')).toContainText(['UI acquisition settings']);
-  await page.locator('#recent').selectOption({label:'UI acquisition settings'});
-  await page.locator('#timingConfirmed').check();
-  await page.locator('#generate').click();
-  await expect(page.locator('#message')).toContainText('结构检查通过');
-  await expect(page.locator('#exportOsu')).toHaveAttribute('href',/.+/);
-  await expect(page.locator('#exportOsz')).toHaveAttribute('href',/.+/);
-
-  await page.locator('.analysis-advanced').evaluate(details=>{details.open=true;});
-  for(const [id,value] of [['onset_threshold','.5'],['frame_threshold','.35']]){
-    await page.locator('#'+id).evaluate((input,next)=>{
-      input.value=next;
-      input.dispatchEvent(new Event('input',{bubbles:true}));
-    },value);
-  }
-
-  await expect(page.locator('#candidateDraftStatus')).toBeHidden();
-  await expect(page.locator('#exportOsu')).toHaveAttribute('href',/.+/);
-  await expect(page.locator('#exportOsz')).toHaveAttribute('href',/.+/);
-});
-
 test('completed batch items and partial bundles download while remaining songs are running', async ({ page }) => {
+  const status = await (await page.request.get('/api/status')).json();
+  status.v32_engine = {
+    ...(status.v32_engine || {}),
+    available: true,
+    source_available: true,
+    runtime_available: true,
+    device: { type: 'cuda', name: 'RTX 4050', memory_gib: 6, precision: 'bf16' },
+    models: {
+      v32: { ready: true, revision: 'test' },
+      'v32-mini': { ready: true, revision: 'test' },
+    },
+    lora: { loaded: false, path: null },
+  };
+  await page.route('**/api/status', route => route.fulfill({ json: status }));
   const ids=['batch-download-one','batch-download-two','batch-download-three'];
   const titles=['Download Song One','一个非常长的中文歌曲名称用于验证批量卡片下载按钮布局','Download Song Three'];
   const projectState=new Map(ids.map((id,index)=>[id,project(id,titles[index])]));

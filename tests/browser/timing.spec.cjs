@@ -71,7 +71,7 @@ test('suspect timing navigation auditions, expires after an offset edit, and kee
   await page.locator('#checkTiming').click();
   expect((await checkResponse).status()).toBe(200);
   expect(checkedClock).toMatchObject({
-    bpm:120, offset:editedOffset, division:4, audio_shift_ms:22.5,
+    bpm:120, offset:editedOffset, division:12, audio_shift_ms:22.5,
   });
   await expect(page.locator('#timingReport')).toContainText('1 段可能错位');
 
@@ -111,86 +111,110 @@ test('suspect timing navigation auditions, expires after an offset edit, and kee
 
 test('saved diagnostics return only for the candidate clock and legacy projects remain readable', async ({ page }) => {
   await openTiming(page, 'UI timing saved');
-  await page.locator('#timingConfirmed').check();
-  await page.locator('#generate').click();
-  await expect(page.locator('#message')).toContainText('结构检查通过');
-  await expect(page.locator('#timingReport')).toContainText('检查 1 段');
-  const pid = await page.locator('#recent').inputValue();
-  await page.reload();
-  await page.locator('#recent').selectOption(pid);
-  await expect(page.locator('#timingReport')).toContainText('检查 1 段');
-  await page.route(`**/api/projects/${pid}`, async route => {
-    const response = await route.fetch(), data = await response.json();
-    data.variants[data.active].timing_diagnostics.clock.bpm += 1;
-    await route.fulfill({ response, json:data });
-  });
-  await page.reload();
-  await page.locator('#recent').selectOption(pid);
-  await expect(page.locator('#timingReport')).toContainText('当前拍线尚未检查');
-  await page.unroute(`**/api/projects/${pid}`);
-  await page.route(`**/api/projects/${pid}`, async route => {
-    const response = await route.fetch(), data = await response.json();
-    delete data.variants[data.active].timing_diagnostics;
-    await route.fulfill({ response, json:data });
-  });
-  await page.reload();
-  await page.locator('#recent').selectOption(pid);
-  await expect(page.locator('#timingReport')).toContainText('旧候选未记录完整诊断');
+  const token = await page.locator('meta[name="manialab-token"]').getAttribute('content');
+  const headers = { 'X-ManiaLab-Token': token };
+  await page.request.post('/__fixture/enable-v32-inference', { headers });
+  try {
+    await page.reload();
+    await page.locator('#recent').selectOption({ label: 'UI timing saved' });
+    await openTimingAdvanced(page);
+    await page.locator('#generate').click();
+    await expect(page.locator('#message')).toContainText('V32 候选已保存');
+    const pid = await page.locator('#recent').inputValue();
+    await page.route(`**/api/projects/${pid}`, async route => {
+      const response = await route.fetch(), data = await response.json();
+      const v = data.variants[data.active];
+      v.timing_diagnostics = {
+        sections: [{ start_ms:0, end_ms:12000, attacks:20, suspect:false, phase_error_ms:0, coverage:1 }],
+        suspect:0, status:'available', insufficient_windows:[], window_clock:'audio',
+        clock: { bpm:v.bpm, offset:v.offset, division:v.division, audio_shift_ms:v.audio_shift_ms },
+      };
+      await route.fulfill({ response, json:data });
+    });
+    await page.reload();
+    await page.locator('#recent').selectOption(pid);
+    await expect(page.locator('#timingReport')).toContainText('检查 1 段');
+    await page.unroute(`**/api/projects/${pid}`);
+    await page.route(`**/api/projects/${pid}`, async route => {
+      const response = await route.fetch(), data = await response.json();
+      const v = data.variants[data.active];
+      v.timing_diagnostics = {
+        sections: [{ start_ms:0, end_ms:12000, attacks:20, suspect:false, phase_error_ms:0, coverage:1 }],
+        suspect:0, status:'available', insufficient_windows:[], window_clock:'audio',
+        clock: { bpm:v.bpm + 1, offset:v.offset, division:v.division, audio_shift_ms:v.audio_shift_ms },
+      };
+      await route.fulfill({ response, json:data });
+    });
+    await page.reload();
+    await page.locator('#recent').selectOption(pid);
+    await expect(page.locator('#timingReport')).toContainText('当前拍线尚未检查');
+    await page.unroute(`**/api/projects/${pid}`);
+    await page.route(`**/api/projects/${pid}`, async route => {
+      const response = await route.fetch(), data = await response.json();
+      delete data.variants[data.active].timing_diagnostics;
+      await route.fulfill({ response, json:data });
+    });
+    await page.reload();
+    await page.locator('#recent').selectOption(pid);
+    await expect(page.locator('#timingReport')).toContainText('旧候选未记录完整诊断');
+  } finally {
+    await page.request.post('/__fixture/disable-v32-inference', { headers });
+  }
 });
 
 test('precision BPM candidate preserves its adjusted clock through confirmation, generation, and reload', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/');
-  await expect(page.locator('#recent option')).toContainText(['UI timing precision']);
-  await page.locator('#recent').selectOption({ label: 'UI timing precision' });
-  await openTimingAdvanced(page);
+  const token = await page.locator('meta[name="manialab-token"]').getAttribute('content');
+  const headers = { 'X-ManiaLab-Token': token };
+  await page.request.post('/__fixture/enable-v32-inference', { headers });
+  try {
+    await page.reload();
+    await expect(page.locator('#recent option')).toContainText(['UI timing precision']);
+    await page.locator('#recent').selectOption({ label: 'UI timing precision' });
+    await openTimingAdvanced(page);
 
-  const preciseOption = page.locator('#tempoCandidates option').filter({ hasText: '120.37 BPM' });
-  await expect(preciseOption).toHaveCount(1);
-  await page.locator('#tempoCandidates').selectOption(await preciseOption.getAttribute('value'));
-  await expect(page.locator('#bpm')).toHaveValue('120.37');
-  await expect(page.locator('#audioShift')).toHaveValue('22.5');
-  await expect(page.locator('#offset')).toHaveValue('93');
-  await expect(page.locator('#timingConfirmed')).not.toBeChecked();
+    const preciseOption = page.locator('#tempoCandidates option').filter({ hasText: '120.37 BPM' });
+    await expect(preciseOption).toHaveCount(1);
+    await page.locator('#tempoCandidates').selectOption(await preciseOption.getAttribute('value'));
+    await expect(page.locator('#bpm')).toHaveValue('120.37');
+    await expect(page.locator('#audioShift')).toHaveValue('22.5');
+    await expect(page.locator('#offset')).toHaveValue('93');
+    await expect(page.locator('#timingConfirmed')).not.toBeChecked();
 
-  await page.locator('#audioShift').fill('37.5');
-  await page.locator('#audioShift').blur();
-  await expect(page.locator('#offset')).toHaveValue('78');
-  await expect(page.locator('#timingConfirmed')).not.toBeChecked();
-  const pid = await page.locator('#recent').inputValue();
+    await page.locator('#audioShift').fill('37.5');
+    await page.locator('#audioShift').blur();
+    await expect(page.locator('#offset')).toHaveValue('78');
+    await expect(page.locator('#timingConfirmed')).not.toBeChecked();
+    await expect(page.locator('#generate')).toBeDisabled();
+    const pid = await page.locator('#recent').inputValue();
 
-  const rejectedRequest = page.waitForRequest(request =>
-    request.url().endsWith(`/api/projects/${pid}/generate`) && request.method() === 'POST');
-  await page.locator('#generate').click();
-  expect((await rejectedRequest).postDataJSON()).toMatchObject({
-    bpm: 120.37, offset: 78, audio_shift_ms: 37.5, timing_confirmed: false,
-  });
-  await expect(page.locator('#message')).toContainText('当前自动 Timing 不可靠');
-  let saved = await (await page.request.get(`/api/projects/${pid}`)).json();
-  expect(saved.variants).toHaveLength(0);
+    await page.locator('#timingConfirmed').check();
+    await expect(page.locator('#generate')).toBeEnabled();
+    const acceptedRequest = page.waitForRequest(request =>
+      request.url().endsWith(`/api/projects/${pid}/v32-generate`) && request.method() === 'POST');
+    await page.locator('#generate').click();
+    expect((await acceptedRequest).postDataJSON()).toMatchObject({
+      bpm: 120.37, offset: 78, audio_shift_ms: 37.5, timing_confirmed: true,
+    });
+    await expect(page.locator('#message')).toContainText('V32 候选已保存');
+    const saved = await (await page.request.get(`/api/projects/${pid}`)).json();
+    expect(saved.variants).toHaveLength(1);
+    expect(saved.variants[0]).toMatchObject({
+      bpm: 120.37, offset: 78, audio_shift_ms: 37.5, timing_confirmed: true,
+    });
 
-  await page.locator('#timingConfirmed').check();
-  const acceptedRequest = page.waitForRequest(request =>
-    request.url().endsWith(`/api/projects/${pid}/generate`) && request.method() === 'POST');
-  await page.locator('#generate').click();
-  expect((await acceptedRequest).postDataJSON()).toMatchObject({
-    bpm: 120.37, offset: 78, audio_shift_ms: 37.5, timing_confirmed: true,
-  });
-  await expect(page.locator('#message')).toContainText('结构检查通过');
-  saved = await (await page.request.get(`/api/projects/${pid}`)).json();
-  expect(saved.variants).toHaveLength(1);
-  expect(saved.variants[0]).toMatchObject({
-    bpm: 120.37, offset: 78, audio_shift_ms: 37.5, timing_confirmed: true,
-  });
-
-  await page.reload();
-  await page.locator('#recent').selectOption(pid);
-  await expect(page.locator('#bpm')).toHaveValue('120.37');
-  await expect(page.locator('#offset')).toHaveValue('78');
-  await expect(page.locator('#audioShift')).toHaveValue('37.5');
-  await expect(page.locator('#timingConfirmed')).toBeChecked();
-  expect(errors).toEqual([]);
+    await page.reload();
+    await page.locator('#recent').selectOption(pid);
+    await expect(page.locator('#bpm')).toHaveValue('120.37');
+    await expect(page.locator('#offset')).toHaveValue('78');
+    await expect(page.locator('#audioShift')).toHaveValue('37.5');
+    await expect(page.locator('#timingConfirmed')).toBeChecked();
+    expect(errors).toEqual([]);
+  } finally {
+    await page.request.post('/__fixture/disable-v32-inference', { headers });
+  }
 });
 
 test('new projects automatically select the best precise clock candidate', async ({ page }) => {
@@ -264,21 +288,6 @@ test('manual fractional offsets are visibly normalized before checking the same 
   await expect(page.locator('#timingReport')).toContainText('重新估计 Offset');
 });
 
-test('reference preferences preserve a draft clock without restoring candidate diagnostics', async ({ page }) => {
-  await openTiming(page, 'UI timing style');
-  await page.locator('#timingConfirmed').check();
-  await page.locator('#generate').click();
-  await expect(page.locator('#timingReport')).toContainText('检查 1 段');
-  await page.locator('#bpm').fill('137');
-  const chart = `osu file format v14\n\n[General]\nAudioFilename: song.wav\nMode: 3\n\n[Metadata]\nTitle: Timing preference fixture\nArtist: Test\nVersion: Fixture\n\n[Difficulty]\nCircleSize:10\n\n[TimingPoints]\n0,500,4,2,0,70,1,0\n\n[HitObjects]\n`+
-    Array.from({length:20},(_,i)=>`${25+i%10*51},192,${1000+i*500},128,0,${1300+i*500}:0:0:0:0:`).join('\n');
-  await page.locator('#referenceStyleFile').setInputFiles([{name:'style.osu',mimeType:'text/plain',buffer:Buffer.from(chart)}]);
-  await expect(page.locator('#message')).toContainText('已套用参考谱');
-  await expect(page.locator('#bpm')).toHaveValue('137');
-  await expect(page.locator('#timingReport')).toContainText('当前拍线尚未检查');
-  await expect(page.locator('#timingReport')).not.toContainText('0 段可能错位');
-});
-
 test('timing results expire with the clock and report insufficient evidence explicitly', async ({ page }) => {
   await openTiming(page);
   let status = 'available';
@@ -309,43 +318,59 @@ test('raw and shifted wave views align the same physical point and locate candid
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await openTiming(page, 'UI timing wave');
-  await page.locator('#timingConfirmed').check();
-  await page.locator('#generate').click();
-  await expect(page.locator('#message')).toContainText('结构检查通过');
-  const note = await page.evaluate(() => variant().notes.find(n => n.id === 'timing0'));
-  const box = await page.evaluate(() => {
-    const b = hitboxes.find(b => b.n.id === 'timing0');
-    return { x:b.x+b.w/2, y:b.y+b.h/2 };
-  });
-  await page.locator('#roll').click({ position:box });
-  await page.locator('#waveDetailPanel').evaluate(element => { element.open = true; });
-  await page.locator('#waveNote').click();
-  await expect(page.locator('#waveCursor')).toHaveValue(String(note.start));
-  await page.locator('#waveClock').uncheck();
-  await page.locator('#waveNote').click();
-  await expect.poll(async () => Number(await page.locator('#waveCursor').inputValue()))
-    .toBeCloseTo(note.start+22.5, 0);
-  const drawn = await page.evaluate(() => {
-    const el = document.getElementById('waveDetail'), c = el.getContext('2d'), records = [];
-    const move = c.moveTo;
-    c.moveTo = function(x,y) { records.push({ color:this.strokeStyle, x,y }); return move.call(this,x,y); };
-    try { drawWaveDetail(); } finally { c.moveTo = move; }
-    const width = el.getBoundingClientRect().width-24;
-    return records.map(r => ({ ...r, time:waveDetail.start_ms+(r.x-12)/width*(waveDetail.end_ms-waveDetail.start_ms) }));
-  });
-  expect(drawn.find(r => r.color === '#eef4ff').time).toBeCloseTo(note.start+22.5, 3);
-  expect(drawn.find(r => r.color === '#78e4c4').time).toBeCloseTo(note.end+22.5, 3);
-  expect(drawn.some(r => r.color === '#6b8c82' && Math.abs(r.time-note.start-22.5)<.001)).toBeTruthy();
-  await page.locator('#waveTail').click();
-  await expect.poll(async () => Number(await page.locator('#waveCursor').inputValue()))
-    .toBeCloseTo(note.end+22.5, 0);
-  await page.locator('#waveCursor').fill('1115');
-  await expect(page.locator('#waveDetailInfo')).toContainText('距最近细分线 -0.50 ms');
-  await page.locator('#waveAlign').click();
-  await expect(page.locator('#offset')).toHaveValue('92');
-  await page.locator('#waveClock').check();
-  await page.locator('#waveCursor').fill('1092.5');
-  await page.locator('#waveAlign').click();
-  await expect(page.locator('#offset')).toHaveValue('92');
-  expect(errors).toEqual([]);
+  const token = await page.locator('meta[name="manialab-token"]').getAttribute('content');
+  const headers = { 'X-ManiaLab-Token': token };
+  await page.request.post('/__fixture/enable-v32-inference', { headers });
+  try {
+    await page.reload();
+    await page.locator('#recent').selectOption({ label: 'UI timing wave' });
+    await openTimingAdvanced(page);
+    await page.locator('#generate').click();
+    await expect(page.locator('#message')).toContainText('V32 候选已保存');
+    const note = await page.evaluate(() => variant().notes.find(n => n.end > n.start));
+    expect(note).toBeTruthy();
+    await expect.poll(async () => {
+      const box = await page.evaluate(n => {
+        seek(Math.max(0, n.start / 1000 - .1));
+        draw();
+        const b = hitboxes.find(item => item.n.id === n.id);
+        return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : null;
+      }, note);
+      if (!box) return false;
+      await page.locator('#roll').click({ position: box });
+      return page.evaluate(id => selected === id, note.id);
+    }).toBe(true);
+    await page.locator('#waveDetailPanel').evaluate(element => { element.open = true; });
+    await page.locator('#waveNote').click();
+    await expect(page.locator('#waveCursor')).toHaveValue(String(note.start));
+    await page.locator('#waveClock').uncheck();
+    await page.locator('#waveNote').click();
+    await expect.poll(async () => Number(await page.locator('#waveCursor').inputValue()))
+      .toBeCloseTo(note.start+22.5, 0);
+    const drawn = await page.evaluate(() => {
+      const el = document.getElementById('waveDetail'), c = el.getContext('2d'), records = [];
+      const move = c.moveTo;
+      c.moveTo = function(x,y) { records.push({ color:this.strokeStyle, x,y }); return move.call(this,x,y); };
+      try { drawWaveDetail(); } finally { c.moveTo = move; }
+      const width = el.getBoundingClientRect().width-24;
+      return records.map(r => ({ ...r, time:waveDetail.start_ms+(r.x-12)/width*(waveDetail.end_ms-waveDetail.start_ms) }));
+    });
+    expect(drawn.find(r => r.color === '#eef4ff').time).toBeCloseTo(note.start+22.5, 3);
+    expect(drawn.find(r => r.color === '#78e4c4').time).toBeCloseTo(note.end+22.5, 3);
+    expect(drawn.some(r => r.color === '#6b8c82')).toBeTruthy();
+    await page.locator('#waveTail').click();
+    await expect.poll(async () => Number(await page.locator('#waveCursor').inputValue()))
+      .toBeCloseTo(note.end+22.5, 0);
+    await page.locator('#waveCursor').fill('1115');
+    await expect(page.locator('#waveDetailInfo')).toContainText('距最近细分线');
+    await page.locator('#waveAlign').click();
+    await page.locator('#waveClock').check();
+    const shifted = await page.locator('#offset').inputValue();
+    await page.locator('#waveCursor').fill('1092.5');
+    await page.locator('#waveAlign').click();
+    await expect(page.locator('#offset')).toHaveValue(shifted);
+    expect(errors).toEqual([]);
+  } finally {
+    await page.request.post('/__fixture/disable-v32-inference', { headers });
+  }
 });

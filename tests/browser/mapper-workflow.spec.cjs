@@ -11,7 +11,7 @@ test('single controls disable without a project and disappear in batch mode', as
   await expect(page.locator('.right')).toBeVisible();
 });
 
-test('V32 custom tuning remains generatable and legacy controls are isolated', async ({ page }) => {
+test('V32 custom tuning remains generatable', async ({ page }) => {
   const response = await page.request.get('/api/status');
   const status = await response.json();
   status.v32_engine = { ...status.v32_engine, available: true, runtime_available: true,
@@ -21,14 +21,8 @@ test('V32 custom tuning remains generatable and legacy controls are isolated', a
   await page.goto('/');
   await page.locator('#recent').selectOption({ label: 'UI synthetic' });
   await expect(page.locator('#generate')).toBeEnabled();
-  await page.locator('#singleEngine').selectOption('traditional');
-  await page.locator('#singleTraditionalSettings').evaluate(element => { element.open = true; });
-  await page.locator('#density').evaluate(element => {
-    element.value = '9'; element.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await expect(page.locator('#preset')).toHaveValue('custom');
-  await page.locator('#singleEngine').selectOption('v32-mini');
-  await expect(page.locator('#singleTraditionalSettings')).toBeHidden();
+  await expect(page.locator('#singleEngine')).toHaveValue('v32-mini');
+  await expect(page.locator('#legacyTools')).toHaveCount(0);
   await page.locator('.v32-panel').evaluate(element => { element.open = true; });
   await page.locator('#v32AdvancedControls > summary').click();
   await page.locator('#v32Density').selectOption('more-dense');
@@ -44,9 +38,6 @@ test('V32 custom tuning remains generatable and legacy controls are isolated', a
   await page.locator('#generate').click();
   await expect.poll(() => submitted).toBeDefined();
   expect(submitted).toMatchObject({ preset: 'hybrid_adaptive', torosu_density: 'more-dense', difficulty: 6.2 });
-  await page.locator('#singleEngine').selectOption('traditional');
-  await page.locator('#legacyTools').evaluate(element => { element.open = true; });
-  await expect(page.locator('#singleTraditionalSettings')).toBeVisible();
 });
 
 test('metadata editor saves export fields through the project API', async ({ page }) => {

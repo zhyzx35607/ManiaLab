@@ -141,6 +141,7 @@ test('default V32 batch generation uses the real Flask route and exports a playa
     timeout: 45000,
   });
   await expect(page.locator('#batchGenerate')).toBeEnabled();
+  await page.locator('#batchTimingConfirmed').check();
 
   const generateResponse = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/batch/generate'

@@ -32,7 +32,7 @@ for(const entry of [
     expect(response.request().postDataJSON().offset).toBe(entry.normalized);
     expect(report.bpm).toBe(entry.bpm);
     expect(report.clock).toEqual({bpm:entry.bpm,offset:report.offset,
-      division:4,audio_shift_ms:entry.shift});
+      division:12,audio_shift_ms:entry.shift});
     await expect(page.locator('#bpm')).toHaveValue(String(entry.bpm));
     await expect(page.locator('#offset')).toHaveValue(String(report.offset));
     await expect(page.locator('#timingReport')).toContainText('重新估计 Offset');

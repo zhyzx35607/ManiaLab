@@ -146,8 +146,8 @@ function updateBatchControls(){
     :v32Selected?'本次未使用 LoRA（base 模型）':'当前生成方式不使用 V32 LoRA。');
   $('verifyBatchLora').disabled=busy||!$('batchLoraPath').value.trim()||!v32Selected||pendingLoraChecks.has($('batchLoraPath').value.trim());
   const batchMode=batchWorkflowSelected();
-  $('batchTraditionalSettings').classList.toggle('hidden',engine!=='traditional'||!batchMode);
-  $('batchDensityOut').textContent=$('batchDensity').value;
+  $('batchTraditionalSettings')?.classList.toggle('hidden',true);
+  if($('batchDensityOut')&&$('batchDensity'))$('batchDensityOut').textContent=$('batchDensity').value;
   renderMapperStyleCard('batch');
   updateWorkflowGuide();
 }
@@ -599,7 +599,7 @@ async function runBatchGeneration(){
     ...(engine==='sculptural'?{}:v32UiOptions('batch')),
     division,
     generation_strategy:$('batchStrategy').value,
-    density:Number($('batchDensity').value),torosu_density:$('batchTorosuDensity').value,
+    density:$('batchDensity')?Number($('batchDensity').value):(GENERATION_PRESETS[$('batchPreset').value]?.density??7),torosu_density:$('batchTorosuDensity').value,
     torosu_ln_mode:$('batchTorosuLnMode').value,
     difficulty:Number($('batchDifficulty').value),target_difficulty:Number($('batchDifficulty').value),
     sculptural_style:$('batchSculpturalStyle').value,
