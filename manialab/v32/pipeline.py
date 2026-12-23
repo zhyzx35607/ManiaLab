@@ -1343,27 +1343,29 @@ def build_v32_operation(
             version=f"V32 {options['model_variant']} · {strategy} mother chart",
         )
         is_sculptural_rearrange = options["pattern_composer_mode"] in SCULPTURAL_REARRANGE_MODES
-        mother_composer_options = (
-            {**options, "pattern_composer_mode": "ranked_composer"}
-            if is_sculptural_rearrange
-            else options
-        )
-        pre_conversion_notes, pre_conversion_ranked_report = _compose_ranked_phrase_chart(
-            pre_conversion_notes,
-            options=mother_composer_options,
-            stems=vocal_boost.stems,
-            sample_rate=vocal_boost.sample_rate,
-            tempo=tempo,
-            timing_points=red_timing_points,
-            keycount=model_keys,
-            structure_report=structure_arc,
-            compose_fn=deps.compose_ranked_phrases,
-            repair_fn=deps.repair_release_handovers,
-        )
-        model_mother_chart = export_osu(
-            pre_conversion_notes, model_keys, None, original=model_mother_chart,
-            version=f"V32 {options['model_variant']} · {strategy} mother chart",
-        )
+        if is_sculptural_rearrange:
+            pre_conversion_ranked_report = {
+                "mode": options["pattern_composer_mode"],
+                "status": "delegated_to_sculptural_rearrange",
+                "objects_before": len(pre_conversion_notes),
+            }
+        else:
+            pre_conversion_notes, pre_conversion_ranked_report = _compose_ranked_phrase_chart(
+                pre_conversion_notes,
+                options=options,
+                stems=vocal_boost.stems,
+                sample_rate=vocal_boost.sample_rate,
+                tempo=tempo,
+                timing_points=red_timing_points,
+                keycount=model_keys,
+                structure_report=structure_arc,
+                compose_fn=deps.compose_ranked_phrases,
+                repair_fn=deps.repair_release_handovers,
+            )
+            model_mother_chart = export_osu(
+                pre_conversion_notes, model_keys, None, original=model_mother_chart,
+                version=f"V32 {options['model_variant']} · {strategy} mother chart",
+            )
 
         torosu_density = options["torosu_density"]
         if options["preset"] is None and strategy in ("native_10k", "native"):
@@ -1374,8 +1376,7 @@ def build_v32_operation(
             and strategy == "7k_to_torosu"
             and target_keys == model_keys == 7
         )
-        if retain_model_7k:
-            torosu_density = "none"
+        primary_torosu_density = "none" if retain_model_7k else torosu_density
 
         # Leak radar bookmarks are computed once from the primary candidate notes.
         section_bookmarks = [
@@ -1435,7 +1436,7 @@ def build_v32_operation(
             timing_source=timing_source,
             structure_arc=structure_arc,
             analysis=analysis,
-            torosu_density=torosu_density,
+            torosu_density=primary_torosu_density,
             retain_model_7k=retain_model_7k,
             is_sculptural_rearrange=is_sculptural_rearrange,
             pre_conversion_report=pre_conversion_report,
