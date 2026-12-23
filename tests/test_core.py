@@ -7,9 +7,8 @@ import zipfile
 
 import pytest
 
-from manialab.arrange import assign_lanes, parameters, select_notes
+from manialab.arrange import assign_lanes, parameters
 from manialab.domain import Note, export_osu, invariant, parse_osu, validate
-from manialab.planner import validate_plan
 from manialab.storage import extract_osz, safe_path
 
 ROOT = Path(__file__).parents[1]
@@ -158,41 +157,12 @@ def test_locked_cross_boundary():
     assert [n for n in out if n.id=="fixed"]==[locked[0]]
 
 
-def test_source_backed_ln():
-    candidates=[Note(1000,5000,pitch=60,source="pitch",id="p"),Note(6000,6100,pitch=64,source="pitch",id="q"),Note(7000,7000,source="transient",id="t")]
-    result,_=select_notes(candidates,{"ln_ratio":1})
-    assert next(n for n in result if n.id=="p").end==5000
-    assert all(n.end<=next(c.end for c in candidates if c.id==n.id) for n in result)
-    taps,_=select_notes(candidates,{"ln_ratio":0})
-    assert not any(n.hold for n in taps)
 
 
-@pytest.mark.parametrize('ratio', [0, .25, .5, .75, 1])
-def test_ln_target_is_object_ratio(ratio):
-    candidates = [Note(i * 1000, i * 1000 + 750, pitch=60 + i % 12, source='pitch', id=str(i)) for i in range(40)]
-    notes, report = select_notes(candidates, {'ln_ratio': ratio})
-    assert sum(n.hold for n in notes) == round(len(notes) * ratio)
-    assert [(n.id, n.start) for n in notes] == [(n.id, n.start) for n in candidates]
-    assert report['actual_ln_ratio'] == ratio
 
 
-def test_ln_target_reserves_future_chord_and_reports_shortfall():
-    candidates = [Note(0, 5000, pitch=60, source='pitch', id='hold')]
-    candidates += [Note(1000, 1000, pitch=40 + i, source='transient', id=str(i)) for i in range(6)]
-    notes, report = select_notes(candidates, {'keys': 6, 'ln_ratio': 1, 'chord_size': 6, 'density': 24})
-    assert len(notes) == 7
-    assert not any(n.hold for n in notes)
-    assert report['feasible_ln_count'] == 0 and report['target_ln_count'] == 7
-    assert validate(assign_lanes(notes, {'keys': 6}), 6)['valid']
 
 
-def test_ln_target_max_held_is_enforced_globally():
-    candidates = [Note(i * 300, i * 300 + 3000, pitch=60 + i % 12, source='pitch', id=str(i)) for i in range(50)]
-    notes, report = select_notes(candidates, {'keys': 10, 'ln_ratio': 1, 'max_held': 3})
-    assigned = assign_lanes(notes, {'keys': 10, 'max_held': 3})
-    assert validate(assigned, 10)['max_held'] <= 3
-    assert report['actual_ln_ratio'] < 1
-    assert report['maximum_proven']
 
 
 def test_random_interval_coloring():
@@ -223,11 +193,3 @@ def test_zip_validation_before_extract(tmp_path):
     buf.seek(0)
     with pytest.raises(ValueError):extract_osz(buf,tmp_path)
     assert not (tmp_path/"good.osu").exists()
-
-
-def test_plan_bounded_and_no_times():
-    segments=[{"start_ms":0,"end_ms":15000}]
-    valid=validate_plan({"preferences":{"ln_ratio":.8},"segments":[{"index":0,"preferences":{"max_held":3}}]},segments)
-    assert valid["segments"][0]["end_ms"]==15000
-    for value in [{"preferences":{"keys":18}},{"preferences":{"density":float('nan')}},{"segments":[{"index":0,"start_ms":7,"preferences":{}}]}]:
-        with pytest.raises(ValueError):validate_plan(value,segments)

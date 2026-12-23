@@ -733,15 +733,11 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 keyed_settings["key_layout"] = DEFAULT_KEY_LAYOUTS[keys]
             prefs_by_key[keys] = parameters(keyed_settings)
         prefs = prefs_by_key[keysets[0]]
-        if mode not in ("audio", "remap", "sculptural"):
-            raise ValueError("生成模式无效")
+        if mode != "remap":
+            raise ValueError("传统 CPU 生谱引擎已下线，请使用 V32 引擎（/api/projects/<pid>/v32-generate）")
         payload = {**payload, "mode": mode, "keys": keysets[0], "keysets": keysets}
 
         def operation(state, progress, cancelled):
-            analysis = state.get("analysis")
-            if mode in ("audio", "sculptural") and isinstance(analysis, dict) \
-                    and analysis.get("fast_timing_only"):
-                raise ValueError("当前只有极速拍线结果；CPU 生谱前请先补跑完整采音分析")
             candidate_ids = []
             reports = []
             for index, keys in enumerate(keysets):

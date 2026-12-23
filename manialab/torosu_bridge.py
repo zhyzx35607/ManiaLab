@@ -474,22 +474,6 @@ def _assign_unmapped_notes(
     for source_keys in range(first_source_keys, target_keys + 1):
         if cancelled():
             raise InterruptedError("Torosu 定轨已取消")
-        if source_keys >= 6:
-            from .arrange_config import parameters
-            from .layout import search_layout
-
-            try:
-                prefs = parameters({"keys": source_keys, "layout_engine": "beam"})
-                return search_layout(
-                    notes,
-                    prefs,
-                    beat_ms=beat_ms,
-                    cancelled=cancelled,
-                    timing_points=timing_points,
-                ), source_keys
-            except ValueError as error:
-                last_error = error
-                continue
         busy = [-1] * source_keys
         result = []
         try:

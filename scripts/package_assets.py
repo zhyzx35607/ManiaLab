@@ -7,17 +7,11 @@ import shutil
 from scripts.worker_inventory import verify_worker_inventory
 
 CORE_FILES = (
-    'basic-pitch.onnx', 'arrangement-profiles.json', 'model-manifest.json',
+    'model-manifest.json',
 )
-CORE_MODEL = {
-    'filename': 'basic-pitch.onnx',
-    'version': 'v0.4.0',
-    'url': 'https://raw.githubusercontent.com/spotify/basic-pitch/v0.4.0/basic_pitch/saved_models/icassp_2022/nmp.onnx',
-    'sha256': '2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec',
-}
+CORE_MODEL = None
 MODEL_METADATA_FILES = (
-    'pattern-prior.json', 'deep-models.json', 'piano-model.json',
-    'guitar-model.json',
+    'deep-models.json',
 )
 MAPPER_INSTALLER_FILES = (
     'download_mapper.py', 'run_mapper.py', 'mapper_sketch_context.py',
@@ -43,18 +37,20 @@ DEEP_FILES = (
 )
 AUDIO_WORKER_PROFILES = ('four', 'six', 'four-piano')
 BASE_FILES = CORE_FILES + MODEL_METADATA_FILES + MAPPER_INSTALLER_FILES + DEEP_FILES
-PUBLIC_PROFILE = 'core'
+PUBLIC_PROFILE = 'workbench'
 _LORA_REQUIRED_FILES = ('adapter_config.json', 'adapter_model.safetensors')
 _LORA_OPTIONAL_FILES = ('lora-manifest.json',)
 PROFILES = {
-    PUBLIC_PROFILE: dict(separation_four=False, separation_six=False, piano=False,
-                         guitar=False, instruments=False, pattern_prior=False,
-                         mapperatorinator_install=False, lora_support=False),
-    'standard': dict(guitar=False, instruments=False),
-    'extended': dict(guitar=True, instruments=True),
-    'workbench': dict(separation_four=False, separation_six=False, piano=False,
-                      guitar=False, instruments=False, pattern_prior=False,
-                      mapperatorinator_install=True, lora_support=True),
+    PUBLIC_PROFILE: dict(
+        separation_four=False,
+        separation_six=False,
+        piano=False,
+        guitar=False,
+        instruments=False,
+        pattern_prior=False,
+        mapperatorinator_install=True,
+        lora_support=True,
+    ),
 }
 
 
@@ -85,12 +81,12 @@ def verify_core_model_payload(manifest, model_stream):
 def verify_core_model_files(asset_root):
     asset_root = Path(asset_root)
     manifest_path = asset_root / 'model-manifest.json'
-    model_path = asset_root / CORE_MODEL['filename']
-    if not manifest_path.is_file() or not model_path.is_file():
-        raise ValueError('Core model or model provenance is missing')
+    if not manifest_path.is_file():
+        raise ValueError('Model provenance manifest is missing')
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    with model_path.open('rb') as stream:
-        return verify_core_model_payload(manifest, stream)
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('mapperatorinator'), dict):
+        raise ValueError('Model provenance manifest is missing mapperatorinator metadata')
+    return {'mapperatorinator_commit': manifest['mapperatorinator'].get('commit')}
 
 
 def lora_adapter_files(lora_root):

@@ -12,18 +12,13 @@ from scripts import pytest_provenance
 
 def test_source_snapshot_includes_release_metadata_without_hashing_model_weights():
     names = {relative for relative, _ in pytest_provenance._source_files(pytest_provenance.ROOT)}
-    assert 'assets/piano-model.json' in names
-    assert 'assets/guitar-model.json' in names
     assert 'assets/model-manifest.json' in names
-    assert 'assets/basic-pitch.onnx' in names
     assert 'assets/run_mapper.py' in names
-    assert 'assets/arrangement-profiles.json' in names
     assert 'assets/deep-models.json' in names
     assert 'licenses/HFGuitar-Model-Card.md' in names
     assert 'licenses/HFGuitar-Source-Setup.py.txt' in names
     assert 'licenses/FFmpeg-build-info.txt' not in names
     assert 'assets/deep/hdemucs_high_trained.pt' not in names
-    assert 'docs/tsumugi-attack-recovery-protocol.md' in names
     assert 'assets/mapperatorinator-source.zip' not in names
     assert {
         'tests/fixtures/https_proxy_tls/ca.pem',

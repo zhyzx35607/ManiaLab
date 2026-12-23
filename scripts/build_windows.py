@@ -118,27 +118,11 @@ def source_snapshot():
     return snapshot
 build_sources=source_snapshot()
 core_model_identity=verify_core_model_files(ROOT/'assets')
-required=['basic-pitch.onnx','arrangement-profiles.json']
-if enabled['pattern_prior']:
-    required.append('pattern-prior.json')
-if enabled['separation_four']:
-    required += ['deep/ManiaLabAudio/ManiaLabAudio.exe','deep/htdemucs_6s.th',
-                 'deep/hdemucs_high_trained.pt','deep/beat-this-final0.ckpt','deep/manifest.json']
-for relative in required:
-    if not (ROOT/'assets'/relative).is_file():raise SystemExit(f'Missing release component: assets/{relative}')
-piano_identity=verify_piano_model(ROOT) if enabled['piano'] else None
-worker_identity=verify_worker(ROOT,ROOT/'assets/deep') if enabled['separation_four'] else None
+required=[]
+piano_identity=None
+worker_identity=None
 instrument_identity=None
-if enabled['instruments']:
-    instrument_identity=verify_instrument_worker(ROOT,ROOT/'assets/instruments')
-guitar_identity=verify_guitar_model(ROOT) if enabled['guitar'] else None
-if enabled['guitar'] and guitar_identity is None:
-    raise SystemExit('Extended profile requires the guitar model.')
-if enabled['separation_four']:
-    for model in json.loads((ROOT/'assets/deep-models.json').read_text(encoding='utf-8'))['models']:
-        with (ROOT/'assets/deep'/model['filename']).open('rb') as stream:
-            if hashlib.file_digest(stream,'sha256').hexdigest()!=model['sha256']:
-                raise SystemExit('Unexpected model checksum: '+model['name'])
+guitar_identity=None
 build_id=os.environ.get('MANIALAB_BUILD_ID') or datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+f'-{os.getpid()}'
 if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*',build_id):
     raise SystemExit('MANIALAB_BUILD_ID must be a simple path component.')
@@ -162,10 +146,22 @@ runtime_license_files, runtime_license_inventory = stage_runtime_licenses(
 )
 if enabled['mapperatorinator_install']:
     for suffix in ['MIT','APACHE']:
+        local_license=ROOT/'licenses'/f'uv-{suffix}.txt'
         target=license_stage/f'uv-{suffix}.txt'
-        if not target.exists():target.write_bytes(urllib.request.urlopen(f'https://raw.githubusercontent.com/astral-sh/uv/0.12.1/LICENSE-{suffix}').read())
+        if not target.exists():
+            if local_license.is_file():
+                shutil.copy2(local_license,target)
+            else:
+                with urllib.request.urlopen(f'https://raw.githubusercontent.com/astral-sh/uv/0.12.1/LICENSE-{suffix}',timeout=30) as resp:
+                    target.write_bytes(resp.read())
 gpl=license_stage/'FFmpeg-GPLv3.txt'
-if not gpl.exists():gpl.write_bytes(urllib.request.urlopen('https://raw.githubusercontent.com/FFmpeg/FFmpeg/master/COPYING.GPLv3').read())
+if not gpl.exists():
+    local_gpl=ROOT/'licenses'/'FFmpeg-GPLv3.txt'
+    if local_gpl.is_file():
+        shutil.copy2(local_gpl,gpl)
+    else:
+        with urllib.request.urlopen('https://raw.githubusercontent.com/FFmpeg/FFmpeg/master/COPYING.GPLv3',timeout=30) as resp:
+            gpl.write_bytes(resp.read())
 import imageio_ffmpeg
 info=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-version'],capture_output=True,text=True,check=True).stdout
 (license_stage/'FFmpeg-build-info.txt').write_text(info+'\nBinary provider: imageio-ffmpeg 0.8.1\nBuild distributor and source/build references: https://www.gyan.dev/ffmpeg/builds/\nFFmpeg source: https://ffmpeg.org/releases/\nBuild scripts: https://github.com/GyanD/codexffmpeg\n',encoding='utf-8')
@@ -189,7 +185,6 @@ args=[sys.executable,'-m','PyInstaller','--noconfirm','--name','ManiaLab','--con
       '--add-data',f'{staged_assets};assets',
       '--add-data',f'{license_stage};licenses',
       '--add-binary',f'{torosu_cli};engines/torosu_cli',
-      '--add-data',f'{ROOT / "manialab/tsumugi-source.json"};manialab',
       '--add-data',f'{ROOT / "vendor/mapperatorinator/template.osu"};vendor/mapperatorinator',
       '--copy-metadata','numpy','--copy-metadata','scipy','--copy-metadata','onnxruntime',
       '--copy-metadata','pypinyin',
@@ -226,8 +221,8 @@ if enabled['separation_four']:
     print('Portable runtime deduplication: '+json.dumps(runtime_cleanup,sort_keys=True))
 bundled_core_model_identity=verify_core_model_files(target/'_internal/assets')
 if bundled_core_model_identity!=core_model_identity:
-    raise SystemExit('Basic Pitch model identity changed during the build; rebuild before publishing.')
-bundled_piano_identity=verify_piano_model(target/'_internal') if enabled['piano'] else None
+    raise SystemExit('Model provenance manifest changed during the build; rebuild before publishing.')
+bundled_piano_identity=None
 if bundled_piano_identity!=piano_identity:
     raise SystemExit('Piano model identity changed during the build; rebuild before publishing.')
 if instrument_identity and verify_instrument_worker(ROOT,target/'_internal/assets/instruments')!=instrument_identity:

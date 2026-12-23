@@ -73,9 +73,47 @@ def _chart_audio(base, relative, audio_name):
     return None
 
 
-def _new_chart(project, state, relative):
-    from .structure import reference_marks
+def _reference_marks(text):
+    import math
+    from .domain import sections, values
 
+    parts = sections(text)
+    bookmarks = []
+    for value in values(parts.get("Editor", [])).get("Bookmarks", "").split(","):
+        try:
+            time = int(value)
+            if time >= 0:
+                bookmarks.append(time)
+        except ValueError:
+            pass
+    green, timing_effects = [], {}
+    for line in parts.get("TimingPoints", []):
+        p = line.split(",")
+        if len(p) < 8:
+            continue
+        try:
+            time = float(p[0])
+            beat_length = float(p[1])
+            volume = int(p[5])
+            effects = int(p[7])
+        except ValueError:
+            continue
+        if not math.isfinite(time) or not math.isfinite(beat_length):
+            continue
+        timing_effects[time] = bool(effects & 1)
+        if p[6].strip() == "0":
+            green.append(dict(time_ms=round(time), beat_length=beat_length,
+                              volume=volume, kiai=bool(effects & 1)))
+    kiai_transitions, kiai = [], False
+    for time, enabled in sorted(timing_effects.items()):
+        if enabled != kiai:
+            kiai_transitions.append(round(time))
+            kiai = enabled
+    return dict(bookmarks=sorted(set(bookmarks)), green_lines=green,
+                kiai_transitions=sorted(set(kiai_transitions)))
+
+
+def _new_chart(project, state, relative):
     base = project / "files"
     path = safe_path(base, relative)
     text = path.read_text(encoding="utf-8-sig")
@@ -87,7 +125,7 @@ def _new_chart(project, state, relative):
         title=parsed["metadata"].get("Title", path.stem),
         artist=parsed["metadata"].get("Artist", "Unknown"), input_keys=parsed["keys"],
         input_notes=[note.data() for note in parsed["notes"]], input_timing=parsed["timing"],
-        reference_marks=reference_marks(text), variants=[], active=-1,
+        reference_marks=_reference_marks(text), variants=[], active=-1,
         settings=state["settings"] | {
             "keys": target_keys,
             "key_layout": DEFAULT_KEY_LAYOUTS[target_keys],

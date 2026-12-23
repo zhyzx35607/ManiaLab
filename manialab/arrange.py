@@ -10,12 +10,8 @@ from scipy.optimize import linear_sum_assignment
 
 from .domain import UNOBSERVED_RELEASES, Note, invariant, validate
 from .timing import BeatClock
-from .preferences import row_settings, settings_at
-from .solver import solver_lock as _solver_lock, solve_binary as _solve_binary
 from .arrange_config import BOUNDS, DEFAULTS, INTEGER, TOROSU_PLAYSTYLES, parameters
 from .arrange_config import key_layout_profile
-from .candidate_selection import _choose_holds as _choose_candidate_holds
-from .candidate_selection import _select_notes as _select_candidate_notes
 
 
 def hand_weights(keys, lane, key_layout=None):
@@ -93,21 +89,8 @@ def assign_lanes(notes, settings=None, locked=(), beat_ms=500, progress=None,
             raise InterruptedError("已取消定轨搜索")
         return output
     if p["layout_engine"] == "beam":
-        from .layout import search_layout
-        try:
-            return search_layout(notes, p, locked, beat_ms, progress=progress, cancelled=cancelled,
-                                 segment_preferences=segment_preferences,
-                                 timing_points=timing_points,
-                                 sequence_prior=sequence_prior,
-                                 sequence_strength=sequence_strength)
-        except ValueError:
-            if sequence_prior is not None:
-                raise
-            # Ordered subsets deliberately limit the search space. The exact
-            # per-chord assignment remains a fallback for feasible irregular
-            # intervals and local rewrites with many locked future objects.
-            if progress:
-                progress(45, "连续搜索未找到路径，尝试完整和弦匹配")
+        if progress:
+            progress(45, "使用保时匈牙利匹配进行定轨")
     best, best_cost, failure = None, float("inf"), None
     for attempt in range(6):
         if cancelled():
@@ -150,7 +133,7 @@ def _assign_once(notes, settings=None, locked=(), beat_ms=500, cancelled=lambda:
     clock = BeatClock(timing_points, beat_ms)
     for start, chord in sorted(groups.items()):
         beat_ms = clock(start)
-        local = row_settings(p, chord, segment_preferences)
+        local = p
         if cancelled():
             raise InterruptedError("已取消定轨搜索")
         load = [v * math.exp(-(start - previous_start) / max(500, beat_ms * 4)) for v in load]
@@ -203,12 +186,3 @@ def _assign_once(notes, settings=None, locked=(), beat_ms=500, cancelled=lambda:
     if not validate(combined, keys)["valid"]:
         raise AssertionError("定轨结果存在结构冲突")
     return combined
-
-
-def choose_holds(notes, local, settings, segment_preferences=()):
-    return _choose_candidate_holds(notes, local, settings, segment_preferences, solve_binary=_solve_binary)
-
-
-def select_notes(candidates, settings=None, segment_preferences=()):
-    return _select_candidate_notes(candidates, settings, segment_preferences,
-                                   solve_binary=_solve_binary, hold_selector=choose_holds)
