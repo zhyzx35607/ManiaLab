@@ -1605,6 +1605,7 @@ def test_v32_7k_inference_is_reused_for_multiple_target_keysets(route_app):
     assert inference["keycount"] == inference["target_keycount"] == 7
     assert inference["cfg_scale"] == 1.4
     assert [item["keys"] for item in _FAKE_TOROSU_CALLS] == [10]
+    assert _FAKE_TOROSU_CALLS[0]["density"] == "dense"
 
     saved = route_app["projects"].load(project_id)
     generated = [
@@ -1614,6 +1615,8 @@ def test_v32_7k_inference_is_reused_for_multiple_target_keysets(route_app):
     assert [item["settings"]["keys"] for item in generated] == [7, 10]
     assert all(item.get("leak_radar_bookmarks") == [] for item in generated)
     assert generated[0]["report"]["v32"]["torosu"]["retained_model_7k"] is True
+    assert generated[0]["report"]["v32"]["torosu"]["density"] == "none"
+    assert generated[1]["report"]["v32"]["torosu"]["density"] == "dense"
     assert all(item["report"]["v32"]["difficulty"] == 15.0 for item in generated)
     assert all(item["report"]["v32"]["cfg_scale"] == 1.4 for item in generated)
     assert [item["report"]["v32"]["target_keys"] for item in generated] == [7, 10]
@@ -1632,7 +1635,13 @@ def test_v32_7k_inference_is_reused_for_multiple_target_keysets(route_app):
 
 
 @pytest.mark.parametrize("mode", ["sculptural_legato", "sculptural_peak", "tourney_release"])
-def test_v32_sculptural_rearrange_bypasses_torosu_single_and_multi_keyset(route_app, mode):
+def test_v32_sculptural_rearrange_bypasses_torosu_single_and_multi_keyset(route_app, monkeypatch, mode):
+    import manialab.v32_routes as routes
+
+    def forbidden_ranked_compose(*_args, **_kwargs):
+        raise AssertionError("sculptural rearrange must not run redundant ranked_composer pass")
+
+    monkeypatch.setattr(routes, "compose_ranked_phrases", forbidden_ranked_compose)
     client = route_app["client"]
     project_id = route_app["project_id"]
     _FAKE_TOROSU_CALLS.clear()
