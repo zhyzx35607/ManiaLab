@@ -12,6 +12,7 @@ from flask import Flask, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from . import __version__
+from .agent_routes import register_agent_routes
 from .analysis_routes import register_analysis_routes
 from .arrange import DEFAULTS, parameters
 from .candidate_routes import register_candidate_routes
@@ -236,6 +237,16 @@ def create_app(resources, data_root):
         separator=v32_separator,
         task_service=task_service,
         media_cache=media_cache,
+    )
+    register_agent_routes(
+        app,
+        projects=projects,
+        task_service=task_service,
+        current_audio=current_audio,
+        submit=submit,
+        data_root=data_root,
+        media_cache=media_cache,
+        stem_engine=stem_engine,
     )
     register_export_routes(app, projects=projects, resources=resources, current_audio=current_audio)
     register_playback_routes(

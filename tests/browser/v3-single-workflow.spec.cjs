@@ -13,7 +13,7 @@ test.describe('ManiaLab 3.0 single-song workflow', () => {
     await expect(page.locator('#singleTimingBadge')).toContainText('152.00 BPM');
     await expect(page.locator('#singleTimingBadge')).toContainText('.osz红线');
 
-    await page.locator('details.fold summary').click();
+    await page.getByText('手动微调 BPM / Offset 与导出信息').click();
     await page.fill('#singleBpmInput', '160');
     await page.fill('#singleOffsetInput', '120');
     await page.click('#saveTimingBtn');
@@ -24,9 +24,14 @@ test.describe('ManiaLab 3.0 single-song workflow', () => {
     await page.fill('#singleDirectorPrompt', '副歌舒展放手');
     await page.click('#singleGenerateBtn');
 
-    await expect(page.locator('#singleResultCard')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#singleResultCard')).toBeVisible({ timeout: 25000 });
+    await expect(page.locator('#singleAgentBadge')).toContainText('本地自适应蓝图');
     await expect(page.locator('#singleVariantList .chip')).toHaveCount(2);
     await expect(page.locator('#singleCreationNotes .note-item').first()).toBeVisible();
+    await expect(page.locator('#singleAsciiFold')).toBeVisible();
+    await page.locator('#singleAsciiFold summary').click();
+    await expect(page.locator('#singleAsciiPreview')).toContainText('Time flows TOP -> DOWN');
+    await expect(page.locator('#statusCache')).toHaveText(/已缓存 [1-9]\d* 首/);
 
     await page.locator('#singleCreationNotes .note-ts').first().click();
 

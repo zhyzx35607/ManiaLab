@@ -229,6 +229,18 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 },
                 min_items=1,
             ))
+        if kind == "agent-generation":
+            runner = app.extensions.get("agent_batch_submit")
+            if runner is None:
+                raise ValueError("Agent 批量恢复服务不可用")
+            payload = dict(spec["payload"])
+            payload["projects"] = [item["project"] for item in candidates]
+            payload["resumed_from"] = job_id
+            return jsonify(runner(
+                payload,
+                lineage_items=lineage_items,
+                resume_chain=resume_chain,
+            ))
         if kind in ("generation", "v32-generation"):
             payload = dict(spec["payload"])
             payload["projects"] = [item["project"] for item in candidates]

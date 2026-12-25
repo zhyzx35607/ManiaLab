@@ -5,43 +5,41 @@
 
 ## 当前有效状态
 
-- **阶段**：ManiaLab 3.0 **Phase 3（工单 #09）已完成**——通用、无模板偏见的 6–10K 原生编舞编译器 `manialab/compiler/`（6 个正交可组合维度 + 逐拍手绘覆盖 + 硬护栏 + `.osu` Bookmarks + ASCII 列网格渲染器）已落地。
-- **验证状态**：`compileall` 0 错误、`node --check` 全过、`pytest` **855 passed / 1 skipped / 0 failed**（`test_compiler.py` 10/10，0.12s）、Playwright（Edge）**3 passed / 0 failed**、Rust 基线 **22/22**。
+- **阶段**：ManiaLab 3.0 **Phase 4（工单 #10）已完成**——三阶段 LLM 谱师 Agent（`manialab/agent/`：`llm_client.py` / `analyst.py` / `choreographer.py` / `critic.py` / `pipeline.py`）、`manialab/agent_routes.py`、`POST /api/settings/test-llm` 与极简双 Tab 前端全量接通。
+- **验证状态**：`compileall` 0 错误、`node --check` 全过、`pytest` **860 passed / 1 skipped / 0 failed**（`test_agent_pipeline.py` 5/5）、Playwright（Edge）**3 passed / 0 failed**（直连真实 Agent/缓存/编译管线与 `.osz` 下载）、Rust 基线 **22/22**。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree，严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
-## 下一张待执行工单：Ticket #10（Phase 4 — 三阶段 LLM 谱师 Agent + 自修闭环）
+## 下一张待执行工单：Ticket #11（Phase 5 — 多曲风对比出包、性能基准与 3.0 收口）
 
-1. **新建 `manialab/agent/` 子包**（充裕 Token 预算，通用 OpenAI 兼容协议 + 0-API 本地回退）：
-   - `llm_client.py`：基于标准库 `urllib.request` 实现零新增依赖的 OpenAI 兼容 Chat Completions 客户端（支持 DeepSeek / SiliconFlow / OpenRouter / Ollama / 自定义），含连通性测试 `POST /api/settings/test-llm` 与严格 JSON 提取容错；绝不在日志/异常中泄漏 `api_key`。
-   - `analyst.py`（Stage 1 — 整曲解读与立意）：输入完整 `music_score.json`、目标键数、目标星数、风格偏好与用户一句话要求，产出整曲流派/BPM 体感/情绪弧线与全曲编舞立意。
-   - `choreographer.py`（Stage 2 — 逐段编舞与《创作笔记》）：逐段读取拍级 5 轨事件、重复段关系与前段手部收尾状态，使用 6 维通用编舞原语与关键拍 `beat_overrides` 自由构思小设计，输出合法 `ChartBlueprint` 与带时间戳《谱师创作笔记》。
-   - `critic.py`（Stage 3 — 实打视角自检 + ASCII 谱面视觉审校）：调用 `compile_chart` + `render_key_moments_ascii`，将 `rosu-pp` 星数/NPS/左右手负荷/段落对比度与 **ASCII 列网格谱面图**回传 LLM Critic，最多执行 1–2 轮快速蓝图打磨（绝不重跑分轨和 V32）。
-   - `pipeline.py`：统一编排 `run_agent_chart_generation(...)`（命中 `media_cache` 的 5 轨与 `music_score.json`；未配 API Key 或调用失败时无缝降级至 `build_adaptive_blueprint` 本地回退）。
-2. **接通 HTTP 路由与极简前端**：
-   - 新增 `POST /api/projects/<pid>/agent-generate`（支持 `draw_count` 1–4 版同包、单曲缓存秒级重抽）与 `POST /api/settings/test-llm`；
-   - 更新设置抽屉（加「测试连接」按钮）与单曲/批量前端优先走 Agent 管线（无 GPU 亦可完整出 `.osz` 与《谱师创作笔记》！）。
-3. **验收标准**：Mock LLM 端到端回归（含 Stage 1→2→3 ASCII 视觉审校与自修轮次、API Key 零泄漏、0-API 回退、多版同包 `.osz`）；Playwright Edge 全绿；同一提交更新本文件与 `docs/architecture.md` 并推送。
+1. **多曲风真实 `.osz` 对比包实测（输出仅放 `.gitignore` 的 `workspace_exp/`）**：
+   - 覆盖高 BPM 快歌、中速流行、抒情慢歌（含 7K 与 10K，以及单曲连抽多版对比包），用 `rosu-pp`、compile_ms、LN 占比、左右手负荷、段落 NPS 对比度与缓存二次命中加速比出量化体检表。
+   - 若本地 `workspace_exp/` 或用户目录存在真实音频/音源，优先补充真实音乐 `.osz` 试打样本。
+2. **全端基线与文档收口**：
+   - 跑通 `cargo test --locked`、全量 `pytest -q` 与 Playwright（Edge）。
+   - 更新 `README.md`（简洁 ManiaLab 3.0 使用与配置说明，含 RTX 4050 6 GB 目标、OpenAI 兼容 API、双 Tab 工作流与 0-API 回退）、`ROADMAP.md` 与 `docs/architecture.md`，标记 3.0 核心链路收口（不打 tag、不发 GitHub Release）。
 
 ## 已锁定关键决策备忘（防后续模型跑偏）
 
-- **彻底反模板**：Prompt 只向 LLM 解释 6 维编舞原语与人体工学护栏，严禁把人类举例的“小设计”硬编码为固定模板清单。
-- **Token 充裕**：不为了省 Token 阉割逐小节/逐拍语义输入或 ASCII 视觉审校。
+- **彻底反模板**：Prompt 只向 LLM 解释 6 维编舞原语、手绘覆盖接口与硬护栏，严禁硬编码人类举例的小设计套路。
+- **API Key 安全**：仅存本机 `data_root/user_settings.json`；接口响应脱敏，异常与日志强制 `scrub_secret`。
+- **Token 充裕**：Stage 1 输入完整逐小节 5 轨语义，Stage 2 分块输入完整逐拍事件，Stage 3 回传 `rosu-pp` + 顶→下 ASCII 列网格谱面图。
 
 ## 最近 5 张已完成工单
 
-### 1. 工单 #09 — Phase 3：通用 6–10K 原生编舞编译器（当前）
-- 新增 `manialab/compiler/{__init__,blueprint,guardrails,ascii_render,compiler,default_blueprint}.py`。
-- 实现 6 维正交原语 + `beat_overrides` 手绘覆盖 + 硬护栏（零重叠/拍格/手部并发上限）+ `rosu-pp` 评估 + `.osu` Bookmarks + 顶→下 ASCII 网格可视化。
-- 新增 `tests/test_compiler.py`（10/10 通过，0.12s；全键数 6–10K `< 50ms` 编译）；修复 `Note` dataclass 字段顺序（统一 keyword args）。
+### 1. 工单 #10 — Phase 4：三阶段 LLM 谱师 Agent 与前后端全接通（当前）
+- 新增 `manialab/agent/{__init__,llm_client,analyst,choreographer,critic,pipeline}.py`（零新增依赖标准库客户端、`<think>`/fence JSON 解析、严格 API Key 脱敏、Stage 1→2→3 ASCII 自审闭环与 0-API 本地自适应回退）。
+- 新增 `manialab/agent_routes.py`（`POST /api/projects/<pid>/agent-generate`、`POST /api/batch/agent-generate` 与断点续跑支持）及 `POST /api/settings/test-llm`。
+- 更新极简前端（设置抽屉「测试连接」按钮、Agent 模式徽章、折叠式 ASCII 列网格预览、单曲/批量直连 Agent 管线与实时缓存计数刷新）。
+- 新增 `tests/test_agent_pipeline.py`（5/5）并升级 `tests/browser/` 夹具直连真实离线管线；`pytest` 860/1 skipped，Playwright Edge 3/3。
 
-### 2. 工单 #08 — Phase 2：全局 `audio_sha256` 缓存与 5 轨语义引擎（`92b75dd`）
-- 新增 `media_cache.py`（4 层缓存）、`stem_engine.py` + `scripts/separate_5stems_worker.py`、`semantic_score.py`；接通设置统计/清理、跨项目缓存复用与前端真实缓存徽章。
+### 2. 工单 #09 — Phase 3：通用 6–10K 原生编舞编译器（`f841539`）
+- 新增 `manialab/compiler/{__init__,blueprint,guardrails,ascii_render,compiler,default_blueprint}.py`；`test_compiler.py` 10/10。
 
-### 3. 工单 #07 — Phase 1：大瘦身与极简双 Tab 前端重建（`6df49ce`）
-- 净删 18,280 行旧代码与旧前端；落地 `settings_routes.py`、`.osz` 仅音源+红线导入、手动 Timing、批量单曲覆盖 + 多版同包与极简双 Tab 前端。
+### 3. 工单 #08 — Phase 2：全局 `audio_sha256` 缓存与 5 轨语义引擎（`92b75dd`）
+- 新增 `media_cache.py`（4 层缓存）、`stem_engine.py` + `scripts/separate_5stems_worker.py`、`semantic_score.py` 与前端缓存徽章。
 
-### 4. 工单 #06 — ManiaLab 3.0 宪章、架构蓝图与跨设备交接基线（`d35ef76`）
+### 4. 工单 #07 — Phase 1：大瘦身与极简双 Tab 前端重建（`6df49ce`）
+- 净删 18,280 行旧代码与旧前端；落地 `settings_routes.py`、`.osz` 仅音源+红线导入、手动 Timing 与极简双 Tab 前端。
+
+### 5. 工单 #06 — ManiaLab 3.0 宪章、架构蓝图与跨设备交接基线（`d35ef76`）
 - 重写 `AGENTS.md`、`docs/architecture.md`、`ROADMAP.md`、`docs/PROGRESS.md`。
-
-### 5. 工单 #05 — Rust + Playwright 全端验证与声明收口（`a47dae7`）
-- `cargo test --locked` 22/22，修复 Ticket #02/#04 前端回归，Playwright Edge 82 passed。

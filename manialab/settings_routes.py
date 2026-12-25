@@ -204,6 +204,39 @@ def register_settings_routes(app, *, data_root: Path, media_cache=None):
             _save_raw_settings(data_root, current)
         return jsonify(public_settings(data_root, media_cache=media_cache))
 
+    @app.post("/api/settings/test-llm")
+    def test_llm_connection():
+        from .agent.llm_client import LLMClientError, LLMConfig, OpenAICompatibleClient, scrub_secret
+
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            raise ValueError("测试请求必须为 JSON 对象")
+        raw = _load_raw_settings(data_root)
+        saved = raw["llm"]
+        provider = str(payload.get("provider_preset") or saved["provider_preset"] or "custom")
+        base_url = str(payload.get("base_url") if payload.get("base_url") is not None else saved["base_url"]).strip()
+        if base_url:
+            base_url = _validate_base_url(base_url)
+        model = str(payload.get("model") if payload.get("model") is not None else saved["model"]).strip()[:160]
+        raw_key = payload.get("api_key")
+        api_key = str(raw_key).strip()[:512] if isinstance(raw_key, str) and raw_key.strip() else saved["api_key"]
+        cfg = LLMConfig(
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            provider_preset=provider,
+            timeout_seconds=20.0,
+        )
+        if not cfg.is_configured:
+            return jsonify(ok=False, error="请先填写 Base URL、Model 与 API Key（本地 Ollama 可留空 Key）"), 400
+        transport = app.extensions.get("llm_test_transport")
+        client = OpenAICompatibleClient(cfg, transport=transport)
+        try:
+            res = client.test_connection()
+            return jsonify(ok=bool(res["ok"]), model=res["model"], latency_ms=res["latency_ms"], message=res["message"])
+        except LLMClientError as err:
+            return jsonify(ok=False, error=scrub_secret(err, api_key)), 502
+
     @app.post("/api/settings/cache/clear")
     def clear_cache():
         payload = request.get_json(silent=True) or {}

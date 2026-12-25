@@ -2,17 +2,17 @@
 
 > **交接提示**：阅读本文件时务必区分**当前代码现状**与 **ManiaLab 3.0 目标架构**，不要误以为 3.0 新模块已经落地。
 
-## 当前仓库代码现状（Ticket #08 收口基线）
+## 当前仓库代码现状（Ticket #10 收口基线）
 
-ManiaLab 3.0 **Phase 1（工单 #07）与 Phase 2（工单 #08）已落地**：
+ManiaLab 3.0 **Phase 1–4（工单 #07–#10）已全部落地**：
 - Phase 1 已删除 15 个淘汰后端模块、6 个旧前端文件与废弃脚本，落地 `manialab/settings_routes.py`（API Key 仅存本机且脱敏）、`.osz` 仅音源/封面/红线导入、手动 Timing、`per_project_overrides` + `draw_count`（1–4 版同包）与极简双 Tab 前端。
-- Phase 2 已落地：
-  - `manialab/media_cache.py`：跨项目共享的 4 层内容寻址缓存 `data_root/media_cache/<audio_sha256>/`（`timing.json`、`stems/<engine>/`、`music_score/<key>.json`、`v32_skeleton/<key>.json`），含统计与一键清理。
-  - `manialab/stem_engine.py` + `scripts/separate_5stems_worker.py`：5 主角声部（`vocals / drums / piano / guitar / other`，`bass` 仅作低频辅助）与双神经档（`bs_roformer_sw` / `htdemucs_6s`）独立子进程退出释放显存 + 诚实隔离的 `spectral_fallback` 离线槽位。
-  - `manialab/semantic_score.py`：纯 Python/numpy/scipy 完整逐小节/逐拍语义乐谱提取器（鼓组 Kick/Snare/Cymbal 三子频瞬态、人声分句/音高轮廓/气口、钢琴/吉他/其他事件、段落切分与重复段配对），已接通 `POST /api/projects/<pid>/semantic-analyze` 与 `GET /api/projects/<pid>/semantic-score`。
-  - 前端已接通真实缓存曲数/容量与批量列表每首 `已缓存 / 首次分析` 徽章。
-- Phase 3 已落地：`manialab/compiler/` 子包（`blueprint.py` 6 维正交契约、`guardrails.py` 拍格/零重叠/手部并发硬护栏与 `rosu-pp` 评估、`ascii_render.py` 顶→下 ASCII 列网格谱面图、`compiler.py` 原生 6–10K 单遍编译器与 Bookmarks 导出、`default_blueprint.py` 无模板音乐自适应蓝图）。
-- 尚未落地（后续工单）：`manialab/agent/` 三阶段 LLM 谱师导演与前后端接通（Ticket #10）。
+- Phase 2 已落地 `media_cache.py`（4 层 `audio_sha256` 缓存）、`stem_engine.py` + `scripts/separate_5stems_worker.py`、`semantic_score.py` 与缓存徽章。
+- Phase 3 已落地 `manialab/compiler/` 子包（6 维正交契约、硬护栏、`rosu-pp` 评估、顶→下 ASCII 列网格谱面图、原生 6–10K 单遍编译器与无模板自适应蓝图）。
+- Phase 4 已落地：
+  - `manialab/agent/`：`llm_client.py`（标准库零依赖 OpenAI 兼容 JSON 客户端 + `scrub_secret` 脱敏）、`analyst.py`（Stage 1 整曲立意）、`choreographer.py`（Stage 2 分块逐拍 6 维编舞与《谱师创作笔记》）、`critic.py`（Stage 3 `rosu-pp` + ASCII 网格视觉自审与 1–2 轮自修）、`pipeline.py`（串接 4 层缓存与 0-API 自动回退）。
+  - `manialab/agent_routes.py`：`POST /api/projects/<pid>/agent-generate`、`POST /api/batch/agent-generate` 与 `candidate_routes.py` 断点续跑兼容；`settings_routes.py` 新增 `POST /api/settings/test-llm`。
+  - 极简双 Tab 前端已直连 Agent 管线，支持「测试连接」、Agent 模式胶囊、折叠式 ASCII 审谱图预览与实时缓存计数刷新。
+- 尚未完成：多曲风实测 `.osz` 对比包、性能基准与 3.0 文档收口（Ticket #11）。
 
 ## ManiaLab 3.0 目标架构（Ticket #07 – #11 逐步落地）
 

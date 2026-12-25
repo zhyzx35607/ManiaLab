@@ -119,6 +119,9 @@
     const list = document.getElementById('singleVariantList');
     const stats = document.getElementById('singleStatsRow');
     const notesEl = document.getElementById('singleCreationNotes');
+    const badgeEl = document.getElementById('singleAgentBadge');
+    const asciiFold = document.getElementById('singleAsciiFold');
+    const asciiEl = document.getElementById('singleAsciiPreview');
     const variants = Array.isArray(project?.variants) ? project.variants : [];
     if (!variants.length) {
       card?.classList.add('hidden');
@@ -127,6 +130,26 @@
     card?.classList.remove('hidden');
     const activeIdx = project.active >= 0 && project.active < variants.length ? project.active : variants.length - 1;
     const active = variants[activeIdx];
+    const agentMode = active.agent_mode || active.report?.agent?.mode || 'adaptive_fallback';
+    if (badgeEl) {
+      if (agentMode === 'llm_agent') {
+        badgeEl.textContent = `LLM 导演 Agent · ${active.report?.agent?.model || '已启用'}`;
+        badgeEl.className = 'pill pill-ok';
+      } else {
+        badgeEl.textContent = '本地自适应蓝图';
+        badgeEl.className = 'pill pill-accent';
+      }
+    }
+    const asciiText = active.ascii_preview || active.report?.ascii_preview || '';
+    if (asciiFold && asciiEl) {
+      if (asciiText) {
+        asciiEl.textContent = asciiText;
+        asciiFold.classList.remove('hidden');
+      } else {
+        asciiEl.textContent = '';
+        asciiFold.classList.add('hidden');
+      }
+    }
 
     if (list) {
       list.innerHTML = '';
@@ -179,7 +202,7 @@
       if (!creationNotes.length) {
         const empty = document.createElement('div');
         empty.className = 'hint';
-        empty.textContent = '本次生成暂无分段落创作笔记（Ticket #10 接入三阶段 LLM 谱师 Agent 后将自动输出详细设计说明）。';
+        empty.textContent = '本次生成暂无分段落创作笔记。';
         notesEl.appendChild(empty);
       } else {
         for (const item of creationNotes) {
@@ -260,23 +283,6 @@
 
     try {
       await saveMetadataIfEdited();
-      if (!state.project.analysis) {
-        jobText.textContent = '正在静默测拍…';
-        const analyzeJob = await apiJson(`/api/projects/${encodeURIComponent(state.project.id)}/analyze`, {
-          method: 'POST',
-          json: { engine: 'fast_timing', settings: {} },
-        });
-        state.activeJobId = analyzeJob.id;
-        const done = await pollJob(analyzeJob.id, (snap) => {
-          progressBar.style.width = `${Math.max(5, Math.min(30, Math.round((snap.progress || 0) * 0.3)))}%`;
-          if (snap.message) jobText.textContent = snap.message;
-        });
-        if (done.status !== 'done') {
-          throw new Error(done.error || '静默测拍失败');
-        }
-        state.project = await apiJson(`/api/projects/${encodeURIComponent(state.project.id)}`);
-        renderTimingBadge(state.project);
-      }
 
       const diffRaw = document.getElementById('singleDifficulty')?.value;
       const stylePreset = document.getElementById('singleStylePreset')?.value || 'ai_auto';
@@ -289,7 +295,6 @@
         style_preset: stylePreset,
         draw_count: drawCount,
         director_prompt: directorPrompt,
-        timing_confirmed: true,
         metadata: { creator },
       };
       if (diffRaw !== '' && diffRaw !== undefined && Number.isFinite(Number(diffRaw))) {
@@ -299,14 +304,14 @@
         payload.variation_seed = Math.floor(Math.random() * 1_000_000);
       }
 
-      jobText.textContent = '正在提交制谱任务…';
-      const genJob = await apiJson(`/api/projects/${encodeURIComponent(state.project.id)}/v32-generate`, {
+      jobText.textContent = '正在启动三阶段编舞 Agent…';
+      const genJob = await apiJson(`/api/projects/${encodeURIComponent(state.project.id)}/agent-generate`, {
         method: 'POST',
         json: payload,
       });
       state.activeJobId = genJob.id;
       const done = await pollJob(genJob.id, (snap) => {
-        progressBar.style.width = `${Math.max(30, Math.min(100, snap.progress || 30))}%`;
+        progressBar.style.width = `${Math.max(10, Math.min(100, snap.progress || 10))}%`;
         if (snap.message) jobText.textContent = snap.message;
       });
       if (done.status === 'cancelled') {
@@ -321,7 +326,9 @@
       const updated = await apiJson(`/api/projects/${encodeURIComponent(state.project.id)}`);
       state.activeJobId = null;
       renderProject(updated);
-      jobText.textContent = `已完成，生成 ${state.lastRunCandidateIds.length || 1} 份谱面`;
+      await refreshStatus();
+      const modeLabel = done.result?.agent_mode === 'llm_agent' ? 'LLM 导演 Agent' : '本地自适应蓝图';
+      jobText.textContent = `已完成（${modeLabel}），生成 ${state.lastRunCandidateIds.length || 1} 份谱面`;
       showToast('生谱完成', 'ok');
     } catch (err) {
       jobText.textContent = `出错：${err.message}`;
@@ -432,6 +439,30 @@
     }
   }
 
+  async function testLlmConnection() {
+    const out = document.getElementById('settingLlmTestResult');
+    const btn = document.getElementById('testLlmBtn');
+    if (out) out.textContent = '正在测试连接…';
+    if (btn) btn.disabled = true;
+    try {
+      const payload = {
+        provider_preset: document.getElementById('settingProvider').value,
+        base_url: document.getElementById('settingBaseUrl').value.trim(),
+        model: document.getElementById('settingModel').value.trim(),
+      };
+      const keyVal = document.getElementById('settingApiKey').value.trim();
+      if (keyVal) payload.api_key = keyVal;
+      const res = await apiJson('/api/settings/test-llm', { method: 'POST', json: payload });
+      if (out) out.textContent = `连接成功 · ${res.model} (${res.latency_ms} ms)`;
+      showToast('LLM 连接测试成功', 'ok');
+    } catch (err) {
+      if (out) out.textContent = `测试失败：${err.message}`;
+      showToast(`LLM 连接失败：${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function clearCache() {
     try {
       const res = await apiJson('/api/settings/cache/clear', { method: 'POST', json: {} });
@@ -452,6 +483,7 @@
     document.getElementById('closeSettingsBtn')?.addEventListener('click', closeSettings);
     document.getElementById('settingsBackdrop')?.addEventListener('click', closeSettings);
     document.getElementById('saveSettingsBtn')?.addEventListener('click', saveSettings);
+    document.getElementById('testLlmBtn')?.addEventListener('click', testLlmConnection);
     document.getElementById('clearCacheBtn')?.addEventListener('click', clearCache);
     document.getElementById('clearApiKeyBtn')?.addEventListener('click', () => {
       state.clearApiKeyPending = true;
@@ -512,6 +544,7 @@
       }
     });
 
+    document.addEventListener('ml:refresh-status', refreshStatus);
     root.MLBatchUI?.init();
     refreshStatus();
   }

@@ -154,7 +154,10 @@
 
       <div id="singleResultCard" class="card hidden">
         <div class="card-head">
-          <h2>3. 生成结果与《谱师创作笔记》</h2>
+          <div class="inline-row">
+            <h2>3. 生成结果与《谱师创作笔记》</h2>
+            <span id="singleAgentBadge" class="pill pill-accent">Agent 就绪</span>
+          </div>
           <div class="result-actions">
             <button id="singleRerollBtn" type="button" class="btn btn-ghost">换个思路再抽一版</button>
             <button id="singleDownloadOszBtn" type="button" class="btn btn-primary">下载 .osz</button>
@@ -166,6 +169,10 @@
           <h3>谱师创作笔记（点击时间戳跳转试听）</h3>
           <div id="singleCreationNotes" class="notes-list"></div>
         </div>
+        <details id="singleAsciiFold" class="fold hidden">
+          <summary>查看 AI 审谱 ASCII 列网格图</summary>
+          <pre id="singleAsciiPreview" class="ascii-preview"></pre>
+        </details>
       </div>
     </section>
 
@@ -295,6 +302,10 @@
           <button id="clearApiKeyBtn" type="button" class="btn btn-ghost">清除</button>
         </div>
         <span id="settingApiKeyStatus" class="hint">未配置（将自动使用本地规则回退）</span>
+        <div class="inline-row">
+          <button id="testLlmBtn" type="button" class="btn btn-ghost btn-xs">测试连接</button>
+          <span id="settingLlmTestResult" class="hint"></span>
+        </div>
       </div>
 
       <h3>5 轨声源分离引擎（RTX 4050 6 GB 目标）</h3>

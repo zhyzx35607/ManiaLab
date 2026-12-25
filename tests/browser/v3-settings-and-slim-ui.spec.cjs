@@ -22,6 +22,8 @@ test.describe('ManiaLab 3.0 slim UI & settings drawer', () => {
     await expect(page.locator('#settingsDrawer')).toBeVisible();
     await page.fill('#settingApiKey', 'sk-playwright-secret-key-1234567890');
     await page.selectOption('#settingStemEngine', 'htdemucs_6s');
+    await page.click('#testLlmBtn');
+    await expect(page.locator('#settingLlmTestResult')).toContainText('连接成功');
     await page.click('#saveSettingsBtn');
 
     await expect(page.locator('#settingsDrawer')).toBeHidden();

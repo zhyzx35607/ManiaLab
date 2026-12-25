@@ -20,12 +20,13 @@ test.describe('ManiaLab 3.0 heterogeneous batch gacha workflow', () => {
     await firstRow.locator('[data-role="draw-select"]').selectOption('2');
 
     await page.click('#batchRunBtn');
-    await expect(page.locator('#batchStatusText')).toContainText('全部完成', { timeout: 15000 });
+    await expect(page.locator('#batchStatusText')).toContainText('全部完成', { timeout: 25000 });
     await expect(firstRow).toContainText('已完成');
+    await expect(firstRow).toContainText('已缓存');
     await expect(page.locator('#batchExportZipBtn')).toBeEnabled();
     await expect(page.locator('#batchExportPackBtn')).toBeEnabled();
 
     await firstRow.getByRole('button', { name: '再抽一版' }).click();
-    await expect(firstRow).toContainText('已重抽', { timeout: 15000 });
+    await expect(firstRow).toContainText('已重抽', { timeout: 25000 });
   });
 });

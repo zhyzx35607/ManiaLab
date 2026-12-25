@@ -271,34 +271,6 @@
     renderRows();
   }
 
-  async function ensureAnalyzed(items) {
-    for (const item of items) {
-      const proj = await apiJson(`/api/projects/${encodeURIComponent(item.id)}`);
-      if (!proj.analysis) {
-        item.status = '分析中';
-        renderRows();
-        const job = await apiJson(`/api/projects/${encodeURIComponent(item.id)}/analyze`, {
-          method: 'POST',
-          json: { engine: 'fast_timing', settings: {} },
-        });
-        const done = await pollJob(job.id, (snapshot) => {
-          item.message = snapshot.message || `${snapshot.progress || 0}%`;
-        });
-        if (done.status !== 'done') {
-          item.status = '分析失败';
-          item.message = done.error || '分析未完成';
-          throw new Error(`${item.title}: ${item.message}`);
-        }
-        const refreshed = await apiJson(`/api/projects/${encodeURIComponent(item.id)}`);
-        if (refreshed.analysis?.tempo) {
-          item.bpm = refreshed.analysis.tempo.bpm;
-          item.offset = refreshed.analysis.tempo.offset;
-        }
-      }
-      item.status = '已就绪';
-    }
-  }
-
   async function runBatch() {
     if (state.running || !state.items.length) return;
     state.running = true;
@@ -307,9 +279,6 @@
     const resumeBtn = document.getElementById('batchResumeBtn');
     if (resumeBtn) resumeBtn.classList.add('hidden');
     try {
-      if (statusText) statusText.textContent = '正在准备音频拍线…';
-      await ensureAnalyzed(state.items);
-
       const defaults = readGlobalDefaults();
       const overrides = {};
       for (const item of state.items) {
@@ -321,9 +290,9 @@
         projects: state.items.map((item) => item.id),
         per_project_overrides: overrides,
       };
-      const submitted = await apiJson('/api/batch/generate', { method: 'POST', json: payload });
+      const submitted = await apiJson('/api/batch/agent-generate', { method: 'POST', json: payload });
       state.activeBatchId = submitted.id;
-      if (statusText) statusText.textContent = `批量抽卡运行中（批次 ${submitted.id.slice(0, 8)}）…`;
+      if (statusText) statusText.textContent = `批量 Agent 抽卡运行中（批次 ${submitted.id.slice(0, 8)}）…`;
       const finalJob = await pollJob(submitted.id, (snapshot) => {
         if (Array.isArray(snapshot.items)) {
           for (const row of snapshot.items) {
@@ -333,6 +302,7 @@
             target.message = row.message || '';
             const ids = row.result?.candidate_ids || (row.result?.candidate_id ? [row.result.candidate_id] : null);
             if (ids) target.candidateIds = ids;
+            if (row.status === 'done') target.cached = true;
           }
           renderRows();
         }
@@ -344,6 +314,7 @@
         if (statusText) statusText.textContent = `批次未全部完成：${finalJob.status}`;
         if (resumeBtn) resumeBtn.classList.remove('hidden');
       }
+      document.dispatchEvent(new CustomEvent('ml:refresh-status'));
     } catch (err) {
       if (statusText) statusText.textContent = `批量失败：${err.message}`;
       showToast(err.message, 'error');
@@ -360,11 +331,10 @@
     item.message = '';
     renderRows();
     try {
-      await ensureAnalyzed([item]);
       const defaults = readGlobalDefaults();
       const ov = buildOverridePayload(item);
       ov.variation_seed = Math.floor(Math.random() * 1_000_000);
-      const submitted = await apiJson('/api/batch/generate', {
+      const submitted = await apiJson('/api/batch/agent-generate', {
         method: 'POST',
         json: {
           ...defaults,
@@ -380,8 +350,10 @@
       if (finalJob.status === 'done' && row) {
         const ids = row.result?.candidate_ids || (row.result?.candidate_id ? [row.result.candidate_id] : []);
         if (ids.length) item.candidateIds = ids;
+        item.cached = true;
         item.status = '已完成';
         item.message = `已重抽（${ids.length} 版）`;
+        document.dispatchEvent(new CustomEvent('ml:refresh-status'));
         showToast(`${item.title} 已重抽完成`, 'ok');
       } else {
         item.status = '失败';

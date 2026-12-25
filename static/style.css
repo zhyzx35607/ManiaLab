@@ -292,3 +292,17 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .drawer-foot { border-bottom: none; border-top: 1px solid var(--border); justify-content: flex-end; }
 .drawer-body { padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; flex: 1; }
 .drawer-body h3 { margin: 10px 0 2px; font-size: 0.95rem; color: var(--accent); }
+
+.ascii-preview {
+  margin: 10px 0 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  overflow-x: auto;
+  max-height: 360px;
+  color: #cdd8ec;
+}
