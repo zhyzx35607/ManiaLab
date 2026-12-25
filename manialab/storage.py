@@ -10,7 +10,6 @@ import time
 import uuid
 import zipfile
 
-from .candidate_edit_journal import pack_state, unpack_state
 from .candidate_identity import ensure_candidate_ids
 
 AUDIO = {".mp3", ".ogg", ".wav", ".flac", ".m4a", ".opus", ".aac"}
@@ -160,7 +159,7 @@ class Projects:
             temporary = path.with_suffix(".tmp")
             replaced = False
             try:
-                temporary.write_text(json.dumps(pack_state(state), ensure_ascii=False), encoding="utf-8")
+                temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
                 _replace_state_with_retry(temporary, path)
                 replaced = True
             finally:
@@ -169,12 +168,12 @@ class Projects:
 
     def load(self, project_id):
         path = self.path(project_id) / "state.json"
-        state = unpack_state(json.loads(path.read_text(encoding="utf-8")))
+        state = json.loads(path.read_text(encoding="utf-8"))
         if not ensure_candidate_ids(state):
             return state
         # Read the latest snapshot under the save lock before migrating legacy data.
         with self._state_lock:
-            state = unpack_state(json.loads(path.read_text(encoding="utf-8")))
+            state = json.loads(path.read_text(encoding="utf-8"))
             if ensure_candidate_ids(state):
                 self.save(state)
             return state

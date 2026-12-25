@@ -1,35 +1,22 @@
 """Offline-first metadata defaults for osu!mania exports."""
-from concurrent.futures import ThreadPoolExecutor, wait
-import json
 from pathlib import Path
 import re
 import subprocess
 import unicodedata
-from urllib.parse import urlencode
-from urllib.request import urlopen
 
 PRESETS = {
-    "rice_stream": ("Rice Stream", "rice stream roll chordstream 切指 米"),
-    "rice_jack": ("Rice Jack", "rice jack chordjack stamina 叠键 米"),
-    "hybrid_adaptive": ("Hybrid", "hybrid rice LN 综合"),
-    "ln_focus": ("LN Focus", "LN long note longnote noodle shield release coordination 协调 面条 放手 盾"),
-    "torosu_remap": ("Torosu Remap", "remap torosu"),
+    "ai_auto": ("AI Auto", "AI adaptive LN"),
+    "vocal_release": ("Vocal Release", "LN long note release coordination 华语 放手"),
+    "pop_narrative": ("Pop Narrative", "hybrid pop melodic 流行 叙事"),
+    "rhythm_percussive": ("Rhythm", "rice drum percussive 节奏 踩鼓"),
+    "balanced": ("Balanced", "hybrid rice LN 综合"),
+    # Historical aliases kept solely for reading old saved candidates.
+    "rice_stream": ("Rhythm", "rice stream"),
+    "rice_jack": ("Rhythm", "rice jack"),
+    "hybrid_adaptive": ("Balanced", "hybrid rice LN"),
+    "ln_focus": ("Vocal Release", "LN release"),
 }
 
-V32_STYLE_VERSION_NAMES = {
-    "style/LN release": "LN Release",
-    "style/LN coordination": "LN Coordination",
-    "style/LN density": "LN Density",
-    "style/LN mixed ": "LN Mixed",
-    "style/chordjack": "Chordjack",
-    "skillset/speedjack": "Speedjack",
-    "style/jumpstream": "Jumpstream",
-    "style/handstream": "Handstream",
-    "style/chordstream": "Chordstream",
-    "style/generic hybrid": "Generic Hybrid",
-    "tech/technical hybrid": "Technical Hybrid",
-    "style/mixed rice": "Mixed Rice",
-}
 TEXT_FIELDS = ("Title", "TitleUnicode", "Artist", "ArtistUnicode", "Creator", "Version", "Source", "Tags", "Background")
 DIFFICULTY_FIELDS = ("OverallDifficulty", "HPDrainRate")
 LANG_TAGS = {"zh": "中文 Chinese cpop Mandopop 华语", "ja": "Japanese J-Pop", "ko": "Korean K-Pop"}
@@ -177,57 +164,20 @@ def _v32_version(variant, notes, preset, suffix):
     details = report.get('v32') if isinstance(report.get('v32'), dict) else None
     if not details:
         return None
-    preset_name = PRESETS.get(preset, PRESETS['hybrid_adaptive'])[0]
-    model = _text(details.get('model_variant') or 'v32', 24).replace(' ', '-')
-    lora_path = _text(details.get('lora_path') or '', 80)
-    lora = Path(lora_path).name if details.get('lora_loaded') and lora_path else 'base'
-    strategy = _text(details.get('generation_strategy') or 'native', 24)
-    route = f"7to{details.get('target_keys') or variant.get('settings', {}).get('keys', 10)}K" if strategy == '7k_to_torosu' else 'Native'
+    preset_name = PRESETS.get(preset, PRESETS['ai_auto'])[0]
+    keys = details.get('target_keys') or (variant.get('settings') or {}).get('keys', 7)
     ratio = sum(bool(note.hold) for note in notes) / max(1, len(notes))
     sr = details.get('difficulty')
     if isinstance(sr, bool) or not isinstance(sr, (int, float)):
         sr = 0
-    pieces = [preset_name, f'{model}+{lora}', route, f'{sr:.1f}sr', f'LN{round(ratio * 100)}%']
-    key_style = details.get('key_style')
-    style_name = None
-    if isinstance(key_style, str) and key_style != 'auto':
-        from .v32_descriptors import KEY_STYLE_DESCRIPTORS
-
-        style_name = V32_STYLE_VERSION_NAMES.get(KEY_STYLE_DESCRIPTORS.get(key_style, ''))
-    elif key_style == 'auto':
-        descriptors = details.get('descriptors', ())
-        if isinstance(descriptors, (list, tuple)):
-            style_name = next((
-                V32_STYLE_VERSION_NAMES[item]
-                for item in descriptors
-                if item in V32_STYLE_VERSION_NAMES
-            ), None)
-    if style_name:
-        pieces.insert(3, style_name)
-    mapper_style = details.get('mapper_style')
-    mapper_id = details.get('mapper_id')
-    if (isinstance(mapper_style, str) and mapper_style not in ('', 'auto')) or mapper_id is not None:
-        from .v32_mappers import resolve_v32_mapper_style
-        try:
-            mapper_tag = resolve_v32_mapper_style(
-                mapper_style if mapper_style != 'custom' else None,
-                mapper_id if isinstance(mapper_id, int) else None,
-            ).get('short_tag')
-        except ValueError:
-            mapper_tag = None
-        if mapper_tag:
-            pieces.insert(3, _text(mapper_tag, 20))
-    torosu = details.get('torosu') if isinstance(details.get('torosu'), dict) else {}
-    density = torosu.get('density') or (variant.get('settings') or {}).get('torosu_density')
-    if density and density != 'none':
-        pieces.append(_text(density, 16))
-    cfg_scale = details.get('cfg_scale', 1.0)
-    if isinstance(cfg_scale, (int, float)) and not isinstance(cfg_scale, bool) and abs(cfg_scale - 1.0) >= 0.0001:
-        pieces.append(f'CFG{cfg_scale:.1f}')
-    value = f"{pieces[0]} [{' '.join(pieces[1:])}]"
+    pieces = [f'{keys}K', f'{sr:.1f}sr', f'LN{round(ratio * 100)}%']
+    take_index = variant.get('take_index')
+    if isinstance(take_index, int) and take_index >= 1:
+        pieces.append(f'Take {take_index}')
+    value = f"{preset_name} [{' '.join(pieces)}]"
     if isinstance(suffix, str) and suffix.strip():
         value += ' ' + suffix.strip()
-    return ascii_name(value, 'V32')[:96].rstrip()
+    return ascii_name(value, 'ManiaLab')[:96].rstrip()
 
 
 def override_metadata(payload):
@@ -252,103 +202,51 @@ def override_metadata(payload):
     return result
 
 
+def online_metadata(current):
+    """Kept as a lightweight offline-safe stub."""
+    del current
+    return {}
+
+
 def effective_metadata(state, variant=None, notes=(), keys=7, *, original=None, audio=None):
     """Resolve candidate defaults and explicit overrides without persisting derived values."""
+    del original
     variant = variant or {}
     custom = variant.get('metadata') or {}
     settings = variant.get('settings') or state.get('settings') or {}
     selection = variant.get('selection') or {}
-    preset = 'torosu_remap' if original is not None else variant.get('preset') or selection.get('preset')
-    version, preset_tags = PRESETS.get(preset, PRESETS['hybrid_adaptive'])
+    preset = variant.get('preset') or selection.get('preset') or 'ai_auto'
+    version, preset_tags = PRESETS.get(preset, PRESETS['ai_auto'])
     suffix = custom.get('version_suffix')
     if isinstance(suffix, str) and suffix.strip():
         version += ' ' + suffix.strip()
-    if original is not None:
-        from .domain import sections, values
-
-        source = sections(original)
-        result = values(source.get('Metadata', []))
-        result.update({k: float(v) for k, v in values(source.get('Difficulty', [])).items()
-                       if k in DIFFICULTY_FIELDS and re.fullmatch(r'\d+(?:\.\d+)?', v)})
-        result['Version'] = f'{version} {keys}K'
-        result['Tags'] = tags(result.get('Tags'), preset_tags, f'{keys}K')
-        for line in source.get('Events', []):
-            match = re.match(r'\s*0\s*,\s*0\s*,\s*"([^"]+)"', line)
-            if match:
-                result['Background'] = match[1]
-                break
-    else:
-        result = dict(state.get('track_metadata') or {})
-        title = result.get('TitleUnicode') or state.get('title') or 'Untitled'
-        artist = result.get('ArtistUnicode') or state.get('artist') or 'Unknown'
-        lang = language(title + ' ' + artist)
-        if 'Title' not in result:
-            result['Title'] = ascii_name(title, 'Untitled', lang)
-        if 'Artist' not in result:
-            result['Artist'] = ascii_name(artist, 'Unknown', lang)
-        generated_version = _v32_version(variant, notes, preset, suffix) if variant else None
-        result.update(TitleUnicode=title, ArtistUnicode=artist, Creator=custom.get('creator') or 'ManiaLab',
-                      Version=generated_version or version, Background=Path(audio or state.get('audio') or 'audio.ogg').stem + '.png')
-        ln_mode = settings.get('torosu_ln_mode') or selection.get('torosu_ln_mode')
-        pinyin = ' '.join(ascii_name(text, '').lower() for text in (title, artist) if language(text) == 'zh') if lang == 'zh' else ''
-        result['Tags'] = tags(preset_tags, 'FLN' if ln_mode == 'fln' else ln_mode if ln_mode == 'short_ln' else '',
-                              f'{keys}K', LANG_TAGS.get(lang), pinyin, result.get('Tags'))
-        result.update(dict.fromkeys(DIFFICULTY_FIELDS, default_difficulty(notes, keys)))
+    result = dict(state.get('track_metadata') or {})
+    title = result.get('TitleUnicode') or state.get('title') or 'Untitled'
+    artist = result.get('ArtistUnicode') or state.get('artist') or 'Unknown'
+    lang = language(title + ' ' + artist)
+    if 'Title' not in result:
+        result['Title'] = ascii_name(title, 'Untitled', lang)
+    if 'Artist' not in result:
+        result['Artist'] = ascii_name(artist, 'Unknown', lang)
+    generated_version = _v32_version(variant, notes, preset, suffix) if variant else None
+    result.update(
+        TitleUnicode=title,
+        ArtistUnicode=artist,
+        Creator=custom.get('creator') or 'ManiaLab',
+        Version=generated_version or version,
+        Background=state.get('cover') or (Path(audio or state.get('audio') or 'audio.ogg').stem + '.png'),
+    )
+    ln_mode = settings.get('torosu_ln_mode') or selection.get('torosu_ln_mode')
+    pinyin = ' '.join(ascii_name(text, '').lower() for text in (title, artist) if language(text) == 'zh') if lang == 'zh' else ''
+    result['Tags'] = tags(
+        preset_tags,
+        'FLN' if ln_mode == 'fln' else ln_mode if ln_mode == 'short_ln' else '',
+        f'{keys}K',
+        LANG_TAGS.get(lang),
+        pinyin,
+        result.get('Tags'),
+    )
+    result.update(dict.fromkeys(DIFFICULTY_FIELDS, default_difficulty(notes, keys)))
     result.update({key: value for key, value in (state.get('export_metadata') or {}).items()
                    if value is not None})
     return {field: result.get(field, '') for field in TEXT_FIELDS + DIFFICULTY_FIELDS}
-
-
-def _itunes(query, country, timeout):
-    url = 'https://itunes.apple.com/search?' + urlencode(dict(term=query, entity='song', country=country, limit=8))
-    with urlopen(url, timeout=timeout) as response:
-        return json.loads(response.read(512 * 1024))['results']
-
-
-_LOOKUP_TIMEOUT = 3.7
-_LOOKUPS = ThreadPoolExecutor(max_workers=4, thread_name_prefix='metadata-lookup')
-
-
-def online_metadata(fields):
-    """Return only a matched catalog result; callers retain all local fallback values."""
-    title, artist = (fields.get(key, '') for key in ('TitleUnicode', 'ArtistUnicode'))
-    if not title:
-        return {}
-    artist = '' if artist.casefold() in GENERIC else artist
-    query = ' '.join((title, artist)).strip()
-    country = {'zh': 'tw', 'ja': 'jp', 'ko': 'kr'}.get(language(query), 'us')
-    requests = {_LOOKUPS.submit(_itunes, query, c, _LOOKUP_TIMEOUT): c for c in dict.fromkeys((country, 'us'))}
-    done, pending = wait(requests, timeout=_LOOKUP_TIMEOUT)
-    for future in pending:
-        future.cancel()
-    results = {}
-    for future in done:
-        try:
-            rows = future.result()
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-        if isinstance(rows, list):
-            results[requests[future]] = [row for row in rows if isinstance(row, dict)]
-
-    def canonical(value):
-        return re.sub(r'\W+', '', unicodedata.normalize('NFKC', _text(value)).casefold())
-
-    title_keys = {canonical(title), canonical(fields.get('Title'))} - {''}
-    artist_keys = ({canonical(artist), canonical(fields.get('Artist'))} - {''}) if artist else set()
-    matched = next((row for c in dict.fromkeys((country, 'us')) for row in results.get(c, [])
-                    if canonical(row.get('trackName')) in title_keys
-                    and (not artist_keys or canonical(row.get('artistName')) in artist_keys)), None)
-    if not matched:
-        return {}
-    english = next((row for row in results.get('us', []) if matched.get('trackId')
-                    and row.get('trackId') == matched['trackId']), matched)
-    output = {}
-    for key, catalog_key in (('Title', 'trackName'), ('Artist', 'artistName')):
-        value = _text(english.get(catalog_key))
-        if value and value.isascii():
-            output[key] = value
-    if source := _text(english.get('collectionName')):
-        output['Source'] = source
-    if extra := tags(_text(english.get('primaryGenreName')), _text(english.get('releaseDate'))[:4]):
-        output['Tags'] = extra
-    return output

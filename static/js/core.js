@@ -1,54 +1,132 @@
-'use strict';
-/* Shared DOM helpers, API client, and musical clock utilities. */
-window.ManiaLab = window.ManiaLab || {};
+/* Shared fetch, CSRF token, formatting and toast utilities for ManiaLab 3.0. */
+(function (root) {
+  'use strict';
 
-function fmt(t){return `${String(Math.floor(t/60)).padStart(2,'0')}:${(t%60).toFixed(3).padStart(6,'0')}`;}
-
-function audioMeter(bpm,offset){
-  const saved=variant(),shift=clockShift();
-  if(saved?.mode==='audio'&&bpm===saved.bpm&&offset===saved.offset&&shift===(saved.audio_shift_ms??0)){
-    return saved.meter??4;
+  function getToken() {
+    const meta = document.querySelector('meta[name="manialab-token"]');
+    return meta ? meta.getAttribute('content') || '' : '';
   }
-  const detected=state?.analysis?.tempo;
-  if(detected&&bpm===detected.bpm&&offset===autoChartOffset(detected.offset-shift))return state.detected_meter??4;
-  return 4;
-}
 
-function timingPoints(){
-  if($('mode').value==='remap'){
-    const lines=state?.input_timing;
-    if(!Array.isArray(lines))return [];
-    if(!importedTimingCache.has(lines)){
-      const redLines=new Map();
-      for(const line of lines){
-        if(typeof line!=='string')continue;
-        const fields=line.split(',').map(field=>field.trim());
-        if(!fields[0]||!fields[1]||(fields.length>=7&&fields[6]!=='1'))continue;
-        const offset=Number(fields[0]),beat=Number(fields[1]);
-        if(!Number.isFinite(offset)||!Number.isFinite(beat)||beat<=0)continue;
-        const meter=/^[+]?\d+$/.test(fields[2]||'')?Number(fields[2]):4;
-        redLines.set(offset,{offset,beat,meter:Number.isSafeInteger(meter)&&meter>0?meter:4});
+  async function apiJson(url, options) {
+    const opts = Object.assign({ method: 'GET' }, options || {});
+    const headers = Object.assign({}, opts.headers || {});
+    if (opts.method !== 'GET') {
+      headers['X-ManiaLab-Token'] = getToken();
+    }
+    if (opts.json !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(opts.json);
+      delete opts.json;
+    }
+    opts.headers = headers;
+    const response = await fetch(url, opts);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || `请求失败 (${response.status})`);
+    }
+    return data;
+  }
+
+  function showToast(message, kind) {
+    const el = document.getElementById('toastBanner');
+    if (!el) return;
+    el.textContent = message;
+    el.className = 'toast' + (kind === 'error' ? ' toast-error' : kind === 'ok' ? ' toast-ok' : '');
+    if (showToast._timer) clearTimeout(showToast._timer);
+    showToast._timer = setTimeout(() => {
+      el.classList.add('hidden');
+    }, kind === 'error' ? 7000 : 4000);
+  }
+
+  function formatTime(ms) {
+    const total = Math.max(0, Math.round(Number(ms) || 0));
+    const minutes = Math.floor(total / 60000);
+    const seconds = Math.floor((total % 60000) / 1000);
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function triggerDownload(url, fallbackName) {
+    const a = document.createElement('a');
+    a.href = url;
+    if (fallbackName) a.download = fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function downloadBlob(url, options, fallbackName) {
+    const opts = Object.assign({ method: 'GET' }, options || {});
+    const headers = Object.assign({}, opts.headers || {});
+    if (opts.method !== 'GET') {
+      headers['X-ManiaLab-Token'] = getToken();
+    }
+    if (opts.json !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(opts.json);
+      delete opts.json;
+    }
+    opts.headers = headers;
+    const response = await fetch(url, opts);
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      throw new Error(err.error || `导出失败 (${response.status})`);
+    }
+    const blob = await response.blob();
+    const objUrl = URL.createObjectURL(blob);
+    triggerDownload(objUrl, fallbackName);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  }
+
+  async function pollJob(jobId, onProgress) {
+    while (true) {
+      const job = await apiJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+      if (typeof onProgress === 'function') onProgress(job);
+      if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') {
+        return job;
       }
-      importedTimingCache.set(lines,[...redLines.values()].sort((a,b)=>a.offset-b.offset));
+      await new Promise((r) => setTimeout(r, 350));
     }
-    return importedTimingCache.get(lines);
   }
-  const bpm=Number($('bpm').value),offset=chartOffset(Number($('offset').value));
-  return Number.isFinite(bpm)&&bpm>=10&&bpm<=1000&&Number.isFinite(offset)?[{offset,beat:60000/bpm,meter:audioMeter(bpm,offset)}]:[];
-}
 
-function beatsBetween(start,end){
-  const points=timingPoints(),out=[];
-  for(const [i,p] of points.entries()){
-    const begin=i===0?start*1000:Math.max(start*1000,p.offset);
-    const finish=Math.min(end*1000,points[i+1]?.offset??Infinity);
-    if(begin>=finish)continue;
-    const first=Math.ceil((begin-p.offset)/p.beat),stop=Math.ceil((finish-p.offset)/p.beat);
-    if(!Number.isSafeInteger(first)||!Number.isSafeInteger(stop)||stop-first>10000-out.length)return [];
-    for(let j=first;j<stop;j++){
-      const time=p.offset+j*p.beat;
-      if(time>=begin&&time<finish)out.push({time:time/1000,accent:j%p.meter===0});
-    }
+  function bindDropzone(labelEl, inputEl, onFiles) {
+    if (!labelEl || !inputEl) return;
+    inputEl.addEventListener('change', () => {
+      if (inputEl.files && inputEl.files.length) {
+        onFiles(Array.from(inputEl.files));
+        inputEl.value = '';
+      }
+    });
+    labelEl.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      labelEl.classList.add('dragover');
+    });
+    labelEl.addEventListener('dragleave', () => labelEl.classList.remove('dragover'));
+    labelEl.addEventListener('drop', (e) => {
+      e.preventDefault();
+      labelEl.classList.remove('dragover');
+      if (e.dataTransfer && e.dataTransfer.files.length) {
+        onFiles(Array.from(e.dataTransfer.files));
+      }
+    });
   }
-  return out;
-}
+
+  root.MLCore = {
+    getToken,
+    apiJson,
+    showToast,
+    formatTime,
+    formatBytes,
+    triggerDownload,
+    downloadBlob,
+    pollJob,
+    bindDropzone,
+  };
+})(window);

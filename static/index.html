@@ -1,1068 +1,320 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="manialab-token" content="__TOKEN__" />
-    <title>ManiaLab · 6–10K AI 制谱工作台</title>
-    <link rel="stylesheet" href="/static/style.css" />
-    <script src="/static/audio-clock.js" defer></script>
-    <script src="/static/chart-preview.js" defer></script>
-    <script src="/static/js/core.js" defer></script>
-    <script src="/static/js/timing-ui.js" defer></script>
-    <script src="/static/js/chart-canvas.js" defer></script>
-    <script src="/static/js/batch-ui.js" defer></script>
-    <script src="/static/app.js" defer></script>
-    <script src="/static/timing-detail.js" defer></script>
-    <script src="/static/note-editor.js" defer></script>
-  </head>
-  <body>
-    <header>
-      <div class="brand">
-        <span class="logo">M<span>▥</span></span>
-        <div>
-          <b>ManiaLab</b>
-          <small>6–10K AI 制谱台</small>
-        </div>
-        <span class="badge">V32 · 2.0</span>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="manialab-token" content="__TOKEN__">
+  <title>ManiaLab 3.0 · 音游 LN 谱面生成 Agent</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/js/core.js"></script>
+  <script defer src="/static/js/batch-ui.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">ML</div>
+      <div>
+        <h1>ManiaLab 3.0</h1>
+        <p class="brand-sub">音游 LN 谱面生成 Agent · 6–10K</p>
       </div>
-      <div class="header-note">
-        三步出谱 · 大神谱师风格<span>单曲精修 · 20 首批量出包</span>
-      </div>
-      <div class="header-actions">
-        <div class="runtime-status" aria-live="polite">
-          <span id="hardwareStatus">检查设备…</span>
-          <span id="v32ReadyStatus">V32 检查中</span>
-          <span id="torosuReadyStatus">Torosu 检查中</span>
-          <button id="headerV32Install" class="secondary hidden" type="button">准备 V32</button>
-        </div>
-        <button id="helpBtn" class="secondary help-btn" type="button">新手指南</button>
-      </div>
-    </header>
+    </div>
+    <div class="topbar-status" aria-live="polite">
+      <span id="statusV32" class="pill pill-muted">V32 检测中</span>
+      <span id="statusTorosu" class="pill pill-muted">Torosu 检测中</span>
+      <span id="statusStem" class="pill pill-muted">分轨 BS-Roformer-SW</span>
+      <span id="statusCache" class="pill pill-muted">已缓存 0 首</span>
+      <button id="openSettingsBtn" type="button" class="btn btn-ghost">设置</button>
+    </div>
+  </header>
 
-    <nav id="workflowGuide" class="guide-bar" aria-label="制谱步骤引导">
-      <div class="guide-steps">
-        <span id="guideStep1" class="guide-step active"><b>1</b><span>导入歌曲</span></span>
-        <span class="guide-arrow" aria-hidden="true">→</span>
-        <span id="guideStep2" class="guide-step"><b>2</b><span>一键测拍线</span></span>
-        <span class="guide-arrow" aria-hidden="true">→</span>
-        <span id="guideStep3" class="guide-step"><b>3</b><span>选风格出谱</span></span>
-        <span class="guide-arrow" aria-hidden="true">→</span>
-        <span id="guideStep4" class="guide-step"><b>4</b><span>下载 .osz</span></span>
-      </div>
-      <p id="guideHint" class="guide-hint" aria-live="polite">
-        第一步：在左侧拖入一首歌曲（MP3 / WAV / FLAC），或直接点中央按钮选歌。
-      </p>
-    </nav>
+  <nav class="tabs" role="tablist" aria-label="工作模式">
+    <button id="tabBtnSingle" type="button" role="tab" aria-selected="true" aria-controls="tabSingle" class="tab-btn active">单曲制谱</button>
+    <button id="tabBtnBatch" type="button" role="tab" aria-selected="false" aria-controls="tabBatch" class="tab-btn">批量抽卡出包</button>
+  </nav>
 
-    <main>
-      <aside class="left">
-        <section class="panel-import">
-          <div class="section-title">
-            <span class="step">01</span>
-            <h2>导入歌曲</h2>
-          </div>
-          <div class="work-mode" role="tablist" aria-label="制谱工作流">
-            <button type="button" class="active" data-work-mode="single" role="tab" aria-selected="true">单曲制谱</button>
-            <button type="button" data-work-mode="batch" role="tab" aria-selected="false">批量出谱包 · 最多 20 首</button>
-          </div>
-          <label class="drop" id="drop" data-single-workflow>
-            <span class="upload-icon">↥</span>
-            <strong>点击或拖入歌曲 / 已有谱面</strong>
-            <small>MP3 · WAV · FLAC · OGG · .osu · .osz<br />想一次处理多首歌？点上方「批量出谱包」</small>
-            <input
-              id="files"
-              type="file"
-              multiple
-              accept=".mp3,.wav,.flac,.ogg,.m4a,.opus,.aac,.osu,.osz"
-            />
-          </label>
+  <main class="shell">
+    <div id="toastBanner" class="toast hidden" role="status" aria-live="polite"></div>
 
-          <details class="batch-panel">
-            <summary class="batch-panel-summary">
-              <span class="batch-panel-title">20 首批量出谱包</span>
-              <span class="batch-panel-subtitle">选歌 → 批量测拍线 → 统一选风格生成 &amp; 打包 .osz</span>
-            </summary>
-            <p class="muted compact">支持一次选 2–20 首歌，串行生成并逐首自动保存。关闭或刷新后仍可从下方记录继续或重新下载。</p>
-
-            <label class="batch-drop">
-              <strong>点击选择 2–20 首音频文件</strong>
-              <small>支持 MP3 · WAV · FLAC · OGG · M4A · OPUS · AAC</small>
-              <input id="batchFiles" type="file" multiple accept=".mp3,.wav,.flac,.ogg,.m4a,.opus,.aac" />
-            </label>
-
-            <div class="batch-options batch-top-row">
-              <label class="field">
-                批量生成方式
-                <select id="batchEngine">
-                  <optgroup label="V32 神经制谱">
-                    <option value="v32-mini" selected>V32-mini · 快速轻量</option>
-                    <option value="v32">V32 旗舰版 · 谱师风格最佳</option>
-                  </optgroup>
-                  <optgroup label="本地 CPU 制谱">
-                    <option value="sculptural">全曲构型 · 华语放手 / 高难</option>
-                  </optgroup>
-                </select>
-              </label>
-            </div>
-            <p id="batchFastTimingNote" class="muted compact">V32 第一步只做极速 BPM / Offset 预检，不运行 Basic Pitch。拍线不稳定时需校准或确认后才能生成；「全曲构型」会运行完整采音。</p>
-            <div id="batchSculpturalControls" class="sculptural-controls hidden">
-              <label class="field">全曲构型风格
-                <select id="batchSculpturalStyle">
-                  <option value="auto" selected>自动适配 · 按难度与音乐结构选择</option>
-                  <option value="legato_release">华语连绵放手 · 长条与接力</option>
-                  <option value="ranked_peak">高难撑星配置 · 强节奏与密度</option>
-                </select>
-              </label>
-              <p class="muted compact">此路线使用完整音频采音。批量任务会逐首串行生成，保持每首歌自己的拍线。</p>
-            </div>
-            <label class="check batch-enrich-check">
-              <input id="batchMetadataEnrich" type="checkbox" />
-              <span>联网补全译名与标签（仅发送曲名和歌手，不上传音频）</span>
-            </label>
-            <p id="batchFileSummary" class="muted compact" aria-live="polite">尚未选择歌曲。</p>
-            <button id="batchAnalyze" class="secondary full" type="button" disabled>导入并开始批量极速测拍线</button>
-            <button id="batchCompleteAnalysis" class="quiet full hidden" type="button">为这些歌曲补跑完整传统采音</button>
-
-            <div id="batchStatus" class="batch-status" role="status" aria-live="polite"></div>
-
-            <div id="batchGenerateControls" class="batch-generate hidden">
-              <p class="batch-subheading">统一出谱设置</p>
-
-              <fieldset class="keyset-picker">
-                <legend>同时生成键数</legend>
-                <label><input type="checkbox" name="batchKeyset" value="6" />6K</label>
-                <label><input type="checkbox" name="batchKeyset" value="7" />7K</label>
-                <label><input type="checkbox" name="batchKeyset" value="8" />8K</label>
-                <label><input type="checkbox" name="batchKeyset" value="9" />9K</label>
-                <label><input type="checkbox" name="batchKeyset" value="10" checked />10K</label>
-              </fieldset>
-              <div class="keyset-actions">
-                <button id="batchSelectAllKeysets" class="quiet" type="button">全选 6–10K</button>
-                <button id="batchSelectDefaultKeyset" class="quiet" type="button">仅 10K</button>
-              </div>
-
-              <div class="batch-options">
-                <label id="batchPresetField" class="field">
-                  曲风预设
-                  <select id="batchPreset">
-                    <option value="rice_stream">切指偏米 · 短键与自然长条</option>
-                    <option value="rice_jack">叠键偏米 · 重音与和弦</option>
-                    <option value="hybrid_adaptive" selected>综合随歌 · 平衡短键与长条</option>
-                    <option value="ln_focus">精致 LN · 长条与放手</option>
-                  </select>
-                </label>
-                <label class="field">
-                  目标难度 / 星
-                  <input id="batchDifficulty" type="number" min="0" max="15" step=".1" value="5.5" />
-                </label>
-              </div>
-              <p id="batchPresetSummary" class="preset-summary" aria-live="polite">综合随歌：按歌曲配器平衡短键与长条。</p>
-              <label class="check batch-timing-confirm">
-                <input id="batchTimingConfirmed" type="checkbox" />
-                <span id="batchTimingConfirmText">允许每首歌按当前 BPM / Offset 继续，即使自动 Timing 不稳定</span>
-              </label>
-              <p id="batchTimingConfirmHint" class="muted compact" aria-live="polite">勾选只放行当前估算拍线，不会修改 BPM 或 Offset。</p>
-              <label class="field v32-native-controls">V32 编排风格
-                <select id="batchPatternComposerMode">
-                  <option value="ranked_composer" selected>分段动态起伏 · 推荐</option>
-                  <option value="release_composer">放手协调强化</option>
-                  <option value="tourney_release">赛图放手协调 · 全曲融合（2–4★）</option>
-                  <option value="sculptural_legato">V32 听音 + 构型重排（华语放手）</option>
-                  <option value="sculptural_peak">V32 听音 + 构型重排（高难构型）</option>
-                </select>
-              </label>
-              <p id="batchComposerHint" class="muted compact v32-native-controls">V32 会保留原生排键，并按音乐段落调整难度与编排。</p>
-
-              <label id="batchHoldRatioField" class="range-field">
-                LN 比例倾向 <output id="batchHoldRatioOut">30%</output>
-                <input id="batchHoldRatio" type="range" min="0" max=".85" step=".05" value=".3" />
-              </label>
-
-              <div class="batch-options">
-                <label class="field">统一谱师名<input id="batchScribe" type="text" maxlength="64" value="zhyzx35607" /></label>
-                <label class="field">版本后缀（可选）<input id="batchVersionSuffix" type="text" maxlength="48" placeholder="例如 stream-v1" /></label>
-              </div>
-
-              <details id="batchAdvancedV32" class="pro-drawer">
-                <summary>高级参数与微调 <span>默认已调优，一般无需修改</span></summary>
-                <div class="details-body">
-                  <details class="advanced-group" open>
-                    <summary>目标键型与拍内网格</summary>
-                    <div class="advanced-group-body">
-                  <div class="batch-options">
-                    <label class="field">拍内细分<select id="batchDivision">
-                      <option value="4">4 等分（普通四分拍）</option>
-                      <option value="12" selected>12 等分（三连音）</option>
-                      <option value="48">48 等分（三连音与十六分）</option>
-                    </select></label>
-                    <label class="field">键型预设<select id="batchKeyLayout">
-                      <option value="10k_5_5">10K · 5+5</option>
-                    </select></label>
-                    <label class="field">V32 生成路线<select id="batchStrategy">
-                      <option value="7k_to_torosu">7K → 目标键数</option>
-                      <option value="native">原生目标键数</option>
-                    </select></label>
-                    <label class="field v32-native-controls">测拍来源<select id="batchTimingSource">
-                      <option value="local_timing" selected>本地 Timing（当前 BPM / Offset）</option>
-                      <option value="v32_super">V32 超级测拍（高精度，较慢）</option>
-                    </select></label>
-                  </div>
-                    </div>
-                  </details>
-
-                  <details class="advanced-group" open>
-                    <summary>V32 谱师与采音</summary>
-                    <div class="advanced-group-body">
-                      <div class="v32-native-controls mapper-style-block">
-                        <label class="field">谱师风格（可选）
-                          <select id="batchMapperStyle">
-                            <option value="auto" selected>智能自动 · 跟随预设与曲风</option>
-                            <option value="mochineko">Mochineko · 公式标杆</option>
-                            <option value="syrion">Syrion- · 进阶放手（高协调 LN）</option>
-                            <option value="irone_osu">Irone OSU · 灵动多变（7K / 10K）</option>
-                            <option value="carpihat">Carpihat · 极致对称（高密 LN）</option>
-                          </select>
-                        </label>
-                        <div id="batchMapperCard" class="mapper-card" aria-live="polite"></div>
-                      </div>
-                  <div class="batch-options v32-native-controls">
-                    <label class="range-field">防漏音积极度 <output id="batchTimeshiftBiasOut">+0.4</output>
-                      <input id="batchTimeshiftBias" type="range" min="-0.5" max="1.5" step="0.1" value="0.4" />
-                    </label>
-                    <label class="field">人声凸显喂耳<select id="batchVocalBoostMode">
-                      <option value="off">关闭</option>
-                      <option value="dsp">轻量 DSP</option>
-                      <option value="demucs" selected>Demucs 分离重混 · 推荐</option>
-                    </select></label>
-                    <label class="check wide-check"><input id="batchVocalGapFill" type="checkbox" checked />双路人声补洞与高能断片自救</label>
-                  </div>
-
-                <div class="batch-options v32-native-controls">
-                  <label class="check wide-check"><input id="batchAutoKiai" type="checkbox" checked />按副歌结构自动添加 Kiai 绿线</label>
-                </div>
-                    </div>
-                  </details>
-
-                  <details class="advanced-group" open>
-                    <summary>键型与后处理</summary>
-                    <div class="advanced-group-body">
-                  <div class="batch-options">
-                    <label class="field">Torosu 密度<select id="batchTorosuDensity">
-                      <option value="none">保持原密度</option>
-                      <option value="dense" selected>dense</option>
-                      <option value="more-dense">more-dense</option>
-                      <option value="full">full</option>
-                    </select></label>
-                    <label class="field">LN 形态<select id="batchTorosuLnMode">
-                      <option value="keep">保留原 LN</option>
-                      <option value="fln">FLN</option>
-                      <option value="short_ln">Short-LN</option>
-                    </select></label>
-                    <label class="field">CFG 引导强度<input id="batchCfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
-                    <label class="field">减胶囊<select id="batchAntiCapsuleMode">
-                      <option value="off" selected>关闭</option>
-                      <option value="moderate">适度分散</option>
-                      <option value="strong">强力分散</option>
-                    </select></label>
-                    <label class="field">全曲记忆点<select id="batchMotifMode">
-                      <option value="off" selected>关闭</option>
-                      <option value="mirror">复用与镜像 · 推荐</option>
-                      <option value="repeat">严格复用</option>
-                    </select></label>
-                  </div>
-
-                  <div class="batch-options v32-native-controls">
-                    <label class="field">V32 原生键型<select id="batchKeyStyle">
-                      <option value="auto" selected>跟随预设</option>
-                      <option value="ln_release">放手 · LN Release</option>
-                      <option value="ln_coordination">协调 · LN Coordination</option>
-                      <option value="ln_density">密度 · LN Density</option>
-                      <option value="ln_mixed">混合 LN</option>
-                      <option value="chordjack">叠键 · Chordjack</option>
-                      <option value="speedjack">高速叠 · Speedjack</option>
-                      <option value="jumpstream">跳切 · Jumpstream</option>
-                      <option value="handstream">手切 · Handstream</option>
-                      <option value="chordstream">多押切 · Chordstream</option>
-                      <option value="generic_hybrid">综合混合</option>
-                      <option value="technical_hybrid">技术混合</option>
-                    </select></label>
-                    <label class="check"><input id="batchPositiveRepetition" type="checkbox" />反复记忆点</label>
-                    <label class="check"><input id="batchPositiveClean" type="checkbox" />干净清爽</label>
-                    <label class="check"><input id="batchPositiveProgression" type="checkbox" />段落递进</label>
-                    <label class="check"><input id="batchSymmetrical" type="checkbox" />对称配置</label>
-                    <label class="check wide-check"><input id="batchSafetyFilters" type="checkbox" />屏蔽杂乱、混乱与非 FLN 反键</label>
-                  </div>
-
-                  <label class="check v32-native-controls wide-check-block"><input id="batchStarLockEnabled" type="checkbox" />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
-                  <label class="check v32-native-controls wide-check-block"><input id="batchParagraphGuardEnabled" type="checkbox" />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
-                  <label class="check batch-timing-confirm"><input id="batchLeakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
-                    </div>
-                  </details>
-
-                  <details id="batchLoraAdvanced" class="lora-advanced">
-                    <summary>实验性 LoRA（默认关闭，推荐纯旗舰底座）</summary>
-                    <div class="details-body">
-                      <label class="field">LoRA<select id="batchLora"><option value="">不挂载 LoRA</option></select></label>
-                      <label class="field">自定义 LoRA 路径（可选）<input id="batchLoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
-                      <div class="lora-actions"><button id="verifyBatchLora" class="quiet" type="button">验证底座</button><button id="refreshBatchLoras" class="quiet" type="button">刷新列表</button></div>
-                      <p id="batchLoraStatus" class="muted compact" aria-live="polite">未使用 LoRA</p>
-                      <label class="check hidden"><input id="batchForceLoraDescriptors" type="checkbox" />强制向 LoRA 注入已选标签</label>
-                      <p id="batchLoraDescriptorHint" class="muted compact hidden">LoRA 默认不注入已选标签或年份；勾选后才注入已选标签。</p>
-                    </div>
-                  </details>
-                </div>
-              </details>
-
-              <div class="batch-actions">
-                <button id="batchGenerate" class="primary full" type="button" disabled>统一预设并生成全部</button>
-                <a id="batchDownloadPack" class="button primary full hidden disabled" aria-disabled="true">下载合集包（单个 .osz）</a>
-                <a id="batchDownloadAll" class="button secondary full hidden disabled" aria-disabled="true">下载独立谱包（ZIP）</a>
-              </div>
-              <div id="batchGeneratedDownloads" class="batch-downloads"></div>
-            </div>
-            <div id="batchHistory" class="batch-history" aria-live="polite"></div>
-          </details>
-
-          <select id="charts" class="hidden" aria-label="谱包难度"></select>
-          <label class="field" data-single-workflow>
-            最近项目
-            <select id="recent">
-              <option value="">打开已保存项目…</option>
-            </select>
-          </label>
-          <p class="muted compact" data-single-workflow>项目仅保存在本机，音频不会上传至云端。</p>
-        </section>
-
-        <section class="panel-timing" data-single-workflow>
-          <div class="section-title">
-            <span class="step">02</span>
-            <h2>校准拍线</h2>
-          </div>
-          <label class="field">
-            分析方式
-            <select id="analysisEngine">
-              <option value="fast_timing" selected>极速拍线（推荐）</option>
-            </select>
-          </label>
-          <p id="separationStatus" class="muted compact">检查声部分离组件…</p>
-          <button id="analyze" class="primary full" type="button">V32 极速测拍线</button>
-          <p id="fastTimingNote" class="muted compact">1–2 秒测出 BPM / Offset 与波形，测完即可在右侧直接生谱。</p>
-
-          <div class="tempo">
-            <label class="field">
-              BPM
-              <input id="bpm" type="number" min="10" max="1000" step=".001" value="120" />
-            </label>
-            <label class="field">
-              Offset / ms
-              <input id="offset" type="number" step="1" value="0" />
-            </label>
-          </div>
-
-          <div class="timing-inline-row">
-            <label class="field" title="22.5ms 与常见 Timing 工具补偿一致；填 0 使用原始音频时间，不会修改音频本身">
-              制谱提前量 / ms
-              <input id="audioShift" type="number" min="-100" max="100" step=".5" value="22.5" />
-            </label>
-            <button id="checkTiming" class="secondary timing-check-btn" type="button">检查整曲拍线</button>
-          </div>
-
-          <label class="check timing-confirm-row">
-            <input id="timingConfirmed" type="checkbox" />
-            <span id="timingConfirmText">我已试听并确认当前拍线</span>
-          </label>
-
-          <details id="timingAdvanced" class="timing-extra">
-            <summary>更多拍线工具 <span>候选 BPM、倍速/半速与粘贴参考 Timing</span></summary>
-            <div class="details-body">
-              <label class="field">
-                BPM 候选
-                <select id="tempoCandidates">
-                  <option value="">测拍线后显示候选</option>
-                </select>
-              </label>
-              <div class="tempo">
-                <button id="halfBpm" class="quiet" type="button">BPM ÷ 2</button>
-                <button id="doubleBpm" class="quiet" type="button">BPM × 2</button>
-              </div>
-              <label class="field">
-                拍内细分
-                <select id="division">
-                  <option value="4">4 等分（16 分音符）</option>
-                  <option value="8">8 等分（32 分音符）</option>
-                  <option value="16">16 等分（64 分音符）</option>
-                  <option value="3">3 等分（三连音）</option>
-                  <option value="6">6 等分（六连音）</option>
-                  <option value="12" selected>12 等分（每拍 12 格 · 推荐）</option>
-                  <option value="48">48 等分（细分网格）</option>
-                </select>
-              </label>
-              <button id="refitTiming" class="quiet full" type="button">按当前 BPM 重新估计 Offset</button>
-              <label class="field">
-                粘贴参考 Timing
-                <textarea id="referenceTiming" rows="2" placeholder="BPM: 210&#10;Offset: 91"></textarea>
-              </label>
-              <button id="applyTiming" class="secondary full" type="button">应用参考 BPM / Offset</button>
-            </div>
-          </details>
-
-          <p id="tempoNote" class="muted compact">导入歌曲后点击上方「V32 极速测拍线」，也可直接手动输入 BPM / Offset。</p>
-          <p id="timingReport" class="muted compact"></p>
-        </section>
-
-              </aside>
-
-      <article>
-        <div class="project-head">
-          <div>
-            <span class="eyebrow">WORKSPACE · 预览与导出</span>
-            <h1 id="projectTitle">开始制作你的 AI 谱面</h1>
-            <p id="projectSub">导入一首歌 → 测拍线 → 选大神谱师风格一键出谱，导出 .osz 直接拖进 osu!。</p>
-          </div>
-          <div class="keytag" id="keytag">10<span>KEYS</span></div>
-        </div>
-
-        <div class="transport">
-          <audio id="audio" controls preload="metadata"></audio>
-          <select id="voice" aria-label="试听声部" disabled>
-            <option value="mix">完整混音</option>
-            <option value="drums">鼓 / 打击</option>
-            <option value="bass">贝斯</option>
-            <option value="vocals">人声</option>
-            <option value="other">其余伴奏</option>
+    <!-- Tab 1: 单曲制谱 -->
+    <section id="tabSingle" role="tabpanel" aria-labelledby="tabBtnSingle" class="panel-stack">
+      <div class="card">
+        <div class="card-head">
+          <h2>1. 导入音源</h2>
+          <select id="recentProjects" class="select-sm" aria-label="切换最近项目">
+            <option value="">最近项目…</option>
           </select>
-          <span id="clock">00:00.000</span>
-          <label class="check"><input id="clicks" type="checkbox" />起音提示</label>
-          <label class="check"><input id="releases" type="checkbox" />LN 放键</label>
-          <label class="check"><input id="metronome" type="checkbox" />节拍器</label>
         </div>
-        <p id="audioStatus" class="message hidden" role="status"></p>
-
-        <canvas id="waveform" height="68" aria-label="音频波形，点击定位"></canvas>
-        <input id="seek" aria-label="播放位置" type="range" min="0" max="100" value="0" step=".01" />
-
-        <div class="viewbar">
-          <div class="tabs">
-            <button id="chartView" class="active" type="button">谱面预览</button>
-            <button id="evidenceView" type="button">采音证据</button>
-          </div>
-          <div class="legend">
-            <span class="dot pitch"></span>持续音 / LN
-            <span class="dot tap"></span>起音 / 短键
-          </div>
-          <label class="zoom">
-            窗口
-            <select id="window">
-              <option value="3">3 秒</option>
-              <option value="5" selected>5 秒</option>
-              <option value="8">8 秒</option>
-              <option value="12">12 秒</option>
-            </select>
+        <div class="upload-row">
+          <label class="dropzone" for="singleFileInput">
+            <input id="singleFileInput" type="file" accept=".mp3,.wav,.flac,.ogg,.m4a,.opus,.aac,.osz" hidden>
+            <strong>点击选择或拖入音频 / .osz 音源包</strong>
+            <span class="hint">支持 MP3/WAV/FLAC/OGG/M4A/OPUS；导入 .osz 仅提取音频、封面与精准红线（BPM/Offset），不转键</span>
           </label>
         </div>
+        <div id="singleSongBar" class="song-bar hidden">
+          <div class="song-meta">
+            <strong id="singleSongTitle">未选择歌曲</strong>
+            <span id="singleSongArtist" class="muted"></span>
+            <span id="singleTimingBadge" class="pill pill-accent">BPM —</span>
+          </div>
+          <audio id="audioPlayer" controls preload="metadata" class="audio-player"></audio>
+        </div>
+      </div>
 
-        <div class="stage">
-          <canvas id="roll" aria-label="轨道与音符预览"></canvas>
-          <div id="emptyState">
-            <div class="empty-card">
-              <div class="empty-lines">▎▏▎▎▏▎▏▎▎▏</div>
-              <h3 id="emptyTitle">三步做出可玩的 6–10K 谱面</h3>
-              <p id="emptyDesc">导入 MP3 / WAV / FLAC 音频，1 秒测出拍线，选一位大神谱师风格即可一键出谱。</p>
-              <div class="empty-pills">
-                <span>① 选歌导入</span>
-                <span>② 极速测拍</span>
-                <span>③ 选风格出谱</span>
-              </div>
-              <div class="empty-actions">
-                <button id="emptyPickBtn" class="primary" type="button">选择歌曲文件开始</button>
-              </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>2. 创作意图</h2>
+          <span class="hint">默认交由 AI 自适应自由发挥</span>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label>目标键数（可多选同包导出）</label>
+            <div id="singleKeyChips" class="chip-group" role="group" aria-label="目标键数">
+              <button type="button" class="chip" data-key="6">6K</button>
+              <button type="button" class="chip active" data-key="7">7K</button>
+              <button type="button" class="chip" data-key="8">8K</button>
+              <button type="button" class="chip" data-key="9">9K</button>
+              <button type="button" class="chip" data-key="10">10K</button>
             </div>
           </div>
-        </div>
-        <p id="gridReport" class="muted compact"></p>
-        <div id="inspector" class="inspector">
-          生成后点击轨道中的音符可查看时间与来源；播放时音符会随音乐向下经过判定线。
-        </div>
 
-        <div class="metrics" id="metrics">
-          <div><strong>—</strong><small>物件总数</small></div>
-          <div><strong>—</strong><small>LN 占比</small></div>
-          <div><strong>—</strong><small>最大同时 LN</small></div>
-          <div><strong>—</strong><small>最长 LN</small></div>
-        </div>
-
-        <div class="versions">
-          <label class="field">
-            候选版本（保留最近 8 版）
-            <select id="variants">
-              <option>尚未生成</option>
+          <div class="field">
+            <label for="singleStylePreset">风格方向</label>
+            <select id="singleStylePreset">
+              <option value="ai_auto" selected>AI 自适应自由发挥</option>
+              <option value="vocal_release">华语放手</option>
+              <option value="pop_narrative">流行叙事</option>
+              <option value="rhythm_percussive">节奏踩鼓</option>
+              <option value="balanced">综合平衡</option>
             </select>
-          </label>
-          <div class="exports">
-            <a id="exportOsz" class="button primary disabled">下载 .osz</a>
-            <a id="exportOsu" class="button secondary disabled">.osu</a>
-            <a id="exportJson" class="button subtle disabled">分析 JSON</a>
+          </div>
+
+          <div class="field">
+            <label for="singleDifficulty">目标星数（留空自动）</label>
+            <input id="singleDifficulty" type="number" min="0" max="15" step="0.1" placeholder="自动 (如 5.5)">
+          </div>
+
+          <div class="field">
+            <label for="singleDrawCount">抽卡版数</label>
+            <select id="singleDrawCount">
+              <option value="1" selected>1 版</option>
+              <option value="2">2 版同包对比</option>
+              <option value="3">3 版同包对比</option>
+              <option value="4">4 版同包对比</option>
+            </select>
           </div>
         </div>
-        <p id="candidateDraftStatus" class="candidate-draft-status hidden" role="status"></p>
-        <p id="candidateLora" class="muted compact hidden"></p>
 
-        <div class="job hidden" id="job">
-          <div>
-            <span class="spinner"></span>
-            <span id="jobText">正在处理…</span>
-            <button id="cancel" class="quiet" type="button">取消</button>
-          </div>
-          <progress id="progress" max="100" value="0"></progress>
-        </div>
-        <div id="message" role="status" class="message">
-          准备就绪。导入一首歌，或打开「新手指南」查看各位大神谱师风格特色。
+        <div class="field">
+          <label for="singleDirectorPrompt">一句话给 AI 谱师的要求（可选）</label>
+          <input id="singleDirectorPrompt" type="text" maxlength="600" placeholder="例如：主歌克制留白，副歌层次拉开，尾段放手舒展">
         </div>
 
-        <p class="tools-divider">进阶试听、校对与精修工具（可选，新手可跳过）</p>
-
-        <details id="fallingPreviewPanel" class="falling-preview">
-          <summary>竖屏下落预览 <span>跟随原音频实时试看</span></summary>
-          <div id="chartPreviewHost"></div>
-        </details>
-
-        <div data-single-workflow>
-          <details id="metadataEditor" class="advanced-settings hidden">
-            <summary>导出 Metadata <span>曲名、歌手、谱师名、OD 与 HP</span></summary>
-            <form id="metadataForm">
-              <fieldset id="metadataFields" class="metadata-fields" disabled>
-                <label class="field">Title<input name="title" maxlength="200" /></label>
-                <label class="field">TitleUnicode<input name="title_unicode" maxlength="200" /></label>
-                <label class="field">Artist<input name="artist" maxlength="200" /></label>
-                <label class="field">ArtistUnicode<input name="artist_unicode" maxlength="200" /></label>
-                <label class="field">Creator<input name="creator" maxlength="64" /></label>
-                <label class="field">Version<input name="version" maxlength="120" /></label>
-                <label class="field">Source<input name="source" maxlength="200" /></label>
-                <label class="field">背景图文件名<input name="background" maxlength="200" /></label>
-                <label class="field metadata-tags">Tags<input name="tags" maxlength="500" /></label>
-                <label class="field">OD<input name="od" type="number" min="0" max="10" step="any" placeholder="自动" /></label>
-                <label class="field">HP<input name="hp" type="number" min="0" max="10" step="any" placeholder="自动" /></label>
-              </fieldset>
-              <div class="metadata-actions">
-                <button id="metadataSave" class="primary" type="submit" disabled>保存 Metadata</button>
-                <button id="metadataEnrich" class="secondary" type="button" title="发送曲名和歌手以查询公开曲目信息" disabled>联网补全译名与标签</button>
-              </div>
-            </form>
-          </details>
-        </div>
-
-        <details class="audition-panel">
-          <summary>对音实验室 <span>同一音轨内比较拍线、起音和放键</span></summary>
-          <div class="audition-body">
-            <p class="muted">将音乐和提示音混成同一段音频，避免界面刷新影响对音。高音为起点，低音为 LN 尾端。</p>
-            <div class="audition-controls">
-              <label class="field">起点 / 秒<input id="auditionStart" type="number" min="0" step=".1" value="0" /></label>
-              <label class="field">片段长度 / 秒<select id="auditionLength">
-                <option value="8">8 秒</option>
-                <option value="12" selected>12 秒</option>
-                <option value="20">20 秒</option>
-              </select></label>
-              <button id="auditionHere" class="quiet" type="button">取当前播放位置</button>
+        <details class="fold">
+          <summary>手动微调 BPM / Offset 与导出信息</summary>
+          <div class="fold-body form-grid">
+            <div class="field">
+              <label for="singleBpmInput">BPM</label>
+              <input id="singleBpmInput" type="number" min="10" max="1000" step="0.01" placeholder="自动">
             </div>
-            <div class="audition-controls">
-              <button id="auditionA" class="secondary" type="button">试听当前拍线 A</button>
-              <label class="field">对照 B 的 Offset / ms<input id="auditionOffset" type="number" step="1" value="0" /></label>
-              <button id="auditionB" class="secondary" type="button">试听对照拍线 B</button>
-              <button id="auditionApply" class="quiet" type="button">采用 B 的 Offset</button>
+            <div class="field">
+              <label for="singleOffsetInput">Offset (ms)</label>
+              <input id="singleOffsetInput" type="number" min="-600000" max="600000" step="0.5" placeholder="自动">
             </div>
-            <div class="audition-controls">
-              <button id="auditionChart" class="secondary" type="button">试听谱面起止</button>
-              <button id="auditionEvidence" class="quiet" type="button">试听原始采音</button>
-              <label class="check"><input id="auditionLoop" type="checkbox" checked />循环片段</label>
+            <div class="field field-actions">
+              <button id="saveTimingBtn" type="button" class="btn btn-ghost">保存拍线</button>
+              <button id="resetTimingBtn" type="button" class="btn btn-ghost">恢复自动</button>
             </div>
-            <audio id="auditionAudio" controls preload="none"></audio>
-            <p id="auditionNote" class="muted">先分析音频；试听不会修改候选谱面。</p>
+            <div class="field">
+              <label for="metaTitleInput">曲名 Title</label>
+              <input id="metaTitleInput" type="text" maxlength="200" placeholder="自动读取">
+            </div>
+            <div class="field">
+              <label for="metaArtistInput">艺术家 Artist</label>
+              <input id="metaArtistInput" type="text" maxlength="200" placeholder="自动读取">
+            </div>
+            <div class="field">
+              <label for="metaCreatorInput">谱师 Creator</label>
+              <input id="metaCreatorInput" type="text" maxlength="64" placeholder="ManiaLab">
+            </div>
           </div>
         </details>
 
-        <details id="waveDetailPanel" class="wave-detail">
-          <summary>波形对音 <span>放大起音，逐毫秒检查拍线</span></summary>
-          <div class="audition-controls">
-            <button id="waveHere" class="secondary" type="button">查看当前播放位置</button>
-            <button id="waveNote" class="quiet" type="button">查看选中的音符</button>
-            <button id="waveTail" class="quiet" type="button">查看 LN 尾端</button>
-            <label class="field">窗口<select id="waveSpan">
-              <option value="250">250 ms</option>
-              <option value="500">500 ms</option>
-              <option value="1000">1 秒</option>
-              <option value="2000" selected>2 秒</option>
-              <option value="4000">4 秒</option>
-            </select></label>
-          </div>
-          <canvas id="waveDetail" aria-label="放大的原始声部波形，点击选择时间" height="200"></canvas>
-          <div class="audition-controls">
-            <button id="wavePrev" class="quiet" type="button">← 上一段</button>
-            <button id="waveNext" class="quiet" type="button">下一段 →</button>
-            <label class="field">选中位置 / ms<input id="waveCursor" type="number" min="0" step="1" value="0" /></label>
-            <button id="waveAlign" class="secondary" type="button">把最近细分线对齐此处</button>
-          </div>
-          <label class="check"><input id="waveClock" type="checkbox" checked />按制谱提前量显示波形（原始采样不变）</label>
-          <p id="waveDetailInfo" class="muted">先分析音频，再查看当前位置。橙色为原始起音，白色为谱面起点，绿色虚线为 LN 尾端。</p>
-        </details>
+        <div class="action-bar">
+          <button id="singleGenerateBtn" type="button" class="btn btn-primary" disabled>开始生谱</button>
+          <button id="singleCancelBtn" type="button" class="btn btn-danger hidden">取消</button>
+          <span id="singleJobText" class="muted">请先导入音频或 .osz 音源包</span>
+        </div>
+        <div id="singleProgressWrap" class="progress-wrap hidden">
+          <div id="singleProgressBar" class="progress-bar"></div>
+        </div>
+      </div>
 
-        <details id="noteEditor" class="review-panel">
-          <summary>修正音符 <span>改起止、轨道或增删 · 保存为新候选</span></summary>
-          <p id="editorInfo" class="muted">在谱面预览中选中一个音符。音频生成模式的起止自动落到当前候选的拍线；严格重定轨只允许换轨。</p>
-          <div class="audition-controls">
-            <label class="field">起点 / ms<input id="editStart" type="number" min="0" step="1" value="0" /></label>
-            <label class="field">尾端 / ms<input id="editEnd" type="number" min="0" step="1" value="0" /></label>
-            <label class="field">轨道（从 1 开始）<input id="editLane" type="number" min="1" max="10" step="1" value="1" /></label>
+      <div id="singleResultCard" class="card hidden">
+        <div class="card-head">
+          <h2>3. 生成结果与《谱师创作笔记》</h2>
+          <div class="result-actions">
+            <button id="singleRerollBtn" type="button" class="btn btn-ghost">换个思路再抽一版</button>
+            <button id="singleDownloadOszBtn" type="button" class="btn btn-primary">下载 .osz</button>
           </div>
-          <div class="audition-controls">
-            <button id="editWaveStart" class="quiet" type="button">波形选点 → 起点</button>
-            <button id="editWaveEnd" class="quiet" type="button">波形选点 → 尾端</button>
-            <button id="editTap" class="quiet" type="button">设为短键</button>
-          </div>
-          <div class="audition-controls">
-            <button id="editSave" class="secondary" type="button">保存选中音符</button>
-            <button id="editDelete" class="quiet" type="button">删除选中音符</button>
-            <button id="editAdd" class="quiet" type="button">按这些值新增音符</button>
-          </div>
-          <p class="muted compact">同轨重叠会被拒绝；可从候选列表返回上一版。</p>
-        </details>
+        </div>
+        <div id="singleVariantList" class="chip-group"></div>
+        <div id="singleStatsRow" class="stats-row"></div>
+        <div class="notes-panel">
+          <h3>谱师创作笔记（点击时间戳跳转试听）</h3>
+          <div id="singleCreationNotes" class="notes-list"></div>
+        </div>
+      </div>
+    </section>
 
-        <details id="lnDesignPanel" class="review-panel">
-          <summary>实际 LN 键型 <span>查看放手、Hybrid 与反键分布</span></summary>
-          <p id="lnDesignSummary" class="muted">生成后显示 LN 占轨时长、Hybrid 配合和反键接续。</p>
-          <div id="lnDesignMetrics" class="ln-metrics"></div>
-          <p id="lnDensityInfo" class="muted compact">LN 占轨密度：每柱约 15 秒，点击定位。</p>
-          <div id="lnDensity" aria-label="全曲 LN 占轨密度"></div>
-          <label class="field">定位检查<select id="lnEventFilter">
-            <option value="split_release_hands">部分放手，其余轨继续长按</option>
-            <option value="release_only_rows">独立放手时刻</option>
-            <option value="release_press_hands">同手同时按下与放手</option>
-            <option value="near_release_press_hands">同手附近的异步按下与放手</option>
-            <option value="same_hand_hybrid_taps">同手 Hybrid</option>
-            <option value="inverse_heads">反键：LN 接 LN</option>
-            <option value="reverse_shield_heads">尾接短键 / Reverse shield</option>
-            <option value="shield_heads">短键接 LN / Shield</option>
-            <option value="tight_repress_heads">短放键间隔</option>
-          </select></label>
-          <div id="lnDesignEvents"></div>
-        </details>
+    <!-- Tab 2: 批量抽卡出包 -->
+    <section id="tabBatch" role="tabpanel" aria-labelledby="tabBtnBatch" class="panel-stack hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2>批量导入（支持多曲各出一版 / 单曲连抽多版同包对比）</h2>
+          <span id="batchCountLabel" class="hint">已加入 0 首（最多 20 首）</span>
+        </div>
+        <label class="dropzone" for="batchFileInput">
+          <input id="batchFileInput" type="file" multiple accept=".mp3,.wav,.flac,.ogg,.m4a,.opus,.aac,.osz" hidden>
+          <strong>点击选择多首音频或 .osz 音源包</strong>
+          <span class="hint">不同风格/BPM 的歌曲可直接在下方表格里逐首独立覆盖预设、星数、版数与提示词</span>
+        </label>
+      </div>
 
-        <details class="review-panel">
-          <summary>谱面检查 <span>声部取舍与需要回听的位置</span></summary>
-          <p id="reviewSummary" class="muted">生成后显示声部取舍、长条和需要回听的位置。</p>
-          <table>
+      <div class="card">
+        <div class="card-head">
+          <h2>全局默认策略（单曲未覆盖时生效）</h2>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="batchDefaultKeys">默认键数</label>
+            <select id="batchDefaultKeys">
+              <option value="6">6K</option>
+              <option value="7" selected>7K</option>
+              <option value="8">8K</option>
+              <option value="9">9K</option>
+              <option value="10">10K</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="batchDefaultStyle">默认风格</label>
+            <select id="batchDefaultStyle">
+              <option value="ai_auto" selected>AI 自适应自由发挥</option>
+              <option value="vocal_release">华语放手</option>
+              <option value="pop_narrative">流行叙事</option>
+              <option value="rhythm_percussive">节奏踩鼓</option>
+              <option value="balanced">综合平衡</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="batchDefaultDifficulty">默认星数</label>
+            <input id="batchDefaultDifficulty" type="number" min="0" max="15" step="0.1" value="5.5">
+          </div>
+          <div class="field">
+            <label for="batchDefaultDrawCount">默认每首版数</label>
+            <select id="batchDefaultDrawCount">
+              <option value="1" selected>1 版</option>
+              <option value="2">2 版</option>
+              <option value="3">3 版</option>
+              <option value="4">4 版</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="batchDefaultPrompt">全局默认一句话要求（可选）</label>
+          <input id="batchDefaultPrompt" type="text" maxlength="600" placeholder="未给单曲写专属要求时将沿用此句">
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>歌曲列表与单曲覆盖</h2>
+          <div class="result-actions">
+            <button id="batchRunBtn" type="button" class="btn btn-primary" disabled>开始批量抽卡</button>
+            <button id="batchResumeBtn" type="button" class="btn btn-ghost hidden">续跑未完成</button>
+            <button id="batchExportZipBtn" type="button" class="btn btn-ghost" disabled>导出合集 ZIP</button>
+            <button id="batchExportPackBtn" type="button" class="btn btn-ghost" disabled>导出合并总包 .osz</button>
+          </div>
+        </div>
+        <div id="batchStatusText" class="hint">尚未导入歌曲</div>
+        <div class="table-wrap">
+          <table id="batchSongTable" class="song-table">
             <thead>
               <tr>
-                <th>声部</th>
-                <th>物件</th>
-                <th>LN</th>
-                <th>最长 LN</th>
+                <th>曲目</th>
+                <th>缓存 / BPM</th>
+                <th>单曲风格</th>
+                <th>单曲星数</th>
+                <th>版数</th>
+                <th>状态</th>
+                <th>操作</th>
               </tr>
             </thead>
-            <tbody id="reviewVoices"></tbody>
+            <tbody id="batchSongRows">
+              <tr class="empty-row"><td colspan="7">请先导入至少 1 首音频或 .osz 音源包</td></tr>
+            </tbody>
           </table>
-          <div id="reviewEvents"></div>
-        </details>
+        </div>
+      </div>
+    </section>
+  </main>
 
-        <details class="advanced">
-          <summary>局部重写 <span>仅传统 CPU 引擎 · 保留范围外音符</span></summary>
-          <div class="region">
-            <label class="field">起点 / 秒<input id="regionStart" type="number" min="0" value="0" step=".1" /></label>
-            <label class="field">终点 / 秒<input id="regionEnd" type="number" min="0" value="15" step=".1" /></label>
-            <button id="regenerate" class="secondary" type="button">重写这一段</button>
-          </div>
-          <p class="muted">按起音时间划定范围；从范围外延续进来的 LN 保持原样。</p>
-        </details>
-      </article>
+  <!-- 设置抽屉 -->
+  <div id="settingsBackdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="settingsDrawer" class="drawer hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="drawer-head">
+      <h2 id="settingsTitle">Agent 与引擎设置</h2>
+      <button id="closeSettingsBtn" type="button" class="btn btn-ghost" aria-label="关闭设置">关闭</button>
+    </div>
+    <div class="drawer-body">
+      <h3>LLM 谱师导演（通用 OpenAI 兼容 API）</h3>
+      <div class="field">
+        <label for="settingProvider">服务商快捷预设</label>
+        <select id="settingProvider">
+          <option value="deepseek">DeepSeek</option>
+          <option value="siliconflow">SiliconFlow</option>
+          <option value="openrouter">OpenRouter</option>
+          <option value="ollama">本地 Ollama</option>
+          <option value="custom">自定义 OpenAI 兼容</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="settingBaseUrl">Base URL</label>
+        <input id="settingBaseUrl" type="url" placeholder="https://api.deepseek.com/v1">
+      </div>
+      <div class="field">
+        <label for="settingModel">Model</label>
+        <input id="settingModel" type="text" placeholder="deepseek-chat">
+      </div>
+      <div class="field">
+        <label for="settingApiKey">API Key（仅存本机，绝不写入 Git 或 .osz）</label>
+        <div class="inline-row">
+          <input id="settingApiKey" type="password" autocomplete="off" placeholder="留空则保持已保存密钥">
+          <button id="clearApiKeyBtn" type="button" class="btn btn-ghost">清除</button>
+        </div>
+        <span id="settingApiKeyStatus" class="hint">未配置（将自动使用本地规则回退）</span>
+      </div>
 
-      <aside class="right" data-single-workflow>
-        <section>
-          <div class="section-title">
-            <span class="step">03</span>
-            <h2>风格与生谱 · V32</h2>
-          </div>
+      <h3>5 轨声源分离引擎（RTX 4050 6 GB 目标）</h3>
+      <div class="field">
+        <label for="settingStemEngine">默认分轨档位</label>
+        <select id="settingStemEngine">
+          <option value="bs_roformer_sw">BS-Roformer-SW（6 轨高质，钢琴/吉他更干净）</option>
+          <option value="htdemucs_6s">HTDemucs-6s（极速回退，显存更低）</option>
+        </select>
+      </div>
 
-          <div class="core-keys-box">
-            <div class="field-head">
-              <span class="field-label">目标键数</span>
-              <span class="field-sub">点击切换当前键数</span>
-            </div>
-            <div class="key-buttons" id="keys">
-              <button type="button" data-key="6">6K</button>
-              <button type="button" data-key="7">7K</button>
-              <button type="button" data-key="8">8K</button>
-              <button type="button" data-key="9">9K</button>
-              <button type="button" data-key="10" class="active">10K</button>
-            </div>
-            <fieldset id="singleKeysetPicker" class="keyset-picker">
-              <legend>多键数同时导出（可多选，例如同时出 7K + 10K）</legend>
-              <label><input type="checkbox" name="singleKeyset" value="6" />6K</label>
-              <label><input type="checkbox" name="singleKeyset" value="7" />7K</label>
-              <label><input type="checkbox" name="singleKeyset" value="8" />8K</label>
-              <label><input type="checkbox" name="singleKeyset" value="9" />9K</label>
-              <label><input type="checkbox" name="singleKeyset" value="10" checked />10K</label>
-            </fieldset>
-            <button id="exportMultiOsz" class="secondary full hidden" type="button" disabled>导出本次多难度谱集（.osz）</button>
-          </div>
-
-          <div class="compact-pair">
-            <label class="field">
-              任务模式
-              <select id="mode">
-                <option value="audio">从音频 AI 出谱</option>
-                <option value="remap">已有谱严格转键</option>
-              </select>
-            </label>
-            <label class="field">
-              键型布局
-              <select id="keyLayout">
-                <option value="10k_5_5" selected>10K · 5+5 标准</option>
-              </select>
-            </label>
-          </div>
-
-          <div id="musical">
-            <label class="field">
-              生成方式
-              <select id="singleEngine">
-                <optgroup label="V32 神经制谱">
-                  <option value="v32-mini" selected>V32-mini · 快速轻量</option>
-                  <option value="v32">V32 旗舰版 · 谱师风格最佳</option>
-                </optgroup>
-                <optgroup label="本地 CPU 制谱">
-                  <option value="sculptural">全曲构型 · 华语放手 / 高难</option>
-                </optgroup>
-              </select>
-            </label>
-            <label id="singlePresetField" class="field">
-              曲风预设
-              <select id="preset">
-                <option value="rice_stream">切指偏米 · 短键与自然长条</option>
-                <option value="rice_jack">叠键偏米 · 重音与和弦</option>
-                <option value="hybrid_adaptive" selected>综合随歌 · 平衡短键与长条</option>
-                <option value="ln_focus">精致 LN · 长条与放手</option>
-                <option value="torosu_remap">已有谱 Torosu 改造</option>
-                <option value="custom">自定义</option>
-              </select>
-            </label>
-            <p id="singlePresetSummary" class="preset-summary" aria-live="polite">综合随歌：按歌曲配器平衡短键与长条。</p>
-            <div class="batch-options single-metadata">
-              <label class="field">谱师名<input id="singleScribe" type="text" maxlength="64" value="zhyzx35607" /></label>
-              <label class="field">版本后缀<input id="singleVersionSuffix" type="text" maxlength="48" placeholder="可选" /></label>
-            </div>
-            <label id="singleDifficultyField" class="field">目标难度 / 星
-              <input id="v32Difficulty" type="number" min="0" max="15" step=".1" value="5.5" />
-            </label>
-          </div>
-
-          <div id="strictHint" class="strict hidden">
-            严格保时转键：保持原谱所有起止时间、LN 类型、音效和变速，仅重新分配轨道。
-          </div>
-
-          <div id="sculpturalControls" class="sculptural-controls hidden">
-            <h3>全曲构型作谱</h3>
-            <p class="muted compact">这条路线使用完整采音，不经过 V32。选择风格后，点击下方唯一的「生成」按钮即可按所选风格出谱。</p>
-            <label class="field">构型风格
-              <select id="sculpturalStyle">
-                <option value="auto" selected>自动适配 · 按难度与音乐结构选择</option>
-                <option value="legato_release">华语连绵放手 · 长条与接力</option>
-                <option value="ranked_peak">高难撑星配置 · 强节奏与密度</option>
-              </select>
-            </label>
-          </div>
-
-          <details id="v32Panel" class="v32-panel" open>
-            <summary>V32 谱师风格与难度 <span>推荐默认即可出好谱</span></summary>
-            <button id="v32Install" class="secondary full hidden" type="button" disabled>准备 V32 运行环境</button>
-            <label id="v32MirrorOption" class="check v32-mirror-option hidden">
-              <input id="v32UseMirrors" type="checkbox" />
-              使用国内镜像加速（南大 CUDA / 阿里云依赖）
-            </label>
-
-            <div id="v32PanelControls">
-              <div class="v32-options core-v32-row">
-                <label class="range-field">
-                  LN 比例 <output id="v32HoldRatioOut">55%</output>
-                  <input id="v32HoldRatio" type="range" min="0" max=".85" step=".05" value=".55" />
-                </label>
-              </div>
-              <label class="field v32-native-controls">V32 编排风格
-                <select id="v32PatternComposerMode">
-                  <option value="ranked_composer" selected>分段动态起伏 · 推荐</option>
-                  <option value="release_composer">放手协调强化</option>
-                  <option value="tourney_release">赛图放手协调 · 全曲融合（2–4★）</option>
-                  <option value="sculptural_legato">V32 听音 + 构型重排（华语放手）</option>
-                  <option value="sculptural_peak">V32 听音 + 构型重排（高难构型）</option>
-                </select>
-              </label>
-              <p id="v32ComposerHint" class="muted compact v32-native-controls">V32 保留原生排键，并按音乐段落调整难度与编排。</p>
-
-              <p id="v32TimingHint" class="muted compact hidden" role="status">自动 Timing 未通过稳定性检查；校准 BPM / Offset，或勾选下方确认后再生成。</p>
-
-              <details id="v32AdvancedControls" class="pro-drawer">
-                <summary>高级参数与微调 <span>默认已调优防漏音与放手</span></summary>
-                <div class="details-body">
-                  <details class="advanced-group" open>
-                    <summary>模型与转键</summary>
-                    <div class="advanced-group-body">
-                  <div class="v32-options">
-                    <label class="field">模型版本<select id="v32Model">
-                      <option value="v32-mini" selected>V32-mini 快速版</option>
-                      <option value="v32">V32 旗舰版</option>
-                    </select></label>
-                    <label class="field">生成路线<select id="v32Strategy">
-                      <option value="7k_to_torosu" selected>7K → 目标键数</option>
-                      <option value="native">原生目标键数</option>
-                    </select></label>
-                    <label class="field">Torosu 密度<select id="v32Density">
-                      <option value="dense" selected>dense</option>
-                      <option value="none">不调整</option>
-                      <option value="more-dense">more-dense</option>
-                    </select></label>
-                    <label class="field">CFG 引导强度<input id="v32CfgScale" type="number" min="0.5" max="3" step=".1" value="1.0" /></label>
-                  </div>
-                  <div class="v32-native-controls mapper-style-block">
-                    <label class="field">谱师风格（可选）
-                      <select id="v32MapperStyle">
-                        <option value="auto" selected>智能自动 · 跟随预设与曲风</option>
-                        <option value="mochineko">Mochineko · 公式标杆</option>
-                        <option value="syrion">Syrion- · 进阶放手（高协调 LN）</option>
-                        <option value="irone_osu">Irone OSU · 灵动多变（7K / 10K）</option>
-                        <option value="carpihat">Carpihat · 极致对称（高密 LN）</option>
-                      </select>
-                    </label>
-                    <div id="v32MapperCard" class="mapper-card" aria-live="polite"></div>
-                  </div>
-                    </div>
-                  </details>
-
-                  <details class="advanced-group" open>
-                    <summary>测拍与采音增强</summary>
-                    <div class="advanced-group-body">
-                  <label class="field v32-native-controls">测拍来源<select id="v32TimingSource" aria-describedby="v32TimingHint">
-                    <option value="local_timing" selected>本地 Timing（当前 BPM / Offset）</option>
-                    <option value="v32_super">V32 超级测拍（高精度，较慢）</option>
-                  </select></label>
-
-                  <div class="batch-options v32-native-controls">
-                    <label class="range-field">防漏音积极度 <output id="v32TimeshiftBiasOut">+0.4</output>
-                      <input id="v32TimeshiftBias" type="range" min="-0.5" max="1.5" step="0.1" value="0.4" />
-                    </label>
-                    <label class="field">人声凸显喂耳<select id="v32VocalBoostMode">
-                      <option value="off">关闭</option>
-                      <option value="dsp">轻量 DSP</option>
-                      <option value="demucs" selected>Demucs 分离重混 · 推荐</option>
-                    </select></label>
-                    <label class="check wide-check"><input id="v32VocalGapFill" type="checkbox" checked />双路人声补洞与高能断片自救</label>
-                  </div>
-
-                  <div class="batch-options v32-native-controls">
-                    <label class="check wide-check"><input id="v32AutoKiai" type="checkbox" checked />按副歌结构自动添加 Kiai 绿线</label>
-                  </div>
-                    </div>
-                  </details>
-
-                  <details class="advanced-group" open>
-                    <summary>原生键型与后处理</summary>
-                    <div class="advanced-group-body">
-                  <div class="v32-options v32-native-controls">
-                    <label class="field">原生键型<select id="v32KeyStyle">
-                      <option value="auto" selected>跟随预设</option>
-                      <option value="ln_release">放手 · LN Release</option>
-                      <option value="ln_coordination">协调 · LN Coordination</option>
-                      <option value="ln_density">密度 · LN Density</option>
-                      <option value="ln_mixed">混合 LN</option>
-                      <option value="chordjack">叠键 · Chordjack</option>
-                      <option value="speedjack">高速叠 · Speedjack</option>
-                      <option value="jumpstream">跳切 · Jumpstream</option>
-                      <option value="handstream">手切 · Handstream</option>
-                      <option value="chordstream">多押切 · Chordstream</option>
-                      <option value="generic_hybrid">综合混合</option>
-                      <option value="technical_hybrid">技术混合</option>
-                    </select></label>
-                    <label class="check"><input id="v32PositiveRepetition" type="checkbox" />反复记忆点</label>
-                    <label class="check"><input id="v32PositiveClean" type="checkbox" />干净清爽</label>
-                    <label class="check"><input id="v32PositiveProgression" type="checkbox" />段落递进</label>
-                    <label class="check"><input id="v32Symmetrical" type="checkbox" />对称配置</label>
-                    <label class="check wide-check"><input id="v32SafetyFilters" type="checkbox" />屏蔽杂乱、混乱与非 FLN 反键</label>
-                  </div>
-
-                  <label class="range-field">轨道温度 <output id="v32TemperatureOut">1.0</output>
-                    <input id="v32Temperature" type="range" min=".1" max="2" step=".1" value="1" />
-                  </label>
-                  <label class="field">LN 形态<select id="v32LnMode">
-                    <option value="keep">保留原 LN</option>
-                    <option value="fln">FLN</option>
-                    <option value="short_ln">Short-LN</option>
-                  </select></label>
-
-                  <div class="batch-options v32-post-options">
-                    <label class="field">减胶囊<select id="antiCapsuleMode">
-                      <option value="off" selected>关闭</option>
-                      <option value="moderate">适度分散</option>
-                      <option value="strong">强力分散</option>
-                    </select></label>
-                    <label class="field">全曲记忆点<select id="motifMode">
-                      <option value="off" selected>关闭</option>
-                      <option value="mirror">复用与镜像 · 推荐</option>
-                      <option value="repeat">严格复用</option>
-                    </select></label>
-                  </div>
-
-                  <label class="check wide-check-block"><input id="leakRadar" type="checkbox" />在疑似漏音处添加编辑器书签</label>
-                  <label class="check v32-native-controls wide-check-block"><input id="starLockEnabled" type="checkbox" />自动锁星：偏差超过 ±1★ 或 LN 比例 ±25% 时补跑一次</label>
-                  <label class="check v32-native-controls wide-check-block"><input id="paragraphGuardEnabled" type="checkbox" />温和段落护栏：检测前奏密度倒挂，微调不超过 ±0.5★</label>
-                    </div>
-                  </details>
-
-                  <details id="singleLoraAdvanced" class="lora-advanced">
-                    <summary>实验性 LoRA（默认关闭，推荐纯旗舰底座）</summary>
-                    <div class="details-body">
-                      <label class="field">本机 LoRA<select id="v32LoraSelect"><option value="">不挂载 LoRA</option></select></label>
-                      <label class="field">自定义 LoRA 路径（可选）<input id="v32LoraPath" type="text" autocomplete="off" placeholder="可留空，或填训练好的 adapter 目录" /></label>
-                      <div class="lora-actions"><button id="verifySingleLora" class="quiet" type="button">验证底座</button><button id="refreshLoras" class="quiet" type="button">刷新列表</button></div>
-                      <p id="loraEffectiveStatus" class="muted compact" aria-live="polite">本次未使用 LoRA</p>
-                      <label class="check hidden"><input id="v32ForceLoraDescriptors" type="checkbox" />强制向 LoRA 注入已选标签</label>
-                      <p id="v32LoraDescriptorHint" class="muted compact hidden">LoRA 默认不注入已选标签或年份；勾选后才注入已选标签。</p>
-                    </div>
-                  </details>
-                </div>
-              </details>
-            </div>
-            <p id="v32Status" class="v32-status" role="status">检查 V32 引擎状态…</p>
-          </details>
-
-          <button id="generate" class="secondary full" type="button" disabled>
-            生成候选谱面 <span>↗</span>
-          </button>
-          <button id="another" class="quiet full" type="button" disabled>换一个随机布局 · 新种子</button>
-
-          <hr />
-          <details class="advanced-settings">
-            <summary>传统定轨与 LN 偏好 <span>仅传统 CPU 引擎 / 转键生效</span></summary>
-            <label class="field">定轨方式<select id="layoutEngine">
-              <option value="beam">连续键型搜索</option>
-              <option value="torosu">Torosu 键型引擎</option>
-              <option value="classic">alpha.3 多次逐排分配</option>
-            </select></label>
-            <label class="check"><input id="torosuKeepJacks" type="checkbox" checked />保留重复叠键</label>
-            <label class="field">Torosu 密度<select id="torosuLegacyDensity">
-              <option value="none">保持原密度</option>
-              <option value="dense">dense</option>
-              <option value="more-dense">more-dense</option>
-              <option value="full">full</option>
-            </select></label>
-            <label class="field">Torosu LN 形态<select id="torosuLnMode">
-              <option value="keep">保留原 LN</option>
-              <option value="fln">FLN</option>
-              <option value="short_ln">Short-LN</option>
-            </select></label>
-            <details class="ln-preferences">
-              <summary>LN 键型设计 <span>固定起止，只调整配合方式</span></summary>
-              <label class="field">键型起步方案<select id="lnPreset">
-                <option value="balanced">均衡配合</option>
-                <option value="release">放手清晰</option>
-                <option value="hybrid">同手 Hybrid</option>
-                <option value="inverse">反键接续</option>
-                <option value="custom">自定义</option>
-              </select></label>
-              <label class="range-field">同手协调倾向 <output id="ln_coordinationOut"></output>
-                <input id="ln_coordination" type="range" min="0" max="1" step=".05" value=".35" />
-              </label>
-              <p class="muted compact">低值偏向一手长按、另一手打短键；高值偏向同手长按中配合短键。</p>
-              <label class="range-field">放手分离 <output id="ln_releaseOut"></output>
-                <input id="ln_release" type="range" min="0" max="1" step=".05" value=".65" />
-              </label>
-              <p class="muted compact">降低同手相近但不同步的放手负担。不会移动音尾。</p>
-              <label class="range-field">反键接续倾向 <output id="ln_inverseOut"></output>
-                <input id="ln_inverse" type="range" min="0" max="1" step=".05" value="0" />
-              </label>
-              <p id="lnDesignHint" class="muted compact">仅在已有 LN 尾端与下一起音接近时偏好同轨接续。</p>
-            </details>
-            <label class="range-field">人类键型参考 <output id="pattern_priorOut"></output>
-              <input id="pattern_prior" type="range" min="0" max="1" step=".05" value=".35" />
-            </label>
-            <p id="priorStatus" class="muted compact">正在检查键型先验…</p>
-            <label class="range-field">音高与轨道连贯 <output id="pitch_followOut"></output>
-              <input id="pitch_follow" type="range" min="0" max="1" step=".05" value=".55" />
-            </label>
-            <label class="range-field">双手负担均衡 <output id="balanceOut"></output>
-              <input id="balance" type="range" min="0" max="1" step=".05" value=".8" />
-            </label>
-            <label class="range-field">避免短间隔同轨 <output id="jack_avoidOut"></output>
-              <input id="jack_avoid" type="range" min="0" max="1" step=".05" value=".8" />
-            </label>
-            <label class="range-field">放键间隔偏好 / ms <output id="release_gapOut"></output>
-              <input id="release_gap" type="range" min="0" max="250" step="5" value="55" />
-            </label>
-            <p class="muted compact">定轨中的手感参数是偏好；保时模式不会改动原谱。</p>
-            <label class="field">随机种子<input id="seed" type="number" min="0" max="2147483647" value="42" /></label>
-          </details>
-        </section>
-      </aside>
-    </main>
-
-    <dialog id="help">
-      <button id="closeHelp" class="quiet close" type="button">关闭 ×</button>
-      <h2>ManiaLab 2.0 新手上手指南</h2>
-      <p class="help-lead">不用管一堆复杂参数，只要跟着顶部 3 步就能做出一张采音准、手感顺的 6–10K 谱面：</p>
-      <ol>
-        <li>
-          <strong>导入歌曲（步骤 01）</strong>：把 MP3 / WAV / FLAC 拖进左侧导入框，或点屏幕中央「选择歌曲文件开始」。一次想做多首歌可切到「批量出谱包（最多 20 首）」。
-        </li>
-        <li>
-          <strong>一键测拍线（步骤 02）</strong>：点击左侧「V32 极速测拍线」，1–2 秒自动测出 BPM 和 Offset。如果你手里已有精确 BPM / Offset，也可以直接填进输入框或展开「更多拍线工具」粘贴。
-        </li>
-        <li>
-          <strong>选大神风格并出谱（步骤 03）</strong>：在右侧选好键数（如 7K 或 10K）、挑一位喜欢的<strong>谱师风格</strong>和目标星数，点「生成 V32 谱面」。
-        </li>
-        <li>
-          <strong>试听并导出 <code>.osz</code></strong>：生成后直接在中间区域听歌预览，满意就点绿色「下载 .osz」，把文件直接拖进 osu! 客户端即可开打。
-        </li>
-      </ol>
-
-      <h3>大神谱师风格怎么选？（建议搭配 V32 旗舰版）</h3>
-      <table class="help-table">
-        <thead>
-          <tr>
-            <th>谱师风格</th>
-            <th>典型 LN</th>
-            <th>手感特色与适用场景</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong>Mochineko</strong><br /><small>公式首选</small></td>
-            <td>25–35%</td>
-            <td>手型最公式、采音最准、几乎没有多余纵连，最适合大多数流行 / 古风 / 动漫曲目，新手强烈首选。</td>
-          </tr>
-          <tr>
-            <td><strong>Syrion-</strong><br /><small>进阶放手</small></td>
-            <td>70–85%</td>
-            <td>难度明显拔高、放手协调感强、双手极均衡，适合想打精致长条和高阶手感的玩家。</td>
-          </tr>
-          <tr>
-            <td><strong>Irone OSU</strong><br /><small>灵动多变</small></td>
-            <td>45–65%</td>
-            <td>7K / 10K 双栖、配置活泼。<br /><span class="help-caution">提示：采音诠释较自由，部分段落贴合度略逊于前两位。</span></td>
-          </tr>
-          <tr>
-            <td><strong>Carpihat</strong><br /><small>极致对称</small></td>
-            <td>75–90%</td>
-            <td>左右手对称度极高、视觉整齐的高密 LN 风格。<br /><span class="help-caution">提示：采音诠释较自由，适合偏爱对称美感和换换口味时尝试。</span></td>
-          </tr>
-        </tbody>
-      </table>
-
-      <p>
-        <strong>引擎小贴士</strong>：<code>V32 旗舰版</code> 在谱师风格还原度和手型流畅度上明显更强；显卡显存紧张或纯 CPU 环境可选 <code>V32-mini</code> 加速体验。所有高级参数（防漏音、Demucs 人声补洞、自动 Kiai）均已默认调优，无需手动折腾。
-      </p>
-      <p>
-        <strong>关于 10K</strong>：10K 属于小众键数，训练数据相对较少，当前由 7K 旗舰底谱经 Torosu 扩展，建议按个人手感微调目标星数与 LN 比例。
-      </p>
-      <p>
-        <strong>本地数据说明</strong>：所有项目保存在 <code>%LOCALAPPDATA%\ManiaLab\projects</code>，音频全程本机处理不上传。
-      </p>
-    </dialog>
-  </body>
+      <h3>全局内容寻址缓存（audio_sha256）</h3>
+      <div class="cache-row">
+        <span id="settingCacheInfo" class="muted">已缓存 0 首 · 0 MB（Ticket #08 接入自动复用）</span>
+        <button id="clearCacheBtn" type="button" class="btn btn-ghost">清理缓存</button>
+      </div>
+    </div>
+    <div class="drawer-foot">
+      <button id="saveSettingsBtn" type="button" class="btn btn-primary">保存设置</button>
+    </div>
+  </aside>
+</body>
 </html>

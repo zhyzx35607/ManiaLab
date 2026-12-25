@@ -16,7 +16,19 @@ from .v32_process import run_owned_command
 from .v32_runtime import V32Runtime
 from .task_errors import UserVisibleTaskError
 from .v32_descriptors import build_v32_descriptors, hydra_descriptor_list
-from .v32_mappers import list_v32_mapper_styles, resolve_v32_mapper_style
+
+
+def _resolve_mapper_auto(mapper_style: str = "auto", mapper_id: int | None = None) -> dict:
+    """Stub mapper resolution after removing curated mapper_style presets in 3.0."""
+    if mapper_style not in (None, "", "auto", "custom"):
+        raise ValueError("大神谱师风格选择（mapper_style）已在 ManiaLab 3.0 移除")
+    if mapper_id is not None and (isinstance(mapper_id, bool) or type(mapper_id) is not int or mapper_id < 0):
+        raise ValueError("mapper_id 必须为非负整数")
+    return {
+        "mapper_style": "auto",
+        "mapper_id": mapper_id,
+        "recommended_cfg": None,
+    }
 
 
 MODEL_SPECS = {
@@ -364,10 +376,10 @@ class V32Engine:
             "device_override_error": device_error,
             "device": device,
             "models": models,
-            "mapper_styles": list_v32_mapper_styles(),
+            "mapper_styles": [],
             "lora": {
-                "loaded": self._last_lora_loaded,
-                "path": self._last_lora_path,
+                "loaded": False,
+                "path": None,
             },
         }
 
@@ -379,8 +391,8 @@ class V32Engine:
         torosu_density: str,
         difficulty: float,
         hold_note_ratio: float,
-        mania_column_temperature: float,
-        lora_path: str | Path | None,
+        mania_column_temperature: float = 1.0,
+        lora_path: str | Path | None = None,
         cfg_scale: float | None = None,
         device: str = "auto",
         keys: int = 10,
@@ -402,7 +414,7 @@ class V32Engine:
         mapper_id: int | None = None,
     ) -> dict:
         V32Engine._model_spec(model_variant)
-        resolved_mapper = resolve_v32_mapper_style(mapper_style, mapper_id)
+        resolved_mapper = _resolve_mapper_auto(mapper_style, mapper_id)
         if cfg_scale is None:
             if resolved_mapper["mapper_id"] is not None:
                 cfg_scale = resolved_mapper["recommended_cfg"] or 1.3
@@ -581,7 +593,7 @@ class V32Engine:
         mapper_id: int | None = None,
     ) -> list[str]:
         spec = self._model_spec(model_variant)
-        resolved_mapper = resolve_v32_mapper_style(mapper_style, mapper_id)
+        resolved_mapper = _resolve_mapper_auto(mapper_style, mapper_id)
         if cfg_scale is None:
             if resolved_mapper["mapper_id"] is not None:
                 cfg_scale = resolved_mapper["recommended_cfg"] or 1.3

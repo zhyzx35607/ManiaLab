@@ -14,11 +14,9 @@ from ..arrange import layout_metrics, parameters
 from ..arrange_config import DEFAULT_KEY_LAYOUTS, TOROSU_PLAYSTYLES
 from ..audio_cache import sha256_file
 from ..candidate_identity import new_candidate_id
-from ..chart_workspace import audio_work
 from ..domain import Note, export_osu, upstream_events, validate
 from ..ln_patterns import analyze_ln_patterns
 from ..mania_schema import SCULPTURAL_REARRANGE_MODES
-from ..review import review_chart
 from ..task_errors import UserVisibleTaskError
 from ..timing import grid_report
 from ..v32_charts import (
@@ -41,14 +39,11 @@ from ..v32_vocal_fusion import (
 )
 from .postprocess import (
     _analyze_torosu_metrics,
-    _apply_paragraph_guard,
-    _apply_structure_motif_links,
     _compose_ranked_phrase_chart,
     _dynamic_v32_sections,
     _has_production_section_worker,
     _ln_gap_repairs_preserve_short_long_buckets,
     _mixed_audio_rms,
-    _postprocess_generated_notes,
     _repair_native_collisions,
     _resolve_lane_overlaps_on_grid,
     _run_sculptural_rearrange_with_fallback,
@@ -57,6 +52,37 @@ from .postprocess import (
     _surgical_release_handover,
     detect_leak_radar_bookmarks,
 )
+
+
+def _build_creation_notes(structure_arc: dict, notes, target_keys: int, options: dict, tempo: dict) -> list[dict]:
+    """Produce timestamped structured notes for playback jump-to-section UI."""
+    items = []
+    for segment in (structure_arc or {}).get("segments", [])[:12]:
+        start_ms = int(round(float(segment.get("start_ms", 0) or 0)))
+        end_ms = int(round(float(segment.get("end_ms", start_ms) or start_ms)))
+        label = str(segment.get("label") or segment.get("role") or "段落")
+        seg_notes = [n for n in notes if start_ms <= int(n.start) < max(start_ms + 1, end_ms)]
+        holds = sum(1 for n in seg_notes if getattr(n, "hold", False) or int(n.end) > int(n.start))
+        ln_pct = round(100 * holds / max(1, len(seg_notes))) if seg_notes else 0
+        items.append({
+            "time_ms": max(0, start_ms),
+            "section": label,
+            "title": f"{label} · {target_keys}K 编排",
+            "detail": (
+                f"共 {len(seg_notes)} 个物件，LN 占比 {ln_pct}% · BPM {tempo['bpm']:.1f}"
+                + (f" · 方向：{options['style_preset']}" if options.get("style_preset") else "")
+            ),
+        })
+    if not items:
+        holds = sum(1 for n in notes if getattr(n, "hold", False) or int(n.end) > int(n.start))
+        ln_pct = round(100 * holds / max(1, len(notes))) if notes else 0
+        items.append({
+            "time_ms": max(0, int(round(float(tempo.get("offset", 0) or 0)))),
+            "section": "整曲",
+            "title": f"整曲 · {target_keys}K 概览",
+            "detail": f"共 {len(notes)} 个物件，LN 占比 {ln_pct}% · BPM {tempo['bpm']:.1f}",
+        })
+    return items
 
 
 def _routes_module():
@@ -201,22 +227,22 @@ def _run_v32_inference(
             difficulty=difficulty_value,
             cfg_scale=options["cfg_scale"],
             hold_note_ratio=options["hold_note_ratio"],
-            mania_column_temperature=options["mania_column_temperature"],
+            mania_column_temperature=1.0,
             descriptors=options["descriptors"],
             negative_descriptors=options["negative_descriptors"],
             year=options["year"],
-            key_style=options["key_style"],
-            mapper_style=options["mapper_style"],
-            mapper_id=options["mapper_id"],
-            symmetrical=options["symmetrical"],
-            force_lora_descriptors=options["force_lora_descriptors"],
+            key_style="auto",
+            mapper_style="auto",
+            mapper_id=None,
+            symmetrical=False,
+            force_lora_descriptors=False,
             timing_source=options["engine_timing_source"],
             auto_timing_fallback=auto_timing_fallback,
             timeshift_bias=bias_value,
             lookback=lookback,
             start_ms=start_ms,
             end_ms=end_ms,
-            lora_path=options["lora_path"],
+            lora_path=None,
             device="auto",
             progress=inference_progress,
             cancelled=cancelled,
@@ -245,8 +271,8 @@ def _run_v32_inference(
             hold_note_ratio=options["hold_note_ratio"],
             pattern_composer_mode=options["pattern_composer_mode"],
             descriptors=options["descriptors"],
-            lora_active=bool(options["lora_path"]),
-            force_lora_descriptors=options["force_lora_descriptors"],
+            lora_active=False,
+            force_lora_descriptors=False,
             year=options["year"],
         )
 
@@ -332,20 +358,20 @@ def _run_v32_inference(
             difficulty=options["difficulty"],
             hold_note_ratio=options["hold_note_ratio"],
             cfg_scale=options["cfg_scale"],
-            mania_column_temperature=options["mania_column_temperature"],
-            lora_path=options["lora_path"],
+            mania_column_temperature=1.0,
+            lora_path=None,
             descriptors=options["descriptors"],
             negative_descriptors=options["negative_descriptors"],
             year=options["year"],
-            key_style=options["key_style"],
-            mapper_style=options["mapper_style"],
-            mapper_id=options["mapper_id"],
+            key_style="auto",
+            mapper_style="auto",
+            mapper_id=None,
             preset=options["preset"],
             torosu_ln_mode=options["torosu_ln_mode"],
-            symmetrical=options["symmetrical"],
-            positive_descriptors=payload.get("positive_descriptors"),
-            negative_filters_enabled=options["negative_filters_enabled"],
-            force_lora_descriptors=options["force_lora_descriptors"],
+            symmetrical=False,
+            positive_descriptors=None,
+            negative_filters_enabled=False,
+            force_lora_descriptors=False,
             timeshift_bias=options["timeshift_bias"],
             progress=progress,
             cancelled=cancelled,
@@ -367,9 +393,8 @@ def _run_v32_inference(
     negative_label_text = (
         "未注入" if negative_labels is None else ", ".join(negative_labels) or "空列表"
     )
-    lora_text = str(options["lora_path"]) if options["lora_path"] else "未加载"
     error_context = (
-        f"模型：{options['model_variant']}；LoRA：{lora_text}；"
+        f"模型：{options['model_variant']}；"
         f"正向标签：{label_text}；负向标签：{negative_label_text}；"
         f"year：{options.get('year')}；BPM：{tempo['bpm']}"
     )
@@ -377,8 +402,7 @@ def _run_v32_inference(
     if raw_hit_objects is None or not any(line.strip() for line in raw_hit_objects):
         raise UserVisibleTaskError(
             "V32 本次没有生成任何 HitObjects。"
-            f"{error_context}。请检查模型与 LoRA 训练前缀是否匹配，"
-            "或关闭 LoRA/显式标签后重试。",
+            f"{error_context}。请检查音频或调整参数后重试。",
             log_path=log_path,
         )
     raw_chart, main_hold_repair = sanitize_zero_length_model_holds(
@@ -775,7 +799,6 @@ def _materialize_target_keyset(
             f"最大偏差 {report['grid']['max_error_ms']}ms"
         )
     report["layout"] = layout_metrics(notes, target_keys, beat_ms, key_layout=key_layout)
-    report["review"] = review_chart(notes, target_keys, beat_ms, key_layout=key_layout)
     report["ln_patterns"] = analyze_ln_patterns(notes, target_keys, beat_ms, key_layout=key_layout)
 
     analyzed_torosu = _analyze_torosu_metrics(
@@ -802,8 +825,6 @@ def _materialize_target_keyset(
     torosu_report["pill_after_postprocess"] = torosu_report.get("pill_count", 0)
     torosu_report["playstyle"] = playstyle
     torosu_report["key_layout"] = key_layout
-    postprocess_report["anti_capsule"]["torosu_pill_before"] = initial_torosu.get("pill_count", 0)
-    postprocess_report["anti_capsule"]["torosu_pill_after"] = torosu_report.get("pill_count", 0)
 
     return {
         "notes": notes,
@@ -814,8 +835,6 @@ def _materialize_target_keyset(
         "ranked_polish_report": ranked_polish_report,
         "minimum_ln_gap_report": minimum_ln_gap_report,
         "star_measurement": star_measurement,
-        "paragraph_guard": pre_conversion_paragraph_guard,
-        "structure_motifs": copy.deepcopy(pre_conversion_report.get("ranked_structure_motifs", {})),
     }
 
 
@@ -861,137 +880,9 @@ def build_v32_operation(
         }
 
     def complete_calibration(initial_result, state, original_variants, task_progress, cancelled):
-        if not calibration_enabled:
-            task_progress(100, "V32 候选与自动校准完成")
-            return initial_result
-        if not options["star_lock_enabled"]:
-            calibration_report = {"enabled": False, "reason": "disabled"}
-            ids = set(initial_result.get("candidate_ids", []))
-            for candidate in state.get("variants", []):
-                if candidate.get("candidate_id") in ids:
-                    candidate.get("report", {}).get("v32", {})["star_lock"] = calibration_report
-            task_progress(100, "V32 候选已生成（自动锁星已关闭）")
-            return initial_result
-        initial_ids = list(initial_result.get("candidate_ids", []))
-        by_id = {
-            item.get("candidate_id"): item
-            for item in state.get("variants", [])
-            if isinstance(item, dict)
-        }
-        initial_group = [
-            copy.deepcopy(by_id[candidate_id])
-            for candidate_id in initial_ids
-            if candidate_id in by_id
-        ]
-        try:
-            result_measurement(initial_result)
-        except Exception as error:
-            calibration_report = {
-                "enabled": True,
-                "reason": "initial_measurement_failed",
-                "error": f"{type(error).__name__}: {str(error).splitlines()[0][:240]}",
-            }
-            chosen_result = initial_result
-            chosen_group = initial_group
-        else:
-            retry_results = []
-
-            def generate_retry(**retry_params):
-                retry_payload = {
-                    **payload,
-                    "difficulty": retry_params["difficulty"],
-                    "hold_note_ratio": retry_params["hold_note_ratio"],
-                }
-                retry_operation = build_v32_operation(
-                    pid,
-                    retry_payload,
-                    projects=projects,
-                    current_audio=current_audio,
-                    engine=engine,
-                    resources=resources,
-                    separator=separator,
-                    requested_tempo=requested_tempo,
-                    calibration_enabled=False,
-                    deps=deps,
-                )
-                completed = False
-                try:
-                    result = retry_operation(
-                        state,
-                        lambda percent, message: task_progress(
-                            80 + round(percent * 0.2),
-                            f"自动锁星校准 · {message}",
-                        ),
-                        cancelled,
-                    )
-                    completed = True
-                    retry_results.append(result)
-                    return result
-                finally:
-                    retry_operation.cleanup(_committed=completed)
-
-            from ..v32_calibration import run_one_retry
-
-            try:
-                chosen_result, calibration_report = run_one_retry(
-                    initial_result,
-                    difficulty=options["difficulty"],
-                    hold_note_ratio=options["hold_note_ratio"],
-                    target_stars=options["difficulty"],
-                    target_ln_ratio=options["hold_note_ratio"],
-                    measure=result_measurement,
-                    generate=generate_retry,
-                    enabled=True,
-                )
-            except Exception as error:
-                calibration_report = {
-                    "enabled": True,
-                    "reason": "calibration_failed_keep_initial",
-                    "error": f"{type(error).__name__}: {str(error).splitlines()[0][:240]}",
-                }
-                chosen_result = initial_result
-            if calibration_report.get("selected") == "retry" and retry_results:
-                chosen_ids = list(chosen_result.get("candidate_ids", []))
-                retry_by_id = {
-                    item.get("candidate_id"): item
-                    for item in state.get("variants", [])
-                    if isinstance(item, dict)
-                }
-                chosen_group = [
-                    copy.deepcopy(retry_by_id[candidate_id])
-                    for candidate_id in chosen_ids
-                    if candidate_id in retry_by_id
-                ]
-                if len(chosen_group) != len(chosen_ids):
-                    calibration_report["reason"] = "retry_result_not_recoverable_keep_initial"
-                    calibration_report["selected"] = "initial"
-                    chosen_result = initial_result
-                    chosen_group = initial_group
-            else:
-                chosen_result = initial_result
-                chosen_group = initial_group
-
-        for candidate in chosen_group:
-            report = candidate.get("report")
-            if isinstance(report, dict) and isinstance(report.get("v32"), dict):
-                report["v32"]["star_lock"] = copy.deepcopy(calibration_report)
-        state["variants"] = (original_variants + chosen_group)[-8:]
-        state["active"] = len(state["variants"]) - 1
-        if chosen_group:
-            state["settings"] = chosen_group[-1]["settings"].copy()
-            state["audio_shift_ms"] = chosen_group[-1].get("audio_shift_ms")
-        else:
-            state["active"] = -1
-        selected_ids = [item.get("candidate_id") for item in chosen_group]
-        reports = [item.get("report", {}) for item in chosen_group]
-        result = dict(chosen_result)
-        result["candidate_ids"] = selected_ids
-        result["reports"] = reports
-        if len(selected_ids) == 1:
-            result["candidate_id"] = selected_ids[0]
-            result["report"] = reports[0]
-        task_progress(100, "V32 候选与自动校准完成")
-        return result
+        del original_variants, state, cancelled
+        task_progress(100, "V32 候选已生成")
+        return initial_result
 
     if not engine.status().get("available"):
         raise ValueError("Mapperatorinator V32 推理环境未就绪")
@@ -1013,8 +904,65 @@ def build_v32_operation(
     def operation(state, progress, cancelled):
         task_progress = progress
         original_variants = copy.deepcopy(state.get("variants", []))
-        if calibration_enabled and options["star_lock_enabled"]:
-            progress = lambda percent, message: task_progress(round(percent * 0.8), message)
+        draw_count = options.get("draw_count", 1)
+        if calibration_enabled and draw_count > 1:
+            all_ids = []
+            all_reports = []
+            all_keysets = []
+            base_seed = options.get("variation_seed")
+            if base_seed is None:
+                base_seed = int(time.time() * 1000) % 1_000_000
+            for take_idx in range(1, draw_count + 1):
+                if cancelled():
+                    raise InterruptedError("已取消，原有候选已保留")
+                take_payload = {
+                    **payload,
+                    "draw_count": 1,
+                    "variation_seed": base_seed + take_idx - 1,
+                }
+                take_op = build_v32_operation(
+                    pid, take_payload, projects=projects, current_audio=current_audio,
+                    engine=engine, resources=resources, separator=separator,
+                    requested_tempo=requested_tempo, calibration_enabled=False, deps=deps,
+                )
+                completed = False
+                try:
+                    take_res = take_op(
+                        state,
+                        lambda percent, message, idx=take_idx: task_progress(
+                            round(((idx - 1) * 100 + percent) / draw_count),
+                            f"第 {idx}/{draw_count} 版 · {message}",
+                        ),
+                        cancelled,
+                    )
+                    completed = True
+                finally:
+                    take_op.cleanup(_committed=completed)
+                take_ids = list(take_res.get("candidate_ids") or ([take_res["candidate_id"]] if take_res.get("candidate_id") else []))
+                id_set = set(take_ids)
+                for variant in state.get("variants", []):
+                    if variant.get("candidate_id") in id_set:
+                        variant["take_index"] = take_idx
+                        meta = dict(variant.get("metadata") or {})
+                        suffix = str(meta.get("version_suffix") or "").strip()
+                        take_label = f"Take {take_idx}"
+                        if take_label not in suffix:
+                            meta["version_suffix"] = f"{suffix} {take_label}".strip()
+                        variant["metadata"] = meta
+                all_ids.extend(take_ids)
+                all_reports.extend(take_res.get("reports") or [])
+                all_keysets.extend(take_res.get("keysets") or [])
+            task_progress(100, f"已完成 {draw_count} 版抽卡生成")
+            result = {
+                "candidate_ids": all_ids,
+                "keysets": all_keysets,
+                "reports": all_reports,
+                "draw_count": draw_count,
+            }
+            if len(all_ids) == 1:
+                result["candidate_id"] = all_ids[0]
+                result["report"] = all_reports[0] if all_reports else {}
+            return result
         requested_keysets = options.get("keysets") or [options["keys"]]
         if len(requested_keysets) > 1 and options["generation_strategy"] != "7k_to_torosu":
             candidate_ids = []
@@ -1108,7 +1056,7 @@ def build_v32_operation(
             "torosu_density": options["torosu_density"],
         })
         project_path = projects.path(pid)
-        work = audio_work(project_path, state)
+        work = project_path
         work.mkdir(parents=True, exist_ok=True)
         run_path = Path(tempfile.mkdtemp(prefix="v32-", dir=work))
         run["path"] = run_path
@@ -1298,46 +1246,8 @@ def build_v32_operation(
 
         model_mother_chart = trimmed
         model_mother_notes = deps.parse_osu(model_mother_chart)["notes"]
-        model_mother_notes, pre_conversion_paragraph_guard = _apply_paragraph_guard(
-            model_mother_notes,
-            chart_text=model_mother_chart,
-            audio=decoded_samples,
-            timing_attacks=analysis.get("timing_attacks", []),
-            sample_rate=22050,
-            bpm=tempo["bpm"],
-            offset_ms=tempo["offset"],
-            division=tempo["division"],
-            keycount=model_keys,
-            enabled=options["paragraph_guard_enabled"],
-            cancelled=cancelled,
-        )
-        if pre_conversion_paragraph_guard.get("added_objects"):
-            model_mother_chart = export_osu(
-                model_mother_notes, model_keys, None, original=model_mother_chart,
-                version=f"V32 {options['model_variant']} · {strategy} mother chart",
-            )
-        pre_conversion_notes, pre_conversion_report = _postprocess_generated_notes(
-            model_mother_notes,
-            options=options,
-            audio=decoded_samples,
-            sample_rate=22050,
-            bpm=tempo["bpm"],
-            offset_ms=tempo["offset"],
-            keycount=model_keys,
-            cancelled=cancelled,
-        )
-        pre_conversion_notes, pre_conversion_report["ranked_structure_motifs"] = (
-            _apply_structure_motif_links(
-                pre_conversion_notes,
-                structure_arc=structure_arc,
-                audio=decoded_samples,
-                sample_rate=22050,
-                bpm=tempo["bpm"],
-                offset_ms=tempo["offset"],
-                keycount=model_keys,
-                options=options,
-            )
-        )
+        pre_conversion_notes = list(model_mother_notes)
+        pre_conversion_report = {}
         model_mother_chart = export_osu(
             pre_conversion_notes, model_keys, None, original=model_mother_chart,
             version=f"V32 {options['model_variant']} · {strategy} mother chart",
@@ -1441,7 +1351,7 @@ def build_v32_operation(
             is_sculptural_rearrange=is_sculptural_rearrange,
             pre_conversion_report=pre_conversion_report,
             pre_conversion_ranked_report=pre_conversion_ranked_report,
-            pre_conversion_paragraph_guard=pre_conversion_paragraph_guard,
+            pre_conversion_paragraph_guard={},
             native_gap_report=native_gap_report,
             reused_model_inference=False,
             resolve_bookmarks=_resolve_primary_bookmarks,
@@ -1451,11 +1361,14 @@ def build_v32_operation(
         notes = primary_materialized["notes"]
         report = primary_materialized["report"]
         torosu_report = primary_materialized["torosu_report"]
+        creation_notes = _build_creation_notes(structure_arc, notes, target_keys, options, tempo)
         report["v32"] = {
             "model_variant": inference["model_variant"],
             "model_revision": inference["model_revision"],
             "generation_strategy": strategy,
             "preset": options["preset"],
+            "style_preset": options["style_preset"],
+            "director_prompt": options["director_prompt"],
             "difficulty": options["difficulty"],
             "cfg_scale": options["cfg_scale"],
             "timeshift_bias": options["timeshift_bias"],
@@ -1470,9 +1383,6 @@ def build_v32_operation(
             "ranked_structure_arc": structure_arc,
             "structure_bookmarks": section_bookmarks,
             "auto_kiai": kiai_report,
-            "key_style": options["key_style"],
-            "mapper_style": options["mapper_style"],
-            "mapper_id": options["mapper_id"],
             "descriptors": list(options["descriptors"]) if options["descriptors"] is not None else None,
             "negative_descriptors": (
                 list(options["negative_descriptors"])
@@ -1480,7 +1390,6 @@ def build_v32_operation(
             ),
             "year": options["year"],
             "star_measurement": primary_materialized["star_measurement"],
-            "paragraph_guard": primary_materialized["paragraph_guard"],
             "fast_timing_only": fast_timing_only,
             "fast_timing_only_ignored_for_clock": not local_timing and fast_timing_only,
             "timing_confidence_gate_bypassed": bool(timing_gate_bypassed),
@@ -1493,8 +1402,6 @@ def build_v32_operation(
             "target_keys": target_keys,
             "device": inference.get("device") or inference.get("device_plan"),
             "fast_decoder_loop_active": bool(inference.get("fast_decoder_loop_active", False)),
-            "lora_loaded": bool(inference.get("lora_loaded", False)),
-            "lora_path": inference.get("lora_path"),
             "upstream_audio_preprocessing": "16 kHz mono (Mapperatorinator model input)",
             "elapsed_seconds": inference.get("elapsed_seconds"),
             "peak_rss_bytes": inference.get("peak_rss_bytes"),
@@ -1523,6 +1430,7 @@ def build_v32_operation(
                 "profile": separation_report.get("profile"),
             },
             "torosu": torosu_report,
+            "creation_notes": creation_notes,
         }
         candidate = {
             "candidate_id": new_candidate_id(),
@@ -1576,6 +1484,9 @@ def build_v32_operation(
             "event_count": len(upstream_events(notes)),
             "source_audio_sha256": source_sha256,
             "leak_radar_bookmarks": list(leak_radar_report["bookmarks"]),
+            "creation_notes": creation_notes,
+            "style_preset": options["style_preset"],
+            "director_prompt": options["director_prompt"],
         }
         if sha256_file(audio_path, cancelled=cancelled) != source_sha256:
             raise ValueError("生成期间项目音频发生变化，候选未保存")
@@ -1614,22 +1525,24 @@ def build_v32_operation(
                     is_sculptural_rearrange=is_sculptural_rearrange,
                     pre_conversion_report=pre_conversion_report,
                     pre_conversion_ranked_report=pre_conversion_ranked_report,
-                    pre_conversion_paragraph_guard=pre_conversion_paragraph_guard,
+                    pre_conversion_paragraph_guard={},
                     native_gap_report=None,
                     reused_model_inference=True,
                     cancelled=cancelled,
                 )
                 extra_report = extra_materialized["report"]
+                extra_creation_notes = _build_creation_notes(
+                    structure_arc, extra_materialized["notes"], extra_keys, options, tempo,
+                )
                 extra_report["v32"] = copy.deepcopy(report["v32"])
                 extra_report["v32"]["target_keys"] = extra_keys
                 extra_report["v32"]["star_measurement"] = extra_materialized["star_measurement"]
-                extra_report["v32"]["paragraph_guard"] = extra_materialized["paragraph_guard"]
                 extra_report["v32"]["minimum_ln_gap"] = extra_materialized["minimum_ln_gap_report"]
                 extra_report["v32"]["ranked_polish"] = extra_materialized["ranked_polish_report"]
-                extra_report["v32"]["ranked_structure_motifs"] = extra_materialized["structure_motifs"]
                 extra_report["v32"]["timing_source"] = timing_source
                 extra_report["v32"]["torosu"] = extra_materialized["torosu_report"]
                 extra_report["v32"]["postprocess"] = extra_materialized["postprocess_report"]
+                extra_report["v32"]["creation_notes"] = extra_creation_notes
                 extra_candidate = copy.deepcopy(candidate)
                 extra_candidate.update(
                     candidate_id=new_candidate_id(),
@@ -1641,6 +1554,7 @@ def build_v32_operation(
                         "layout_engine": "torosu",
                     }),
                     report=extra_report,
+                    creation_notes=extra_creation_notes,
                     selection={
                         **candidate["selection"],
                         "message": (

@@ -220,43 +220,10 @@ def _postprocess_generated_notes(
     keycount: int,
     cancelled,
 ) -> tuple[list, dict]:
+    del options, audio, sample_rate, bpm, offset_ms, keycount
     if cancelled():
         raise InterruptedError("已取消，原有候选已保留")
-    from ..v32_motifs import apply_motifs
-
-    if options["pattern_composer_mode"] == "v32_raw":
-        motif_notes = list(notes)
-        motif_report = {"mode": "off", "reason": "raw_composer_mode"}
-    else:
-        motif_notes, motif_report = apply_motifs(
-            notes,
-            audio=audio,
-            sample_rate=sample_rate,
-            bpm=bpm,
-            offset_ms=offset_ms,
-            keycount=keycount,
-            mode=options["motif_mode"],
-        )
-    if cancelled():
-        raise InterruptedError("已取消，原有候选已保留")
-    from ..anti_capsule import reduce_capsules
-
-    final_notes, capsule_report = reduce_capsules(
-        motif_notes,
-        keycount,
-        mode=options["anti_capsule_mode"],
-    )
-    if len(final_notes) != len(notes):
-        raise ValueError("V32 后处理改变了物件数量，候选未保存")
-    for original, changed in zip(notes, final_notes):
-        if (original.start, original.end) != (changed.start, changed.end):
-            raise ValueError("V32 后处理改变了起音或长条长度，候选未保存")
-    if not validate(final_notes, keycount)["valid"]:
-        raise ValueError("V32 后处理产生轨道冲突，候选未保存")
-    return final_notes, {
-        "motif": motif_report,
-        "anti_capsule": capsule_report,
-    }
+    return list(notes), {"motif": {"mode": "off"}, "anti_capsule": {"mode": "off"}}
 
 
 def _apply_structure_motif_links(
@@ -270,53 +237,8 @@ def _apply_structure_motif_links(
     keycount: int,
     options: dict,
 ) -> tuple[list, dict]:
-    links = structure_arc.get("motif_links", [])
-    report = {
-        "enabled": bool(options.get("auto_kiai")),
-        "structure_links": len(links),
-        "reused_notes": 0,
-        "reason": None,
-    }
-    if options.get("pattern_composer_mode") == "v32_raw":
-        report["reason"] = "raw_composer_mode"
-        return list(notes), report
-    if not links:
-        report["reason"] = "no_high_confidence_repeat_sections"
-        return list(notes), report
-    if options.get("motif_mode") != "off":
-        report["reason"] = "explicit_motif_mode_already_applied"
-        return list(notes), report
-    if not options.get("auto_kiai") and not any(
-        isinstance(link, dict) and link.get("detection_method") == "chroma_ssm"
-        for link in links
-    ):
-        report["reason"] = "automatic_structure_disabled"
-        return list(notes), report
-
-    from ..v32_motifs import apply_motifs
-
-    before = list(notes)
-    result, motif_report = apply_motifs(
-        before,
-        audio=audio,
-        sample_rate=sample_rate,
-        bpm=bpm,
-        offset_ms=offset_ms,
-        keycount=keycount,
-        mode="mirror",
-    )
-    if (len(result) != len(before)
-            or any((old.start, old.end) != (new.start, new.end)
-                   for old, new in zip(before, result))
-            or not validate(result, keycount)["valid"]):
-        raise ValueError("Ranked 副歌形状复用违反保时、保数或轨道冲突护栏")
-    report.update({
-        "reason": "applied" if motif_report.get("reused_notes") else "no_safe_shape_match",
-        "motif_mode": "mirror",
-        "motif_report": motif_report,
-        "reused_notes": motif_report.get("reused_notes", 0),
-    })
-    return result, report
+    del structure_arc, audio, sample_rate, bpm, offset_ms, keycount, options
+    return list(notes), {"enabled": False, "structure_links": 0, "reused_notes": 0, "reason": "removed_in_v3"}
 
 
 def _surgical_release_handover(notes, *, options, tempo, timing_points, keycount, repair_fn=None):
@@ -332,7 +254,7 @@ def _surgical_release_handover(notes, *, options, tempo, timing_points, keycount
         notes, keys=keycount, bpm=tempo["bpm"], offset_ms=tempo["offset"],
         timing_points=timing_points, division=tempo["division"],
         preserve_fln=options["torosu_ln_mode"] == "fln",
-        anti_capsule_mode=options["anti_capsule_mode"],
+        anti_capsule_mode="off",
     )
 
 
@@ -366,7 +288,7 @@ def _run_sculptural_rearrange_with_fallback(
         target_ln_ratio=options["hold_note_ratio"],
         analysis=analysis,
         audio_shift_ms=tempo["audio_shift_ms"],
-        mapper_style=options["mapper_style"],
+        mapper_style="auto",
     )
     rearranged, handover_fallback = _surgical_release_handover(
         rearranged,
@@ -440,25 +362,16 @@ def _compose_ranked_phrase_chart(
         structure_report=structure_report,
         preserve_fln=(options["torosu_ln_mode"] == "fln"
                       or options["pattern_composer_mode"] == "v32_raw"),
-        anti_capsule_mode=options["anti_capsule_mode"],
-    )
-    from ..anti_capsule import reduce_capsules
-
-    composed, capsule_report = reduce_capsules(
-        composed, keycount, mode=options["anti_capsule_mode"],
+        anti_capsule_mode="off",
     )
     composed, handover_report = _surgical_release_handover(
         composed, options=options, tempo=tempo, repair_fn=repair_fn,
         timing_points=timing_points, keycount=keycount,
     )
-    _unchanged, final_capsule_audit = reduce_capsules(composed, keycount, mode="off")
     validation = validate(composed, keycount)
     if not validation["valid"]:
         raise ValueError("Ranked 乐句编排产生轨道冲突：" + validation["issues"][0])
-    report["anti_capsule"] = capsule_report
     report["post_capsule_handover"] = handover_report
-    report["final_anti_capsule"] = capsule_report
-    report["final_capsule_audit"] = final_capsule_audit
     initial_handover = report.get("release_handover", {})
     report["final_handover"] = {
         "lane_handover_repairs": (
@@ -821,67 +734,21 @@ def _apply_paragraph_guard(
     enabled: bool,
     cancelled,
 ) -> tuple[list, dict]:
-    from ..domain import export_osu
-    from ..v32_difficulty import measure_osu_chart
-    from ..v32_paragraph_guard import apply_paragraph_guard
+    del chart_text, audio, timing_attacks, sample_rate, bpm, offset_ms, division, keycount, enabled, cancelled
+    return list(notes), {"enabled": False, "status": "removed_in_v3", "added_objects": 0}
 
-    def measure_section(before, after):
-        return {
-            "before_stars": measure_osu_chart(
-                export_osu(before, keycount, None, original=chart_text),
-            )["stars"],
-            "after_stars": measure_osu_chart(
-                export_osu(after, keycount, None, original=chart_text),
-            )["stars"],
-        }
 
-    try:
-        changed, report = apply_paragraph_guard(
-            notes,
-            audio=audio,
-            sample_rate=sample_rate,
-            bpm=bpm,
-            offset_ms=offset_ms,
-            division=division,
-            keycount=keycount,
-            timing_attacks=timing_attacks,
-            enabled=enabled,
-            measure_section=measure_section,
-            cancelled=cancelled,
-        )
-    except InterruptedError:
-        raise
-    except Exception as error:
-        return list(notes), {
-            "enabled": enabled,
-            "status": "best_effort_error",
-            "reason": "best_effort_error",
-            "error": f"{type(error).__name__}: {str(error).splitlines()[0][:240]}",
-            "added_objects": 0,
-            "proposed_objects": 0,
-            "rest": 0,
-            "section_repairs": [],
-        }
-    if len(changed) < len(notes) or any(
-        (old.start, old.end, old.lane) != (new.start, new.end, new.lane)
-        for old, new in zip(notes, changed)
-    ):
-        return list(notes), {
-            **report,
-            "status": "rejected_mutation",
-            "reason": "rejected_mutation",
-            "added_objects": 0,
-            "rest": int(report.get("proposed_objects", 0)),
-        }
-    if not validate(changed, keycount)["valid"]:
-        return list(notes), {
-            **report,
-            "status": "rejected_validation",
-            "reason": "rejected_validation",
-            "added_objects": 0,
-            "rest": int(report.get("proposed_objects", 0)),
-        }
-    return changed, report
+def _pill_rows(notes, keys: int) -> int:
+    from ..mania_schema import HAND_LANES
+
+    rows: dict[int, set[int]] = defaultdict(set)
+    for note in notes:
+        rows[int(note.start)].add(int(note.lane))
+    return sum(
+        any(lane in lanes and lane + 1 in lanes for group in HAND_LANES[keys]
+            for lane in group[:-1])
+        for lanes in rows.values()
+    )
 
 
 def _analyze_torosu_metrics(
@@ -899,8 +766,6 @@ def _analyze_torosu_metrics(
     except TorosuBridgeError:
         if not optional:
             raise
-        from ..anti_capsule import _pill_rows
-
         return {
             "torosu_cli_available": False,
             "pill_count": _pill_rows(parse_fn(osu_text)["notes"], keys),

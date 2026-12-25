@@ -26,7 +26,7 @@ def test_stage_and_verify_v32_worker_source_mirror_and_isolated_imports(tmp_path
     assert "manialab/v32/__init__.py" in inventory
     assert "manialab/v32/pipeline.py" in inventory
     assert "manialab/v32_charts.py" in inventory
-    assert "manialab/v32_column_temperature.py" in inventory
+    assert "manialab/v32_charts.py" in inventory
     assert "manialab/v32_vocal_fusion.py" in inventory
     assert "vendor/mapperatorinator/event.py" in inventory
 
@@ -37,7 +37,7 @@ def test_stage_and_verify_v32_worker_source_mirror_and_isolated_imports(tmp_path
     assert result["files"] == len(inventory)
 
     # Removing a single module must fail verification loudly
-    (worker_src / "manialab" / "v32_column_temperature.py").unlink()
+    (worker_src / "manialab" / "v32_charts.py").unlink()
     with pytest.raises(ValueError, match="differs"):
         build_provenance.verify_v32_worker_source_mirror(repo_root, worker_src)
 
@@ -254,7 +254,7 @@ def test_real_generate_sections_return_contract_passes_v32_route_end_to_end(tmp_
             "audio_shift_ms": 0,
             "difficulty": 4.0,
             "hold_note_ratio": 0.4,
-            "mapper_style": "mochineko",
+            "style_preset": "vocal_release",
             "pattern_composer_mode": "ranked_composer",
             "vocal_boost_mode": "off",
             "vocal_gap_fill": False,
@@ -276,8 +276,7 @@ def test_real_generate_sections_return_contract_passes_v32_route_end_to_end(tmp_
     v32_meta = cand["report"]["v32"]
     assert v32_meta["fast_decoder_loop_active"] is True
     assert v32_meta["device"]["device"] == "cuda"
-    assert v32_meta["mapper_style"] == "mochineko"
-    assert v32_meta["mapper_id"] == 3793196
+    assert v32_meta["style_preset"] == "vocal_release"
 
     osz = client.get(f"/api/projects/{pid}/export/osz?candidate_id={cand['candidate_id']}")
     assert osz.status_code == 200
@@ -472,7 +471,7 @@ def test_v32_route_saves_candidate_when_ln_gap_repair_crosses_bucket(tmp_path, m
             "audio_shift_ms": 0,
             "difficulty": 4.0,
             "hold_note_ratio": 0.4,
-            "mapper_style": "mochineko",
+            "style_preset": "vocal_release",
             "pattern_composer_mode": "v32_raw",
             "vocal_boost_mode": "off",
             "vocal_gap_fill": False,

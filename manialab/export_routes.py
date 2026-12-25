@@ -126,7 +126,7 @@ def _validate_osz_audio_name(audio_name, allowed_extensions=None):
     if suffix == ".osu":
         raise ValueError("谱面的 AudioFilename 不能引用 .osu 谱面文件")
     if allowed_extensions is not None and suffix not in allowed_extensions:
-        raise ValueError("remap 谱面的 AudioFilename 必须使用支持的音频格式")
+        raise ValueError("导出谱面的 AudioFilename 必须使用支持的音频格式")
 
 
 def _verify_osz_audio(archive, base, folder, audio_name, expected_sha256,
@@ -175,9 +175,6 @@ def _candidate_osu_content(projects, resources, project_id, state, variant):
     base = projects.path(project_id) / "files"
     original = None
     folder = Path()
-    if variant["mode"] == "remap":
-        original = safe_path(base, state["original"]).read_text(encoding="utf-8-sig")
-        folder = PurePosixPath(state["original"]).parent
     native_timing_points = variant.get("native_timing_points")
     if variant["mode"] == "audio" and native_timing_points is not None:
         if (not isinstance(native_timing_points, list)
@@ -284,8 +281,7 @@ def _build_osz_file(projects, current_audio, project_id, state, variant, content
                     base, folder, *, temp_dir=None, additional_charts=(),
                     additional_variants=()):
     audio_name = _audio_name(content)
-    allowed_audio_extensions = AUDIO if variant["mode"] == "remap" else None
-    _validate_osz_audio_name(audio_name, allowed_audio_extensions)
+    _validate_osz_audio_name(audio_name, None)
     source = current_audio(state)
     expected_audio_sha256 = _audio_export_sha256(variant) if variant["mode"] in ("audio", "sculptural") else None
     buffer = tempfile.TemporaryFile(mode="w+b", dir=temp_dir)
@@ -321,7 +317,7 @@ def _build_osz_file(projects, current_audio, project_id, state, variant, content
                     archive.write(source, reference_name)
         with zipfile.ZipFile(buffer, "r") as archive:
             _verify_osz_audio(archive, base, folder, audio_name, expected_audio_sha256,
-                              allowed_audio_extensions)
+                              None)
             for index, chart_content in enumerate(additional_charts):
                 other_variant = (
                     additional_variants[index]
@@ -335,7 +331,7 @@ def _build_osz_file(projects, current_audio, project_id, state, variant, content
                 )
                 _verify_osz_audio(
                     archive, base, folder, _audio_name(chart_content), other_variant_sha,
-                    allowed_audio_extensions,
+                    None,
                 )
         buffer.seek(0)
         return buffer
@@ -402,10 +398,10 @@ def register_export_routes(app, projects, resources, current_audio):
             if kind != "osz":
                 raise ValueError("多候选导出仅支持 OSZ")
             candidate_ids = requested_ids.split(",")
-            if (not 1 <= len(candidate_ids) <= 5
+            if (not 1 <= len(candidate_ids) <= 20
                     or any(not _CANDIDATE_ID.fullmatch(value) for value in candidate_ids)
                     or len(set(candidate_ids)) != len(candidate_ids)):
-                raise ValueError("候选列表无效（需要 1–5 个不同候选）")
+                raise ValueError("候选列表无效（需要 1–20 个不同候选）")
             selected_variants = [variants_by_id.get(value) for value in candidate_ids]
             if any(item is None for item in selected_variants):
                 raise ValueError("指定候选已不存在，请刷新项目后重试")
@@ -460,11 +456,7 @@ def register_export_routes(app, projects, resources, current_audio):
                 raise ValueError("请先分析音频或生成候选，再下载分析 JSON")
             evidence = {"title": state["title"],
                         "variant": dict(variant) if variant is not None else None,
-                        "analysis": state.get("analysis"), "plan": state.get("plan"),
-                        "reference_style": state.get("reference_style"),
-                        "expression": state.get("expression"), "reference_marks": state.get("reference_marks")}
-            if evidence["variant"] is not None:
-                evidence["variant"].pop("_edit_journal_head", None)
+                        "analysis": state.get("analysis")}
             return send_file(io.BytesIO(json.dumps(evidence, ensure_ascii=False, indent=2).encode()),
                              download_name="ManiaLab-analysis.json", as_attachment=True,
                              mimetype="application/json")

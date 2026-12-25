@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from functools import partial
 from pathlib import Path
-import sys
 
 from flask import jsonify, request
 
@@ -16,22 +15,16 @@ from .v32.options import (
     TIMING_FIELDS,
     _ALLOWED_PAYLOAD,
     _analysis_audio_sha256,
-    _read_lora_base_model,
     _request_options,
-    _validate_lora_base_model,
-    scan_local_loras,
 )
 from .v32.pipeline import build_v32_operation
 from .v32.postprocess import (
     _analyze_torosu_metrics,
-    _apply_paragraph_guard,
-    _apply_structure_motif_links,
     _compose_ranked_phrase_chart,
     _dynamic_v32_sections,
     _has_production_section_worker,
     _ln_gap_repairs_preserve_short_long_buckets,
     _mixed_audio_rms,
-    _postprocess_generated_notes,
     _repair_native_collisions,
     _resolve_lane_overlaps_on_grid,
     _run_sculptural_rearrange_with_fallback,
@@ -72,27 +65,6 @@ def register_v32_routes(
         separator=separator,
         requested_tempo=requested_tempo,
     )
-
-    @app.get("/api/loras")
-    def local_loras():
-        return jsonify(items=scan_local_loras(resources))
-
-    @app.post("/api/v32/lora-check")
-    def check_lora_base():
-        payload = request.get_json(silent=True)
-        if not isinstance(payload, dict) or set(payload) != {"path", "model_variant"}:
-            raise ValueError("LoRA 底座核验请求格式无效")
-        lora_path = payload["path"]
-        model_variant = payload["model_variant"]
-        if not isinstance(lora_path, str) or not lora_path.strip():
-            raise ValueError("请填写有效的 LoRA 目录路径")
-        if model_variant not in ("v32", "v32-mini"):
-            raise ValueError("V32 引擎类型无效")
-        base_variant = _read_lora_base_model(lora_path.strip())
-        return jsonify(
-            base_model=base_variant,
-            compatible=base_variant == model_variant,
-        )
 
     @app.get("/api/v32/status")
     def v32_status():

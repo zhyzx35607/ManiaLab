@@ -297,6 +297,22 @@ def _align_release_tails(
     return result, aligned
 
 
+def _pill_pairs(notes, keys: int) -> int:
+    from collections import defaultdict
+    from .mania_schema import HAND_LANES
+
+    rows = defaultdict(set)
+    for note in notes:
+        rows[int(note.start)].add(int(note.lane))
+    return sum(
+        lane + 1 in lanes
+        for lanes in rows.values()
+        for group in HAND_LANES[keys]
+        for lane in group[:-1]
+        if lane in lanes
+    )
+
+
 def _repair_release_handovers(
     notes, *, keys: int, redlines, division: int = 12,
     preserve_fln: bool = False, allow_shortening: bool = False,
@@ -316,8 +332,6 @@ def _repair_release_handovers(
         raise ValueError("减胶囊模式必须为 off、moderate 或 strong")
     result = list(notes)
     validation = validate(result, keys)
-
-    from .anti_capsule import _pill_pairs
 
     repairs = 0
     for index in sorted(range(len(result)), key=lambda i: (result[i].start, i)):

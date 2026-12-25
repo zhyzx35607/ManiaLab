@@ -136,19 +136,18 @@ def test_http_fast_timing_analysis_skips_basic_pitch_and_preserves_traditional_f
         json={"mode": "audio", "settings": {"keys": 10}},
         headers=headers,
     )
-    assert traditional.status_code == 400, traditional.json
-    assert "传统 CPU 生谱引擎已下线" in traditional.json["error"]
+    assert traditional.status_code == 404
 
     batch_traditional = client.post(
         "/api/batch/generate",
         json={
             "projects": [project_id],
-            "preset": "hybrid_adaptive",
+            "style_preset": "ai_auto",
             "engine": "traditional",
             "keys": 10,
         },
         headers=headers,
     )
     assert batch_traditional.status_code == 400
-    assert "补跑完整采音分析" in batch_traditional.json["error"] or "已下线" in batch_traditional.json["error"]
+    assert "v32" in batch_traditional.json["error"].lower()
     app.extensions["task_service"].shutdown()

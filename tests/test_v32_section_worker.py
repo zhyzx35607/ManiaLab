@@ -142,16 +142,12 @@ def test_section_temperature_never_overrides_global_temperature():
     )
     section = {"mania_column_temperature": 0.86}
 
-    assert v32_section_worker._apply_section_conditions(fallback, section) == (
-        "mania_columns_preserve_support_mass"
-    )
+    assert v32_section_worker._apply_section_conditions(fallback, section) == "global_default"
     assert fallback.temperature == 0.9
     assert fallback.mania_column_temperature == 0.86
-    assert v32_section_worker._apply_section_conditions(native, section) == (
-        "mania_columns_preserve_support_mass"
-    )
+    assert v32_section_worker._apply_section_conditions(native, section) == "global_default"
     assert native.temperature == 0.9
-    assert v32_section_worker._apply_section_conditions(unsupported, section) == "noop_greedy"
+    assert v32_section_worker._apply_section_conditions(unsupported, section) == "global_default"
     assert unsupported.temperature == 0.9
 
 

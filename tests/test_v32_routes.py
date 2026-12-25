@@ -25,12 +25,10 @@ from manialab.v32_engine import MODEL_SPECS, V32Engine
 from manialab.v32_charts import clean_snapped_model_collisions, snap_chart_to_grid
 from manialab.v32_routes import (
     _dynamic_v32_sections,
-    _postprocess_generated_notes,
     _surgical_release_handover,
     build_v32_operation,
     detect_leak_radar_bookmarks,
     register_v32_routes,
-    scan_local_loras,
 )
 from manialab.task_errors import UserVisibleTaskError
 
@@ -124,28 +122,6 @@ def test_dynamic_v32_sections_create_distinct_neural_mode_conditions():
     assert "features" not in vocal_release[0]
 
 
-def test_dynamic_v32_sections_respect_lora_clean_prefix_and_require_multiple_sections():
-    shared = {
-        "duration_ms": 20000,
-        "difficulty": 5.0,
-        "hold_note_ratio": 0.3,
-        "pattern_composer_mode": "release_composer",
-        "descriptors": ["style/clean"],
-        "lora_active": True,
-        "force_lora_descriptors": False,
-    }
-    two_sections = {"segments": [
-        {"start_ms": 0, "end_ms": 10000, "role": "verse"},
-        {"start_ms": 10000, "end_ms": 20000, "role": "chorus"},
-    ]}
-    one_section = {"segments": [
-        {"start_ms": 0, "end_ms": 20000, "role": "verse"},
-    ]}
-
-    sections = _dynamic_v32_sections(two_sections, **shared)
-
-    assert all("descriptors" not in row and "year" not in row for row in sections)
-    assert _dynamic_v32_sections(one_section, **shared) == []
 
 
 def test_production_section_worker_falls_back_when_engine_methods_are_stubbed(monkeypatch):
@@ -169,8 +145,7 @@ def test_v32_raw_skips_surgical_handover(monkeypatch):
     monkeypatch.setattr(routes, "repair_release_handovers", forbidden)
     unchanged, report = _surgical_release_handover(
         notes,
-        options={"pattern_composer_mode": "v32_raw", "torosu_ln_mode": "keep",
-                 "anti_capsule_mode": "moderate"},
+        options={"pattern_composer_mode": "v32_raw", "torosu_ln_mode": "keep"},
         tempo={"bpm": 120.0, "offset": 0.0, "division": 12},
         timing_points=[],
         keycount=7,
@@ -181,41 +156,6 @@ def test_v32_raw_skips_surgical_handover(monkeypatch):
     assert report["reason"] == "raw_composer_mode"
 
 
-def test_v32_raw_bypasses_motifs_but_honors_explicit_capsule_mode(monkeypatch):
-    import manialab.anti_capsule as anti_capsule
-    import manialab.v32_motifs as motifs
-
-    notes = [Note(0, 0, 0), Note(500, 700, 1)]
-    calls = []
-
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("raw mode must not mirror or rewrite phrase lanes")
-
-    def reduce_with_selected_mode(items, _keys, *, mode):
-        calls.append(mode)
-        return list(items), {"mode": mode}
-
-    monkeypatch.setattr(motifs, "apply_motifs", forbidden)
-    monkeypatch.setattr(anti_capsule, "reduce_capsules", reduce_with_selected_mode)
-    result, report = _postprocess_generated_notes(
-        notes,
-        options={
-            "pattern_composer_mode": "v32_raw",
-            "motif_mode": "mirror",
-            "anti_capsule_mode": "moderate",
-        },
-        audio=np.zeros(100, dtype=np.float32),
-        sample_rate=22050,
-        bpm=120,
-        offset_ms=0,
-        keycount=7,
-        cancelled=lambda: False,
-    )
-
-    assert result == notes
-    assert report["motif"]["reason"] == "raw_composer_mode"
-    assert calls == ["moderate"]
-    assert report["anti_capsule"]["mode"] == "moderate"
 
 
 def test_snapped_collision_cleanup_can_preserve_true_ln_endpoints_for_surgical_pass():
@@ -415,7 +355,6 @@ class FakeEngine:
             },
             "fast_decoder_loop_active": False,
             "lora_loaded": False,
-            "lora_path": None,
             "elapsed_seconds": 0.01,
             "peak_rss_bytes": 1024,
         }
@@ -453,8 +392,6 @@ def route_app(tmp_path, monkeypatch):
         if "star_lock_enabled" not in payload or "paragraph_guard_enabled" not in payload:
             payload = {
                 **payload,
-                "star_lock_enabled": payload.get("star_lock_enabled", False),
-                "paragraph_guard_enabled": payload.get("paragraph_guard_enabled", False),
             }
         return original_request_options(payload, engine)
 
@@ -670,13 +607,12 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
     response = client.post(
         f"/api/projects/{project_id}/v32-generate",
         json={
+            "keys": 10,
             "model_variant": "v32-mini",
             "generation_strategy": "7k_to_torosu_10k",
             "torosu_density": "dense",
             "difficulty": 5.5,
             "hold_note_ratio": 0.55,
-            "mania_column_temperature": 1.0,
-            "lora_path": "",
             "timing_confirmed": False,
         },
     )
@@ -717,8 +653,6 @@ def test_v32_candidate_uses_torus_task_pipeline_and_existing_osz_export(route_ap
     assert candidate["report"]["v32"]["upstream_audio_preprocessing"] == (
         "16 kHz mono (Mapperatorinator model input)"
     )
-    assert candidate["report"]["v32"]["postprocess"]["motif"]["mode"] == "off"
-    assert candidate["report"]["v32"]["postprocess"]["anti_capsule"]["mode"] == "off"
 
     osu_response = client.get(f"/api/projects/{project_id}/export/osu")
     assert osu_response.status_code == 200, osu_response.json
@@ -977,44 +911,6 @@ def test_v32_ranked_options_add_kiai_without_modifying_the_original_red_line(
     assert [line for line in parsed["timing"] if line.split(",")[6].strip() == "1"] == [redline]
 
 
-def test_v32_star_lock_retries_once_and_keeps_only_the_closer_candidate(route_app, monkeypatch):
-    from manialab import v32_difficulty
-
-    readings = iter((
-        {"stars": 2.0, "ln_ratio": 0.10, "objects": 3, "holds": 1},
-        {"stars": 5.4, "ln_ratio": 0.50, "objects": 3, "holds": 1},
-    ))
-    monkeypatch.setattr(v32_difficulty, "measure_osu_chart", lambda _text: next(readings))
-    client = route_app["client"]
-    project_id = route_app["project_id"]
-    response = client.post(
-        f"/api/projects/{project_id}/v32-generate",
-        json={
-            "preset": "hybrid_adaptive",
-            "model_variant": "v32-mini",
-            "generation_strategy": "7k_to_torosu",
-            "keys": 10,
-            "difficulty": 5.5,
-            "hold_note_ratio": 0.55,
-            "paragraph_guard_enabled": False,
-            "star_lock_enabled": True,
-            "timing_confirmed": False,
-        },
-    )
-
-    assert response.status_code == 200, response.json
-    job = _wait_job(client, response.json["id"])
-    assert job["status"] == "done", job
-    assert len(route_app["engine"].calls) == 2
-    state = route_app["projects"].load(project_id)
-    assert len(state["variants"]) == 2
-    selected = state["variants"][state["active"]]
-    lock = selected["report"]["v32"]["star_lock"]
-    assert lock["retry_triggered"] is True
-    assert lock["selected"] == "retry"
-    assert lock["initial"]["measurement"] == {"stars": 2.0, "ln_ratio": 0.1}
-    assert lock["retry"]["measurement"] == {"stars": 5.4, "ln_ratio": 0.5}
-    assert selected["report"]["v32"]["star_measurement"]["stars"] == 5.4
 
 
 def test_fast_timing_only_project_requires_explicit_local_timing_confirmation(route_app):
@@ -1034,7 +930,6 @@ def test_fast_timing_only_project_requires_explicit_local_timing_confirmation(ro
             "keys": 10,
             "difficulty": 5.5,
             "hold_note_ratio": 0.55,
-            "star_lock_enabled": False,
             "timing_confirmed": False,
         },
     )
@@ -1052,7 +947,6 @@ def test_fast_timing_only_project_requires_explicit_local_timing_confirmation(ro
             "keys": 10,
             "difficulty": 5.5,
             "hold_note_ratio": 0.55,
-            "star_lock_enabled": False,
             "timing_confirmed": True,
         },
     )
@@ -1350,7 +1244,7 @@ def test_v32_zero_hitobjects_error_identifies_conditions_and_retains_inference_l
 
     assert result["status"] == "error"
     for expected in (
-        "HitObjects", "v32-mini", "LoRA：未加载", "正向标签：未注入",
+        "HitObjects", "v32-mini", "正向标签：未注入",
         "负向标签：未注入", "BPM：120.0", "inference.log",
     ):
         assert expected in result["message"]
@@ -1362,113 +1256,22 @@ def test_v32_zero_hitobjects_error_identifies_conditions_and_retains_inference_l
 def test_v32_golden_defaults_are_conservative_and_explicit_style_enables_cfg(route_app):
     import manialab.v32_routes as routes
 
-    automatic, _ = routes._request_options({"key_style": "auto"}, route_app["engine"])
+    automatic, _ = routes._request_options({}, route_app["engine"])
     assert automatic["cfg_scale"] == 1.0
+    assert automatic["style_preset"] == "ai_auto"
     assert automatic["timing_source"] == "local_timing"
     assert automatic["engine_timing_source"] == "manual"
     assert automatic["descriptors"] is None
     assert automatic["negative_descriptors"] is None
     assert automatic["year"] is None
-    assert automatic["star_lock_enabled"] is False
-    assert automatic["paragraph_guard_enabled"] is False
-    assert automatic["motif_mode"] == "off"
-    assert automatic["anti_capsule_mode"] == "off"
 
-    for mode in ("off", "moderate", "strong"):
-        selected, _ = routes._request_options(
-            {"anti_capsule_mode": mode}, route_app["engine"],
-        )
-        assert selected["anti_capsule_mode"] == mode
-
-    explicit, _ = routes._request_options(
-        {"key_style": "ln_release"}, route_app["engine"],
-    )
-    assert explicit["cfg_scale"] == 1.5
-    assert explicit["descriptors"] == ("style/LN release",)
-    assert explicit["negative_descriptors"] is None
-    assert explicit["year"] == 2024
+    for legacy_key in ("key_style", "mapper_style", "lora_path", "anti_capsule_mode", "motif_mode", "star_lock_enabled"):
+        with pytest.raises(ValueError, match="未知字段"):
+            routes._request_options({legacy_key: "x"}, route_app["engine"])
 
 
-def test_ranked_composer_never_retries_with_hidden_strong_capsule_mode(
-    route_app, monkeypatch,
-):
-    import manialab.anti_capsule as anti_capsule
-    import manialab.v32_routes as routes
-
-    notes = [Note(1000, 1000, lane=0), Note(1200, 1200, lane=1)]
-    reducer_modes = []
-
-    def compose(source, **kwargs):
-        return list(source), {"mode": kwargs["mode"]}
-
-    def reduce(source, _keys, *, mode):
-        reducer_modes.append(mode)
-        return list(source), {"mode": mode, "pill_pairs_after": 1}
-
-    def handover(source, **_kwargs):
-        return list(source), {"lane_handover_repairs": 0, "shortened_lns": 0}
-
-    monkeypatch.setattr(routes, "compose_ranked_phrases", compose)
-    monkeypatch.setattr(routes, "repair_release_handovers", handover)
-    monkeypatch.setattr(anti_capsule, "reduce_capsules", reduce)
-
-    result, report = routes._compose_ranked_phrase_chart(
-        notes,
-        options={
-            "pattern_composer_mode": "ranked_composer",
-            "anti_capsule_mode": "moderate",
-            "torosu_ln_mode": "keep",
-        },
-        tempo={"bpm": 150, "offset": 0, "division": 12},
-        timing_points=[],
-        keycount=7,
-        stems={},
-        sample_rate=22050,
-        structure_report={},
-    )
-
-    assert result == notes
-    assert reducer_modes == ["moderate", "off"]
-    assert "strong" not in reducer_modes
-    assert report["anti_capsule"]["mode"] == "moderate"
-    assert report["final_capsule_audit"]["pill_pairs_after"] == 1
-    assert report["final_handover"]["unresolved_ln_collisions"] == 0
-    assert report["final_handover"]["lane_handover_repairs"] == 0
 
 
-def test_v32_lora_ignores_selected_tags_unless_override_is_explicit(route_app, tmp_path):
-    import manialab.v32_routes as routes
-
-    adapter = tmp_path / "adapter"
-    adapter.mkdir()
-    (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
-    (adapter / "adapter_model.safetensors").write_bytes(b"test")
-    (adapter / "lora-manifest.json").write_text(
-        json.dumps({"base_model": {"variant": "v32-mini"}}),
-        encoding="utf-8",
-    )
-    payload = {
-        "lora_path": str(adapter),
-        "key_style": "ln_release",
-        "positive_descriptors": ["expression/repetition"],
-        "negative_filters_enabled": True,
-    }
-
-    protected, _ = routes._request_options(payload, route_app["engine"])
-    assert protected["descriptors"] is None
-    assert protected["negative_descriptors"] is None
-    assert protected["year"] is None
-    assert protected["force_lora_descriptors"] is False
-
-    forced, _ = routes._request_options(
-        {**payload, "force_lora_descriptors": True}, route_app["engine"],
-    )
-    assert forced["descriptors"] == (
-        "expression/repetition", "style/LN release",
-    )
-    assert forced["negative_descriptors"] is not None
-    assert forced["year"] == 2024
-    assert forced["force_lora_descriptors"] is True
 
 
 def test_v32_legacy_manual_timing_uses_local_single_red_line_and_real_division(route_app):
@@ -1482,7 +1285,6 @@ def test_v32_legacy_manual_timing_uses_local_single_red_line_and_real_division(r
             "offset": 3181,
             "division": 8,
             "timing_confirmed": False,
-            "star_lock_enabled": False,
         },
     )
     assert response.status_code == 200, response.json
@@ -1517,62 +1319,10 @@ def test_v32_accepts_48_subdivision_and_persists_it(route_app):
     assert candidate["report"]["v32"]["minimum_ln_gap"]["division"] == 48
 
 
-def test_v32_rejects_lora_with_wrong_base_model_before_queueing(route_app, tmp_path):
-    adapter = tmp_path / "mini-adapter"
-    adapter.mkdir()
-    (adapter / "lora-manifest.json").write_text(
-        json.dumps({"base_model": {"variant": "v32-mini"}}),
-        encoding="utf-8",
-    )
-    response = route_app["client"].post(
-        f"/api/projects/{route_app['project_id']}/v32-generate",
-        json={"model_variant": "v32", "lora_path": str(adapter)},
-    )
-
-    assert response.status_code == 400
-    assert "使用 v32-mini 底座" in response.json["error"]
-    assert "当前引擎为 v32" in response.json["error"]
-    assert not route_app["tasks"].has_active()
-    assert route_app["engine"].calls == []
 
 
-def test_v32_rejects_lora_without_verifiable_base_manifest_before_queueing(route_app, tmp_path):
-    adapter = tmp_path / "legacy-adapter"
-    adapter.mkdir()
-    response = route_app["client"].post(
-        f"/api/projects/{route_app['project_id']}/v32-generate",
-        json={"model_variant": "v32-mini", "lora_path": str(adapter)},
-    )
-
-    assert response.status_code == 400
-    assert "缺少 lora-manifest.json" in response.json["error"]
-    assert not route_app["tasks"].has_active()
-    assert route_app["engine"].calls == []
 
 
-def test_custom_lora_base_check_returns_match_status_without_queueing(route_app, tmp_path):
-    adapter = tmp_path / "checked-adapter"
-    adapter.mkdir()
-    (adapter / "lora-manifest.json").write_text(
-        json.dumps({"base_model": {"variant": "v32-mini"}}),
-        encoding="utf-8",
-    )
-
-    matching = route_app["client"].post(
-        "/api/v32/lora-check",
-        json={"path": str(adapter), "model_variant": "v32-mini"},
-    )
-    mismatching = route_app["client"].post(
-        "/api/v32/lora-check",
-        json={"path": str(adapter), "model_variant": "v32"},
-    )
-
-    assert matching.status_code == 200
-    assert matching.json == {"base_model": "v32-mini", "compatible": True}
-    assert mismatching.status_code == 200
-    assert mismatching.json == {"base_model": "v32-mini", "compatible": False}
-    assert not route_app["tasks"].has_active()
-    assert route_app["engine"].calls == []
 
 
 def test_v32_7k_inference_is_reused_for_multiple_target_keysets(route_app):
@@ -1590,7 +1340,6 @@ def test_v32_7k_inference_is_reused_for_multiple_target_keysets(route_app):
             "difficulty": 15.0,
             "cfg_scale": 1.4,
             "hold_note_ratio": 0.3,
-            "mania_column_temperature": 1.0,
             "torosu_density": "dense",
             "torosu_keep_jacks": True,
             "torosu_ln_mode": "keep",
@@ -1658,7 +1407,6 @@ def test_v32_sculptural_rearrange_bypasses_torosu_single_and_multi_keyset(route_
             "difficulty": 5.5,
             "cfg_scale": 1.0,
             "hold_note_ratio": 0.3,
-            "mania_column_temperature": 1.0,
             "torosu_density": "dense",
             "torosu_keep_jacks": True,
             "torosu_ln_mode": "keep",
@@ -1705,7 +1453,6 @@ def test_v32_sculptural_rearrange_bypasses_torosu_single_and_multi_keyset(route_
             "difficulty": 5.5,
             "cfg_scale": 1.0,
             "hold_note_ratio": 0.3,
-            "mania_column_temperature": 1.0,
             "torosu_density": "dense",
             "torosu_keep_jacks": True,
             "torosu_ln_mode": "keep",
@@ -1738,7 +1485,6 @@ def test_v32_native_route_generates_each_selected_keyset_in_order(route_app):
             "difficulty": 5.5,
             "cfg_scale": 1.0,
             "hold_note_ratio": 0.3,
-            "mania_column_temperature": 1.0,
             "torosu_density": "dense",
             "timing_confirmed": False,
         },
@@ -1940,11 +1686,11 @@ def test_v32_cancel_keeps_candidate_history_unchanged(route_app):
 @pytest.mark.parametrize(
     "keys,preset,model_keys,keep_jacks,density",
     [
-        (6, "rice_stream", 7, False, "dense"),
-        (7, "rice_jack", 7, True, "more-dense"),
-        (8, "hybrid_adaptive", 7, True, "dense"),
-        (9, "ln_focus", 7, True, "dense"),
-        (10, "rice_stream", 7, False, "dense"),
+        (6, "rhythm_percussive", 7, False, "dense"),
+        (7, "pop_narrative", 7, True, "dense"),
+        (8, "balanced", 7, True, "dense"),
+        (9, "vocal_release", 7, True, "dense"),
+        (10, "ai_auto", 7, True, "dense"),
     ],
 )
 def test_v32_named_presets_emit_requested_6_to_10k_and_real_torosu_options(
@@ -2288,59 +2034,15 @@ def test_v32_route_persists_creator_preset_and_version_suffix(route_app):
     job = _wait_job(client, response.json["id"])
     assert job["status"] == "done", job
     candidate = route_app["projects"].load(project_id)["variants"][-1]
-    assert candidate["preset"] == "hybrid_adaptive"
+    assert candidate["preset"] == "balanced"
     assert candidate["metadata"] == {
         "creator": "zhyzx35607",
         "version_suffix": "adaptive-v1",
     }
 
 
-def test_local_lora_scan_lists_only_valid_direct_child_adapters(tmp_path):
-    lora_root = tmp_path / "assets" / "lora"
-    valid = lora_root / "tiny"
-    valid.mkdir(parents=True)
-    (valid / "adapter_config.json").write_text("{}", encoding="utf-8")
-    (valid / "adapter_model.safetensors").write_bytes(b"weights")
-    (valid / "lora-manifest.json").write_text(
-        '{"name":"LN Focus","base_model":{"variant":"v32-mini"}}',
-        encoding="utf-8",
-    )
-    incomplete = lora_root / "incomplete"
-    incomplete.mkdir()
-    (incomplete / "adapter_config.json").write_text("{}", encoding="utf-8")
-    nested = lora_root / "nested"
-    nested.mkdir()
-    hidden = nested / "child"
-    hidden.mkdir()
-    (hidden / "adapter_config.json").write_text("{}", encoding="utf-8")
-    (hidden / "adapter_model.safetensors").write_bytes(b"weights")
-
-    assert scan_local_loras(tmp_path) == [{
-        "id": "tiny",
-        "label": "LN Focus",
-        "path": str(valid.resolve()),
-        "base_model": "v32-mini",
-        "location": "bundle",
-    }]
 
 
-def test_frozen_local_lora_overrides_same_named_bundled_adapter(tmp_path, monkeypatch):
-    import manialab.v32_routes as routes
-
-    monkeypatch.setattr(routes.sys, "frozen", True, raising=False)
-    resources = tmp_path / "_internal"
-    bundled = resources / "assets" / "lora" / "focus"
-    portable = resources.parent / "assets" / "lora" / "focus"
-    for directory, content in ((bundled, b"bundle"), (portable, b"portable")):
-        directory.mkdir(parents=True)
-        (directory / "adapter_config.json").write_text("{}", encoding="utf-8")
-        (directory / "adapter_model.safetensors").write_bytes(content)
-
-    rows = scan_local_loras(resources)
-
-    assert len(rows) == 1
-    assert rows[0]["path"] == str(portable.resolve())
-    assert rows[0]["location"] == "portable"
 
 
 @pytest.mark.parametrize("mode", ["sculptural_legato", "sculptural_peak", "tourney_release"])

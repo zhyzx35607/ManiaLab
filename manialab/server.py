@@ -20,11 +20,10 @@ from .meter import meter_for_clock, stable_audio_clock, valid_audio_clock
 from .playback_routes import register_playback_routes
 from .project_routes import register_project_routes
 from .separation import Separator
+from .settings_routes import register_settings_routes, settings_summary
 from .storage import MAX_IMPORT_BYTES, Projects, safe_path
-from .style import describe_chart
 from .task_service import ProjectTasks
 from .timing import DIVISIONS
-from .timing_routes import register_timing_routes
 from .torosu_bridge import TorosuBridgeError, _cli_path
 from .v32_engine import V32Engine
 from .v32_routes import register_v32_routes
@@ -52,9 +51,8 @@ def create_app(resources, data_root):
         v32_engine=v32_engine,
         v32_separator=v32_separator,
     )
-    register_project_routes(
-        app, projects, task_service, parameters=parameters, describe_chart=describe_chart,
-    )
+    register_project_routes(app, projects, task_service, parameters=parameters)
+    register_settings_routes(app, data_root=data_root)
 
     @app.before_request
     def protect():
@@ -104,16 +102,17 @@ def create_app(resources, data_root):
             version=__version__,
             defaults=DEFAULTS,
             projects=projects.recent(),
-            capabilities={"audio": True, "remap": True, "v32": True},
+            capabilities={"audio": True, "v32": True, "agent": True},
             separator=separator_status,
             v32_engine=v32_status,
             torosu=torosu_status,
+            settings_summary=settings_summary(data_root),
         )
 
     def current_audio(state):
         if state.get("audio"):
             return safe_path(projects.path(state["id"]) / "files", state["audio"])
-        raise ValueError("项目没有音频；请导入包含音频的 .osz，或同时选择 .osu 与音频")
+        raise ValueError("项目没有音频；请导入音频或包含音频的 .osz 音源包")
 
     def submit(pid, operation, *, identity=None, cleanup=None):
         return jsonify(task_service.submit(pid, operation, identity=identity, cleanup=cleanup))
@@ -139,13 +138,14 @@ def create_app(resources, data_root):
 
     def requested_tempo(payload, state):
         analysis = state.get("analysis") or {}
-        detected = analysis.get("tempo")
+        manual = state.get("manual_timing")
+        detected = manual if valid_audio_clock(manual) else analysis.get("tempo")
         if not valid_audio_clock(detected):
             detected = {"bpm": 120, "offset": 0}
         detected_for_request = detected
-        explicit_bpm = "bpm" in payload
-        explicit_offset = "offset" in payload
-        if not explicit_bpm and not explicit_offset:
+        explicit_bpm = "bpm" in payload and payload["bpm"] is not None
+        explicit_offset = "offset" in payload and payload["offset"] is not None
+        if not explicit_bpm and not explicit_offset and not valid_audio_clock(manual):
             precise = [
                 item for item in detected.get("precise_candidates", [])
                 if isinstance(item, dict)
@@ -179,10 +179,9 @@ def create_app(resources, data_root):
             detected_offset = math.floor(detected_for_request["offset"] - shift + .5)
         else:
             detected_offset = float(detected_for_request["offset"] - shift)
-        bpm, offset = (
-            float(payload.get("bpm", detected_for_request["bpm"])),
-            float(payload.get("offset", detected_offset)),
-        )
+        raw_bpm = payload["bpm"] if explicit_bpm else detected_for_request["bpm"]
+        raw_offset = payload["offset"] if explicit_offset else detected_offset
+        bpm, offset = float(raw_bpm), float(raw_offset)
         if not math.isfinite(bpm) or not 10 <= bpm <= 1000 or not math.isfinite(offset) or abs(offset) > 600000:
             raise ValueError("BPM 或 Offset 无效")
         division = payload.get("division", detected_for_request.get("division", 4))
@@ -210,7 +209,6 @@ def create_app(resources, data_root):
         requested_shift=requested_shift,
         services=analysis_services,
     )
-    register_timing_routes(app, projects=projects, requested_tempo=requested_tempo)
     register_candidate_routes(
         app,
         submit=submit,

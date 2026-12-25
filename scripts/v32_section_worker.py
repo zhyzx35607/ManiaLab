@@ -64,9 +64,7 @@ def _apply_section_conditions(args, section):
             setattr(args, name, section[name])
     if "mania_column_temperature" not in section:
         return "global_default"
-    from manialab.v32_column_temperature import sampling_scope
-
-    return sampling_scope(args)
+    return "global_default"
 
 
 def _validated_section_cleanup(raw_cleanup):
@@ -897,13 +895,8 @@ def run_request(request_path: str | Path) -> dict:
     from hydra import compose, initialize_config_dir
     from omegaconf import OmegaConf
 
-    # Preserve upstream top_p / temperature sampling by default; only install
-    # the experimental column-temperature logits patch when explicitly requested.
+    # Preserve upstream top_p / temperature sampling.
     column_temperature_adapter = None
-    if request.get("enable_column_temperature_patch"):
-        from manialab.v32_column_temperature import install_column_temperature
-
-        column_temperature_adapter = install_column_temperature(inference)
 
     config_dir = mapper_repo / "configs" / "inference"
     overrides = [

@@ -713,7 +713,7 @@ def test_options_support_all_6_to_10k_modes_and_legacy_strategy_aliases(
 
     assert options["model_keycount"] == model_keys
     assert options["keys"] == target_keys
-    assert options["preset"] == "rice_stream"
+    assert options["preset"] == "rhythm_percussive"
 
 
 def test_engine_normalizes_legacy_preset_names():
@@ -728,7 +728,7 @@ def test_engine_normalizes_legacy_preset_names():
         preset="balanced",
     )
 
-    assert options["preset"] == "hybrid_adaptive"
+    assert options["preset"] == "balanced"
 
 
 @pytest.mark.parametrize(

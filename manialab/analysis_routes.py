@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from flask import jsonify, request
 
-from .chart_workspace import audio_work
 from .fast_timing import analyze_fast_timing
 from .task_service import MAX_BATCH_SIZE
 
@@ -23,7 +22,7 @@ def register_analysis_routes(app, *, projects, task_service, current_audio, subm
         def operation(state, progress, cancelled):
             if state.get("mode") != "audio":
                 raise ValueError("极速拍线只支持音频项目")
-            work = audio_work(projects.path(pid), state)
+            work = projects.path(pid)
             state["analysis"] = analyze_fast_timing(
                 current_audio(state), work, progress, cancelled,
             )

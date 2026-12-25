@@ -60,53 +60,19 @@ def test_generated_defaults_have_language_tags_and_background():
 
 def test_v32_version_records_generation_context_in_ascii_and_manual_version_wins():
     variant = {
-        "preset": "ln_focus",
-        "settings": {"keys": 10, "torosu_density": "dense"},
+        "preset": "vocal_release",
+        "take_index": 2,
+        "settings": {"keys": 10},
         "metadata": {"creator": "Mapper", "version_suffix": "summer-v2"},
-        "report": {"v32": {"model_variant": "v32-mini", "lora_loaded": True,
-                            "lora_path": "models/adapter-300", "generation_strategy": "7k_to_torosu",
-                            "target_keys": 10, "difficulty": 8.0, "cfg_scale": 1.4,
-                            "torosu": {"density": "dense"}}},
+        "report": {"v32": {"model_variant": "v32-mini", "target_keys": 10, "difficulty": 8.0}},
     }
     notes = [Note(0, 100), Note(200, 200)]
     state = {"title": "Track", "artist": "Artist", "audio": "track.mp3"}
     value = metadata.effective_metadata(state, variant, notes, 10)
-    assert value["Version"] == "LN Focus [v32-mini+adapter-300 7to10K 8.0sr LN50% dense CFG1.4] summer-v2"
+    assert value["Version"] == "Vocal Release [10K 8.0sr LN50% Take 2] summer-v2"
     assert value["Version"].isascii()
     state["export_metadata"] = {"Version": "My Hand Edited Version"}
     assert metadata.effective_metadata(state, variant, notes, 10)["Version"] == "My Hand Edited Version"
-
-
-@pytest.mark.parametrize(
-    ("key_style", "descriptors", "expected"),
-    [
-        ("ln_release", ["style/LN release"], "LN Release"),
-        ("auto", ["expression/repetition", "style/generic hybrid"], "Generic Hybrid"),
-        ("ln_mixed", ["style/LN mixed "], "LN Mixed"),
-    ],
-)
-def test_v32_version_marks_selected_native_key_style(key_style, descriptors, expected):
-    variant = {
-        "preset": "hybrid_adaptive",
-        "settings": {"keys": 10},
-        "report": {"v32": {
-            "model_variant": "v32-mini",
-            "generation_strategy": "7k_to_torosu",
-            "target_keys": 10,
-            "difficulty": 5.5,
-            "key_style": key_style,
-            "descriptors": descriptors,
-        }},
-    }
-    value = metadata.effective_metadata(
-        {"title": "Track", "artist": "Artist", "audio": "track.mp3"},
-        variant,
-        [Note(0, 0)],
-        10,
-    )
-
-    assert expected in value["Version"]
-    assert value["Version"].isascii()
 
 
 def test_generated_background_event_is_separate_from_template_comment_and_overrides_apply():
@@ -139,21 +105,5 @@ def test_osu_export_name_uses_ascii_metadata_and_cleans_windows_characters():
     assert chart == "Ge Shou - Ying Hua Cao _ Xia (_CON) [LN Focus].osu"
 
 
-def test_online_catalog_is_bounded_and_silent_on_failure(monkeypatch):
-    monkeypatch.setattr(metadata, "_LOOKUP_TIMEOUT", .01)
-
-    def never_returns(*_args):
-        import time
-        time.sleep(.2)
-        return []
-
-    monkeypatch.setattr(metadata, "_itunes", never_returns)
-    assert metadata.online_metadata({"TitleUnicode": "\u6a31\u82b1\u8349", "ArtistUnicode": "Artist"}) == {}
-
-
-def test_online_catalog_returns_matched_english_row(monkeypatch):
-    monkeypatch.setattr(metadata, "_itunes", lambda query, country, timeout: [{
-        "trackId": 1, "trackName": "Ying Hua Cao", "artistName": "Artist",
-        "collectionName": "Album", "primaryGenreName": "Pop", "releaseDate": "2020-01-01"}])
-    result = metadata.online_metadata({"TitleUnicode": "\u6a31\u82b1\u8349", "ArtistUnicode": "Artist", "Title": "Ying Hua Cao"})
-    assert result["Title"] == "Ying Hua Cao" and result["Source"] == "Album"
+def test_online_catalog_offline_stub_returns_empty():
+    assert metadata.online_metadata({"TitleUnicode": "test", "ArtistUnicode": "Artist"}) == {}

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from manialab.anti_capsule import _pill_pairs
+from manialab.v32_phrase_composer import _pill_pairs
 from manialab.domain import Note, validate
 from manialab.v32_phrase_composer import (
     compose_ranked_phrases,

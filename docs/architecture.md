@@ -2,12 +2,13 @@
 
 > **交接提示**：阅读本文件时务必区分**当前代码现状**与 **ManiaLab 3.0 目标架构**，不要误以为 3.0 新模块已经落地。
 
-## 当前仓库代码现状（`a47dae7` 基线）
+## 当前仓库代码现状（Ticket #07 收口基线）
 
-业务代码目前仍处于 **ManiaLab 2.0 收口基线**（纯 V32 + Torosu + Workbench，尚待 **Ticket #07** 执行大瘦身与前端重建）：
-- 领域与路由：`manialab/mania_schema.py`、`domain.py`、`server.py`、`*_routes.py`、`task_service.py`、`storage.py`。
-- 待瘦身移除的 2.0 模块：`generation.py`（Remap）、`chart_workspace.py`、`style.py`、`audition.py`、`editing.py`、`candidate_edit_journal.py`、`review.py`、`selection_report.py`、`v32_mappers.py`、`v32_motifs.py`、`v32_paragraph_guard.py`、`v32_column_temperature.py`、旧前端 `chart-preview.js` / `js/chart-canvas.js` / `note-editor.js` / `timing-detail.js` / `js/timing-ui.js` / `audio-clock.js`。
-- V32 核心：`manialab/v32/{options,postprocess,pipeline}.py`、`v32_engine.py`、`v32_device.py`、`torosu_bridge.py`、`stems.py`、`separation.py`。
+ManiaLab 3.0 **Phase 1（工单 #07）大瘦身与极简双 Tab 前端重建已完成**：
+- 已永久删除 15 个旧 2.0 后端模块（`generation`、`chart_workspace`、`style`、`audition`、`timing_routes`、`editing`、`candidate_edit_journal`、`review`、`selection_report`、`v32_mappers`、`v32_motifs`、`v32_paragraph_guard`、`v32_column_temperature`、`anti_capsule`、`v32_calibration`）、6 个旧前端文件（`chart-preview.js`、`js/chart-canvas.js`、`note-editor.js`、`timing-detail.js`、`js/timing-ui.js`、`audio-clock.js`）及 `scripts/verify_chart_workspaces.py`（净删约 18,900 行）。
+- 已落地：`manialab/settings_routes.py`（OpenAI 兼容配置、分轨档位、缓存清理占位，API Key 仅存 `data_root/user_settings.json` 且响应严格脱敏）、`.osz` 音源+封面+首条红线导入（零转键，拒绝纯 `.osu`）、`POST /api/projects/<pid>/timing` 手动覆盖/重置、升级版 `POST /api/batch/generate`（`per_project_overrides` + `draw_count` 1–4 多版同包）、结构化 `creation_notes` 占位，以及极简双 Tab 前端（单曲制谱 / 批量抽卡出包 + 轻量 `<audio>` 播放条 + 设置抽屉）。
+- 保留底盘：`manialab/v32/{options,postprocess,pipeline}.py`、`v32_engine.py`、`v32_device.py`、`torosu_bridge.py`、`stems.py`、`separation.py`、`export_routes.py`、`ab_export.py`（仅复用媒体引用工具）、`sculptural/`（待 Ticket #09 由通用编舞编译器替代）。
+- 尚未落地（后续工单）：`manialab/media_cache.py` 与 5 轨语义引擎（Ticket #08）、`manialab/compiler/`（Ticket #09）、`manialab/agent/`（Ticket #10）。
 
 ## ManiaLab 3.0 目标架构（Ticket #07 – #11 逐步落地）
 
