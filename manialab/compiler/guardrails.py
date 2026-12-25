@@ -44,6 +44,7 @@ def enforce_guardrails(
         "trimmed_overlaps": 0,
         "downgraded_short_lns": 0,
         "released_for_hand_cap": 0,
+        "broken_unintended_jacks": 0,
         "output_objects": 0,
     }
 
@@ -141,6 +142,79 @@ def enforce_guardrails(
             pass
         active_holds.append(idx)
 
+    # 5. Break unintended rapid consecutive same-lane jacks (>= 3 in a row, non-override).
+    jack_window_ms = max(195.0, beat_ms * 0.55)
+    lane_clean.sort(key=lambda item: (item.start, item.lane, item.end))
+    # Build per-start occupancy map and lane active intervals for safe relocation.
+    starts_occ: dict[int, set[int]] = defaultdict(set)
+    lane_intervals: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    for n in lane_clean:
+        starts_occ[n.start].add(n.lane)
+        lane_intervals[n.lane].append((n.start, n.end))
+
+    def _lane_is_free(target_lane: int, s: int, e: int) -> bool:
+        if target_lane in starts_occ[s]:
+            return False
+        for os_, oe_ in lane_intervals[target_lane]:
+            if os_ == s:
+                return False
+            if oe_ > os_ and os_ < e and s < oe_ + min_release_gap:
+                return False
+            if s <= oe_ and oe_ > os_ and s - oe_ < min_release_gap:
+                return False
+            if e > s and s < os_ and e + min_release_gap > os_:
+                return False
+        return True
+
+    last_start_by_lane: dict[int, int] = {}
+    consec_by_lane: dict[int, int] = defaultdict(int)
+    for idx, curr in enumerate(lane_clean):
+        prev_s = last_start_by_lane.get(curr.lane)
+        is_rapid = prev_s is not None and 0 < (curr.start - prev_s) < jack_window_ms
+        if curr.source == "override":
+            consec_by_lane[curr.lane] = 1
+            last_start_by_lane[curr.lane] = curr.start
+            continue
+        if is_rapid:
+            consec_by_lane[curr.lane] += 1
+        else:
+            consec_by_lane[curr.lane] = 1
+
+        if consec_by_lane[curr.lane] >= 3:
+            candidates = sorted(
+                (l for l in range(keys) if l != curr.lane),
+                key=lambda l: (
+                    0 if (curr.start - last_start_by_lane.get(l, -100000)) >= jack_window_ms else 1,
+                    abs(l - curr.lane),
+                    consec_by_lane.get(l, 0),
+                ),
+            )
+            moved = False
+            for cand in candidates:
+                if _lane_is_free(cand, curr.start, curr.end):
+                    # Update interval bookkeeping before moving.
+                    old_lane = curr.lane
+                    starts_occ[curr.start].discard(old_lane)
+                    starts_occ[curr.start].add(cand)
+                    if (curr.start, curr.end) in lane_intervals[old_lane]:
+                        lane_intervals[old_lane].remove((curr.start, curr.end))
+                    lane_intervals[cand].append((curr.start, curr.end))
+                    lane_clean[idx] = Note(
+                        start=curr.start, end=curr.end, lane=cand,
+                        strength=curr.strength, source=curr.source,
+                        id=curr.id, raw="", voice=curr.voice,
+                    )
+                    last_start_by_lane[cand] = curr.start
+                    consec_by_lane[cand] = consec_by_lane.get(cand, 0) + 1
+                    consec_by_lane[old_lane] = 0
+                    stats["broken_unintended_jacks"] += 1
+                    moved = True
+                    break
+            if not moved:
+                last_start_by_lane[curr.lane] = curr.start
+        else:
+            last_start_by_lane[curr.lane] = curr.start
+
     # Final safety sort & strict validation assertion.
     lane_clean.sort(key=lambda item: (item.start, item.lane, item.end))
     check = validate(lane_clean, keys)
@@ -160,7 +234,7 @@ def evaluate_compiled_chart(
     sections: list[dict] | tuple[dict, ...] = (),
 ) -> dict:
     """Compute objective difficulty, hand-load, contrast & ergonomic metrics."""
-    del bpm, offset_ms
+    del offset_ms
     total = len(notes)
     if total == 0:
         return {
@@ -176,6 +250,10 @@ def evaluate_compiled_chart(
             "max_simultaneous_holds": 0,
             "max_chord_size": 0,
             "short_jack_count": 0,
+            "short_jack_threshold_ms": 0.0,
+            "max_lane_share": 0.0,
+            "max_consecutive_same_lane": 0,
+            "lane_distribution": [0] * max(1, keys),
             "section_nps": [],
             "section_nps_contrast": 0.0,
         }
@@ -186,6 +264,10 @@ def evaluate_compiled_chart(
     except Exception:
         stars = 0.0
 
+    beat_ms = 60000.0 / max(10.0, float(bpm))
+    # BPM-adaptive jack detection (e.g. 86 BPM -> 335 ms catches 1/4-beat jacks).
+    jack_thresh_ms = max(130.0, beat_ms * 0.48)
+
     holds = sum(1 for n in notes if n.end > n.start)
     span_s = max(1.0, (notes[-1].end - notes[0].start) / 1000.0)
     left_lanes, right_lanes, center_lane = hand_partition(keys)
@@ -193,18 +275,32 @@ def evaluate_compiled_chart(
     right_cnt = sum(1 for n in notes if n.lane in right_lanes)
     center_cnt = sum(1 for n in notes if center_lane is not None and n.lane == center_lane)
 
-    # Peak 1s NPS and chord size.
+    lane_counts = [0] * max(1, keys)
     starts_by_ms: dict[int, int] = defaultdict(int)
     by_sec: dict[int, int] = defaultdict(int)
     last_lane_start: dict[int, int] = {}
+    consec_lane_hits: dict[int, int] = defaultdict(int)
     short_jacks = 0
+    max_consec = 1 if notes else 0
+    prev_chord_lanes: set[int] = set()
+    prev_chord_start = -100000
     for n in notes:
+        if 0 <= n.lane < keys:
+            lane_counts[n.lane] += 1
         starts_by_ms[n.start] += 1
         by_sec[n.start // 1000] += 1
         prev = last_lane_start.get(n.lane)
-        if prev is not None and 0 < n.start - prev < 120:
+        if prev is not None and 0 < n.start - prev < jack_thresh_ms:
             short_jacks += 1
+            consec_lane_hits[n.lane] += 1
+        else:
+            consec_lane_hits[n.lane] = 1
+        if consec_lane_hits[n.lane] > max_consec:
+            max_consec = consec_lane_hits[n.lane]
         last_lane_start[n.lane] = n.start
+        del prev_chord_lanes, prev_chord_start
+        prev_chord_lanes = set()
+        prev_chord_start = -100000
 
     # Sweep-line max simultaneous holds.
     events = []
@@ -247,6 +343,10 @@ def evaluate_compiled_chart(
         "max_simultaneous_holds": max_h,
         "max_chord_size": max(starts_by_ms.values(), default=0),
         "short_jack_count": short_jacks,
+        "short_jack_threshold_ms": round(jack_thresh_ms, 1),
+        "max_lane_share": round(max(lane_counts) / total, 3),
+        "max_consecutive_same_lane": max_consec,
+        "lane_distribution": lane_counts,
         "section_nps": section_nps,
         "section_nps_contrast": contrast,
     }

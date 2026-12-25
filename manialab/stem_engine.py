@@ -21,6 +21,12 @@ from scipy.signal import butter, istft, sosfiltfilt, stft
 from .audio_io import decode
 from .cancellation import stop_process
 from .media_cache import MediaCache
+from .v32_vocal_boost import (
+    DEMUCS_MODEL_FILENAME,
+    DEMUCS_SAMPLE_RATE,
+    _decode_stereo,
+    _run_demucs_worker,
+)
 from .worker_process import start_worker
 
 
@@ -31,6 +37,7 @@ TARGET_SR = 22050
 
 ENGINE_BS_ROFORMER_SW = "bs_roformer_sw"
 ENGINE_HTDEMUCS_6S = "htdemucs_6s"
+ENGINE_HDEMUCS_4S = "hdemucs_4s"
 ENGINE_SPECTRAL_FALLBACK = "spectral_fallback"
 NEURAL_ENGINES = (ENGINE_BS_ROFORMER_SW, ENGINE_HTDEMUCS_6S)
 
@@ -106,8 +113,8 @@ def spectral_decompose_5stems(samples: np.ndarray, sample_rate: int = TARGET_SR)
     harm = _fit(harm_raw)
     bass = _fit(_safe_band(harm, sample_rate, 30.0, 180.0))
     vocals = _fit(_safe_band(harm, sample_rate, 280.0, 3400.0))
-    piano = _fit(_safe_band(harm, sample_rate, 180.0, 4800.0) * 0.65)
-    guitar = _fit(_safe_band(harm, sample_rate, 160.0, 2600.0) * 0.55)
+    piano = _fit(_safe_band(audio, sample_rate, 800.0, 5200.0) * 0.55)
+    guitar = _fit(_safe_band(harm, sample_rate, 180.0, 1400.0) * 0.6)
     other = _fit(_safe_band(harm, sample_rate, 3400.0, min(9500.0, sample_rate * 0.45)))
 
     del freqs, spec, mag, harmonic_mag, percussive_mag, h_mask, p_mask
@@ -144,22 +151,79 @@ def _stem_python() -> Path | None:
     return None
 
 
+def _split_clean_other_stem(other_stem: np.ndarray, sample_rate: int = TARGET_SR) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Split a neural vocal/drum-free ``other`` stem into distinct piano/guitar/other proxies."""
+    arr = np.asarray(other_stem, dtype=np.float32)
+    n = int(arr.size)
+    if n < 256:
+        zeros = np.zeros(n, dtype=np.float32)
+        return zeros.copy(), zeros.copy(), arr.copy()
+    nperseg = min(1024, max(256, 1 << int(np.floor(np.log2(n)))))
+    noverlap = nperseg // 2
+    _freqs, _times, spec = stft(arr, fs=sample_rate, nperseg=nperseg, noverlap=noverlap, boundary="zeros")
+    mag = np.abs(spec)
+    h_mag = median_filter(mag, size=(1, 9))
+    p_mag = median_filter(mag, size=(9, 1))
+    h_mask = (h_mag ** 2) / (h_mag ** 2 + p_mag ** 2 + 1e-12)
+    _, attack_raw = istft(spec * (1.0 - h_mask), fs=sample_rate, nperseg=nperseg, noverlap=noverlap, boundary=True)
+    _, sustain_raw = istft(spec * h_mask, fs=sample_rate, nperseg=nperseg, noverlap=noverlap, boundary=True)
+
+    def _fit(buf: np.ndarray) -> np.ndarray:
+        out = buf[:n].astype(np.float32, copy=False)
+        if out.size < n:
+            out = np.pad(out, (0, n - out.size))
+        return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
+
+    piano = _fit(_safe_band(_fit(attack_raw) * 0.75 + arr * 0.25, sample_rate, 600.0, 5600.0))
+    guitar = _fit(_safe_band(_fit(sustain_raw), sample_rate, 180.0, 1800.0))
+    other = _fit(_safe_band(_fit(sustain_raw), sample_rate, 1800.0, min(9500.0, sample_rate * 0.45)))
+    return piano, guitar, other
+
+
+def _find_hdemucs_4s_runtime(resources: Path, data_root: Path, v32_engine=None) -> tuple[Path | None, Path | None]:
+    """Locate an installed V32/CUDA Python and local ``hdemucs_high_trained.pt`` checkpoint."""
+    candidates_py: list[Path] = []
+    if v32_engine is not None and getattr(v32_engine, "python", None) is not None:
+        candidates_py.append(Path(v32_engine.python))
+    env_py = _stem_python()
+    if env_py is not None:
+        candidates_py.append(env_py)
+    candidates_py.extend([
+        data_root / "mapperatorinator-v32" / "venv" / "Scripts" / "python.exe",
+        data_root / "mapperatorinator-v32" / "venv" / "bin" / "python",
+    ])
+    py = next((p.resolve() for p in candidates_py if p.is_file()), None)
+
+    candidates_model: list[Path] = [
+        data_root / "models" / "demucs" / DEMUCS_MODEL_FILENAME,
+        resources / "assets" / "deep" / DEMUCS_MODEL_FILENAME,
+    ]
+    env_cache = os.getenv("MANIALAB_CACHE_ROOT")
+    if env_cache:
+        candidates_model.append(Path(env_cache) / "demucs" / DEMUCS_MODEL_FILENAME)
+    model = next((p.resolve() for p in candidates_model if p.is_file()), None)
+    return py, model
+
+
 class StemEngine:
     """Orchestrates cached 5-stem separation for RTX 4050 6 GB + CPU fallback."""
 
-    def __init__(self, resources: str | Path, data_root: str | Path, *, separator=None):
+    def __init__(self, resources: str | Path, data_root: str | Path, *, separator=None, v32_engine=None):
         self.resources = Path(resources).resolve()
         self.data_root = Path(data_root).resolve()
         self.separator = separator
+        self.v32_engine = v32_engine
 
     def status(self, preferred_engine: str = ENGINE_BS_ROFORMER_SW) -> dict:
         py = _stem_python()
         roformer_model = _find_roformer_model(self.resources, self.data_root)
         bs_ready = bool(py and roformer_model)
-        demucs_ready = bool(
+        demucs6_ready = bool(
             (self.separator is not None and self.separator.status().get("available"))
             or (py and (self.resources / "assets" / "deep" / "htdemucs_6s.th").is_file())
         )
+        demucs4_py, demucs4_model = _find_hdemucs_4s_runtime(self.resources, self.data_root, self.v32_engine)
+        demucs4_ready = bool(demucs4_py and demucs4_model)
         return {
             "preferred": preferred_engine if preferred_engine in NEURAL_ENGINES else ENGINE_BS_ROFORMER_SW,
             "primary_actors": list(PRIMARY_ACTORS),
@@ -171,8 +235,13 @@ class StemEngine:
                     "neural": True,
                 },
                 ENGINE_HTDEMUCS_6S: {
-                    "available": demucs_ready,
+                    "available": demucs6_ready,
                     "label": "HTDemucs-6s（CUDA 极速回退）",
+                    "neural": True,
+                },
+                ENGINE_HDEMUCS_4S: {
+                    "available": demucs4_ready,
+                    "label": "HDemucs 4 轨神经分离（RTX 4050 CUDA + 干净伴奏拆分）",
                     "neural": True,
                 },
                 ENGINE_SPECTRAL_FALLBACK: {
@@ -304,6 +373,61 @@ class StemEngine:
             if alt_cached is not None:
                 progress(60, f"命中备选 {alt_engine} 5 轨缓存")
                 return alt_cached
+
+            # 3b. Auto-use locally installed V32 CUDA HDemucs 4-stem neural separator!
+            demucs4_py, demucs4_model = _find_hdemucs_4s_runtime(self.resources, self.data_root, self.v32_engine)
+            if demucs4_py is not None and demucs4_model is not None:
+                d4_cached = media_cache.get_stems(audio_sha256, ENGINE_HDEMUCS_4S)
+                if d4_cached is not None:
+                    progress(60, "命中 HDemucs 4 轨神经分离缓存")
+                    return d4_cached
+                try:
+                    source_wave = tmp_root / "source-44100.wav"
+                    progress(10, "解码音频准备 HDemucs 神经分轨")
+                    _decode_stereo(
+                        source, source_wave, sample_rate=DEMUCS_SAMPLE_RATE,
+                        progress=progress, cancelled=cancelled,
+                    )
+                    worker_out = tmp_root / "hdemucs4s"
+                    report = _run_demucs_worker(
+                        source_wave, worker_out, demucs4_model,
+                        resources=self.resources, python=demucs4_py,
+                        progress=progress, cancelled=cancelled,
+                    )
+                    vocals = np.load(worker_out / "vocals.npy", allow_pickle=False).astype(np.float32, copy=False)
+                    drums = np.load(worker_out / "drums.npy", allow_pickle=False).astype(np.float32, copy=False)
+                    bass = np.load(worker_out / "bass.npy", allow_pickle=False).astype(np.float32, copy=False)
+                    raw_other = np.load(worker_out / "other.npy", allow_pickle=False).astype(np.float32, copy=False)
+                    piano, guitar, other = _split_clean_other_stem(raw_other, sample_rate=TARGET_SR)
+                    stems = {
+                        "vocals": vocals,
+                        "drums": drums,
+                        "piano": piano,
+                        "guitar": guitar,
+                        "other": other,
+                        "bass": bass,
+                    }
+                    manifest = media_cache.put_stems(
+                        audio_sha256,
+                        ENGINE_HDEMUCS_4S,
+                        stems,
+                        sample_rate=TARGET_SR,
+                        source="hdemucs_4s_cuda",
+                        neural=True,
+                        model_info={
+                            "requested_engine": engine_id,
+                            "checkpoint": str(demucs4_model.name),
+                            "elapsed_seconds": report.get("elapsed_seconds"),
+                        },
+                        title=title,
+                    )
+                    return stems, manifest
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    if not allow_fallback:
+                        raise ValueError(f"HDemucs 4 轨神经分离失败：{exc}") from exc
+                    progress(30, f"HDemucs 分轨异常，降级为离线频谱近似：{str(exc)[:80]}")
 
             if not allow_fallback:
                 raise ValueError(f"分轨引擎 {engine_id} 未就绪，且已禁用离线回退")

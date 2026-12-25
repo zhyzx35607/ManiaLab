@@ -19,14 +19,27 @@ test.describe('ManiaLab 3.0 heterogeneous batch gacha workflow', () => {
     await firstRow.locator('[data-role="style-select"]').selectOption('rhythm_percussive');
     await firstRow.locator('[data-role="draw-select"]').selectOption('2');
 
+    // Open override <details> and assert polling does NOT collapse it while batch runs.
+    const overrideDetail = firstRow.locator('details.override-detail');
+    await overrideDetail.locator('summary').click();
+    await expect(overrideDetail).toHaveJSProperty('open', true);
+
     await page.click('#batchRunBtn');
     await expect(page.locator('#batchStatusText')).toContainText('全部完成', { timeout: 25000 });
+    await expect(overrideDetail).toHaveJSProperty('open', true);
     await expect(firstRow).toContainText('已完成');
     await expect(firstRow).toContainText('已缓存');
+    await expect(firstRow.locator('[data-role="bpm-label"]')).toContainText('185.0 BPM');
     await expect(page.locator('#batchExportZipBtn')).toBeEnabled();
     await expect(page.locator('#batchExportPackBtn')).toBeEnabled();
 
     await firstRow.getByRole('button', { name: '再抽一版' }).click();
     await expect(firstRow).toContainText('已重抽', { timeout: 25000 });
+
+    // Jump to Single Tab detailed view via「查看详情」
+    await firstRow.getByRole('button', { name: '查看详情' }).click();
+    await expect(page.locator('#tabSingle')).toBeVisible();
+    await expect(page.locator('#singleProvenanceBar')).toBeVisible();
+    await expect(page.locator('#singleStatsRow .stat-card').first()).toBeVisible();
   });
 });

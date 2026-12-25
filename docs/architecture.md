@@ -1,16 +1,12 @@
 # ManiaLab 3.0 架构说明
 
-## 当前仓库代码现状（Ticket #11 工程收口基线）
+## 当前仓库代码现状（Ticket #12 RTX 4050 真曲验证基线）
 
-ManiaLab 3.0 **Phase 0–5（工单 #06–#11）工程代码与文档已全部落地**：
-- Phase 1 已删除 15 个淘汰后端模块、6 个旧前端文件与废弃脚本，落地 `manialab/settings_routes.py`（API Key 仅存本机且脱敏）、`.osz` 仅音源/封面/红线导入、手动 Timing、`per_project_overrides` + `draw_count`（1–4 版同包）与极简双 Tab 前端。
-- Phase 2 已落地 `media_cache.py`（4 层 `audio_sha256` 缓存）、`stem_engine.py` + `scripts/separate_5stems_worker.py`、`semantic_score.py` 与缓存徽章。
-- Phase 3 已落地 `manialab/compiler/` 子包（6 维正交契约、硬护栏、`rosu-pp` 评估、顶→下 ASCII 列网格谱面图、原生 6–10K 单遍编译器与无模板自适应蓝图）。
-- Phase 4 已落地：
-  - `manialab/agent/`：`llm_client.py`（标准库零依赖 OpenAI 兼容 JSON 客户端 + `scrub_secret` 脱敏）、`analyst.py`（Stage 1 整曲立意）、`choreographer.py`（Stage 2 分块逐拍 6 维编舞与《谱师创作笔记》）、`critic.py`（Stage 3 `rosu-pp` + ASCII 网格视觉自审与 1–2 轮自修）、`pipeline.py`（串接 4 层缓存与 0-API 自动回退）。
-  - `manialab/agent_routes.py`：`POST /api/projects/<pid>/agent-generate`、`POST /api/batch/agent-generate` 与 `candidate_routes.py` 断点续跑兼容；`settings_routes.py` 新增 `POST /api/settings/test-llm`。
-  - 极简双 Tab 前端已直连 Agent 管线，支持「测试连接」、Agent 模式胶囊、折叠式 ASCII 审谱图预览与实时缓存计数刷新。
-- Phase 5 已完成多曲风对比 `.osz` 基准测试（冷/热缓存提速 8.7×–21.9×，编译 2.7–13.9 ms）与 Rust / pytest / Playwright 全端基线核验；真实 RTX 4050 神经分轨峰值显存与真实歌曲 osu! 实打评测待人类实机完成。
+ManiaLab 3.0 **Phase 0–5 与 Ticket #12 核心修复已全部落地**：
+- Phase 1 已删除 15 个淘汰后端模块、6 个旧前端文件与废弃脚本，落地 `manialab/settings_routes.py`、`.osz` 仅音源/封面/红线导入、手动 Timing、`per_project_overrides` 与极简双 Tab 前端。
+- Phase 2 + Ticket #12 已落地 `media_cache.py`（4 层 `audio_sha256` 缓存）、`stem_engine.py`（自动探测本机 RTX 4050 CUDA `hdemucs_high_trained.pt` 输出 `hdemucs_4s` 真实神经分轨，无 GPU 时诚实隔离 `spectral_fallback`）、`semantic_score.py`（局部自适应瞬态降噪 + 单段硬上限 ≤ 16 小节）。
+- Phase 3 + Ticket #12 已落地 `manialab/compiler/` 子包：当 V32 神经骨架可用时作为主节奏/旋律真相源（零静音瞎填）；`_ErgonomicState` 人体工学代价求解器（长条占用分轨、强力防意外纵连、双手与列负荷均衡、触边折返）；`guardrails.py` 连续纵连打散与 BPM 自适应 `short_jack_count` / `max_lane_share` / `max_consecutive_same_lane`。
+- Phase 4 + Ticket #12 已落地 `manialab/agent/`（接入 Layer 4 `v32_skeleton` 全局缓存、注入逐小节 V32 密度摘要、`provenance` 来源透明化、`director_concept` 与 `section_blueprint`）以及 `static/` 高信息密度 Studio UI（`pollJob` 自动退避重试、批量表就地 DOM 更新不关闭 `<details>`、单曲来源健康条/倍半速候选一键切换/10 项 KPI/可点击段落 NPS 条图/Stage 1-2-3 导演报告）。
 
 ## ManiaLab 3.0 目标架构（Ticket #07 – #11 逐步落地）
 

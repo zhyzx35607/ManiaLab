@@ -59,30 +59,48 @@ def _detect_band_onsets(
     audio: np.ndarray,
     sr: int,
     *,
-    min_gap_ms: float = 70.0,
+    min_gap_ms: float = 110.0,
     hop_ms: float = 10.0,
-    prominence_ratio: float = 0.18,
-    min_abs_rms: float = 0.008,
+    prominence_ratio: float = 0.32,
+    local_ratio: float = 1.6,
+    min_abs_rms: float = 0.014,
 ) -> list[dict]:
     env, actual_hop_ms = _rms_envelope(audio, sr, hop_ms=hop_ms)
-    if env.size < 4:
+    if env.size < 8:
         return []
     onset = np.maximum(0.0, np.diff(env, prepend=env[0]))
     peak_val = float(np.percentile(onset, 98)) if onset.size else 0.0
     env_peak = float(np.max(env)) if env.size else 0.0
-    if env_peak < min_abs_rms or peak_val < min_abs_rms * 0.25:
+    if env_peak < min_abs_rms or peak_val < min_abs_rms * 0.35:
         return []
-    threshold = max(min_abs_rms * 0.35, peak_val * prominence_ratio)
+
+    # Local adaptive baseline suppresses steady background buzz & spectral bleed.
+    win = max(9, round(600.0 / actual_hop_ms))
+    if win % 2 == 0:
+        win += 1
+    kernel = np.ones(win, dtype=np.float64) / float(win)
+    local_mean = np.convolve(onset.astype(np.float64), kernel, mode="same")
+    global_thresh = max(min_abs_rms * 0.45, peak_val * prominence_ratio)
     distance = max(1, round(min_gap_ms / actual_hop_ms))
-    peaks, props = find_peaks(onset, height=threshold, distance=distance, prominence=threshold * 0.5)
-    norm_max = max(float(np.max(onset[peaks])) if peaks.size else 1.0, 1e-6)
-    events = []
+    peaks, props = find_peaks(onset, height=global_thresh, distance=distance, prominence=global_thresh * 0.65)
+    if peaks.size == 0:
+        return []
+    kept_indices = []
+    kept_heights = []
     for idx, height in zip(peaks, props.get("peak_heights", [])):
-        events.append({
+        if float(height) >= max(global_thresh, float(local_mean[idx]) * local_ratio):
+            kept_indices.append(int(idx))
+            kept_heights.append(float(height))
+    if not kept_indices:
+        return []
+    norm_max = max(max(kept_heights), 1e-6)
+    return [
+        {
             "time_ms": round(float(idx * actual_hop_ms), 1),
-            "strength": round(min(1.0, float(height) / norm_max), 3),
-        })
-    return events
+            "strength": round(min(1.0, height / norm_max), 3),
+        }
+        for idx, height in zip(kept_indices, kept_heights)
+    ]
 
 
 def _estimate_pitch_hz(chunk: np.ndarray, sr: int) -> float | None:
@@ -236,22 +254,44 @@ def _segment_and_pair_bars(bars: list[dict]) -> tuple[list[dict], list[dict]]:
     normed = np.divide(vecs, np.maximum(norms, 1e-8))
     ssm = normed @ normed.T
 
-    # Novelty boundaries every >= 4 bars when energy/actor vector shifts clearly.
+    # Novelty boundaries every >= 4 bars, then enforce hard max 16 bars/section
+    # so long songs never overload Stage 2 LLM choreography chunks.
+    MAX_SECTION_BARS = 16
     boundaries = [0]
+    novelty = np.zeros(n, dtype=np.float64)
     if n >= 8:
-        novelty = np.zeros(n, dtype=np.float64)
         for i in range(2, n - 2):
             left = vecs[max(0, i - 2) : i].mean(axis=0)
             right = vecs[i : min(n, i + 2)].mean(axis=0)
             novelty[i] = float(np.linalg.norm(right - left))
         peak_nov = float(np.max(novelty))
-        thresh = max(0.18, peak_nov * 0.45)
+        thresh = max(0.16, peak_nov * 0.42)
         for i in range(4, n - 3):
             if novelty[i] >= thresh and i - boundaries[-1] >= 4:
                 if novelty[i] >= novelty[i - 1] and novelty[i] >= novelty[i + 1]:
                     boundaries.append(i)
     if boundaries[-1] != n:
         boundaries.append(n)
+
+    split_boundaries = [boundaries[0]]
+    for b_start, b_end in zip(boundaries, boundaries[1:]):
+        cur = b_start
+        while b_end - cur > MAX_SECTION_BARS:
+            win_lo = cur + 6
+            win_hi = min(b_end - 4, cur + MAX_SECTION_BARS)
+            if win_hi >= win_lo and novelty.size:
+                best_split = int(win_lo + np.argmax(novelty[win_lo : win_hi + 1]))
+                if novelty[best_split] < 0.05:
+                    # Even phrasing split (prefer 8 / 12 / 16 bar musical blocks).
+                    remaining = b_end - cur
+                    step = 8 if remaining <= 24 else 12 if remaining <= 36 else 16
+                    best_split = cur + step
+            else:
+                best_split = cur + min(MAX_SECTION_BARS, max(8, (b_end - cur) // 2))
+            split_boundaries.append(best_split)
+            cur = best_split
+        split_boundaries.append(b_end)
+    boundaries = sorted(set(split_boundaries))
 
     raw_sections = []
     for s_idx, (b_start, b_end) in enumerate(zip(boundaries, boundaries[1:])):
@@ -389,10 +429,11 @@ def extract_music_score(
     bar_ms = beat_ms * meter
 
     # 1. Drum sub-band transient event streams (Kick / Snare / Cymbal).
+    tempo_gap = max(95.0, min(220.0, beat_ms * 0.30))
     drums = clean["drums"]
-    kick_events = _detect_band_onsets(_bandpass(drums, sample_rate, 30.0, 130.0), sample_rate, min_gap_ms=85.0)
-    snare_events = _detect_band_onsets(_bandpass(drums, sample_rate, 160.0, 2200.0), sample_rate, min_gap_ms=85.0)
-    cymbal_events = _detect_band_onsets(_bandpass(drums, sample_rate, 4500.0, min(10500.0, sample_rate * 0.48)), sample_rate, min_gap_ms=100.0)
+    kick_events = _detect_band_onsets(_bandpass(drums, sample_rate, 30.0, 130.0), sample_rate, min_gap_ms=tempo_gap)
+    snare_events = _detect_band_onsets(_bandpass(drums, sample_rate, 160.0, 2200.0), sample_rate, min_gap_ms=tempo_gap)
+    cymbal_events = _detect_band_onsets(_bandpass(drums, sample_rate, 4500.0, min(10500.0, sample_rate * 0.48)), sample_rate, min_gap_ms=max(120.0, tempo_gap))
     for kind, evs in (("kick", kick_events), ("snare", snare_events), ("cymbal", cymbal_events)):
         for ev in evs:
             b, bt = _locate_bar_beat(ev["time_ms"], active_bpm, active_offset, meter)
@@ -408,7 +449,12 @@ def extract_music_score(
     # 3. Piano / Guitar / Other onset cues.
     melodic_events: dict[str, list[dict]] = {}
     for actor in ("piano", "guitar", "other"):
-        evs = _detect_band_onsets(clean[actor], sample_rate, min_gap_ms=110.0, prominence_ratio=0.22)
+        evs = _detect_band_onsets(
+            clean[actor], sample_rate,
+            min_gap_ms=max(130.0, tempo_gap * 1.15),
+            prominence_ratio=0.34,
+            local_ratio=1.65,
+        )
         for ev in evs:
             b, bt = _locate_bar_beat(ev["time_ms"], active_bpm, active_offset, meter)
             ev["actor"] = actor
@@ -417,15 +463,22 @@ def extract_music_score(
         melodic_events[actor] = evs
 
     # 4. Build bar-by-bar ledger (never lets bass become dominant_actor).
+    # Cap per-actor transient density inside each bar to prevent spectral noise floods.
+    MAX_EVENTS_PER_ACTOR_PER_BAR = 8
     bar_count = max(1, int(math.ceil(max(0.0, duration_ms - active_offset) / bar_ms))) if duration_ms > 0 else 0
     actor_peaks = {
         name: max(1e-5, float(np.sqrt(np.mean(np.square(clean[name], dtype=np.float64)))) * 2.5)
         for name in (*PRIMARY_ACTORS, "bass")
     }
     bars: list[dict] = []
-    bar_events_map: dict[int, list[dict]] = {}
+    bar_actor_events: dict[tuple[int, str], list[dict]] = {}
     for ev in (*kick_events, *snare_events, *cymbal_events, *melodic_events["piano"], *melodic_events["guitar"], *melodic_events["other"]):
-        bar_events_map.setdefault(ev["bar"], []).append(ev)
+        bar_actor_events.setdefault((ev["bar"], ev["actor"]), []).append(ev)
+    bar_events_map: dict[int, list[dict]] = {}
+    for (bar_idx_key, _actor), ev_list in bar_actor_events.items():
+        if len(ev_list) > MAX_EVENTS_PER_ACTOR_PER_BAR:
+            ev_list = sorted(ev_list, key=lambda x: -float(x.get("strength", 0.0)))[:MAX_EVENTS_PER_ACTOR_PER_BAR]
+        bar_events_map.setdefault(bar_idx_key, []).extend(ev_list)
     for ev in vocal_events:
         bar_events_map.setdefault(ev["bar"], []).append({
             "time_ms": ev["start_ms"],

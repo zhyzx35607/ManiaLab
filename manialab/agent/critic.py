@@ -17,6 +17,7 @@ _SYSTEM_PROMPT = """你是 ManiaLab 3.0 的审谱总监（osu!mania 6–10K）�
 
 请像人类顶尖谱师一样直接“看图”审视：
 - 手感是否流畅、左右手是否失衡？
+- 重点核查 `short_jack_count`（按 BPM 自适应检测短纵连）、`max_consecutive_same_lane`（连续同轨连打）与 `max_lane_share`（若 > 0.28 说明某列过度堆积，必须调整 `spatial_topology` / `anchor_lane`）！
 - 段落转折是否清晰、副歌能量与主歌对比是否足够？
 - 长条放手是否利落、有无挤在一起的乱团或太碎的短条？
 - 是否兑现了 Stage 1 的编排亮点与用户意图？

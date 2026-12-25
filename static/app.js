@@ -118,6 +118,12 @@
     const card = document.getElementById('singleResultCard');
     const list = document.getElementById('singleVariantList');
     const stats = document.getElementById('singleStatsRow');
+    const provBar = document.getElementById('singleProvenanceBar');
+    const candBar = document.getElementById('singleTimingCandidates');
+    const secPanel = document.getElementById('singleSectionPanel');
+    const secBars = document.getElementById('singleSectionBars');
+    const dirPanel = document.getElementById('singleDirectorPanel');
+    const dirReport = document.getElementById('singleDirectorReport');
     const notesEl = document.getElementById('singleCreationNotes');
     const badgeEl = document.getElementById('singleAgentBadge');
     const asciiFold = document.getElementById('singleAsciiFold');
@@ -130,17 +136,262 @@
     card?.classList.remove('hidden');
     const activeIdx = project.active >= 0 && project.active < variants.length ? project.active : variants.length - 1;
     const active = variants[activeIdx];
-    const agentMode = active.agent_mode || active.report?.agent?.mode || 'adaptive_fallback';
+    const rep = active.report || {};
+    const prov = rep.provenance || {};
+    const metrics = rep.metrics || {};
+    const guard = rep.guardrails || {};
+    const agentInfo = rep.agent || {};
+    const agentMode = active.agent_mode || agentInfo.mode || 'adaptive_fallback';
+
     if (badgeEl) {
       if (agentMode === 'llm_agent') {
-        badgeEl.textContent = `LLM 导演 Agent · ${active.report?.agent?.model || '已启用'}`;
+        badgeEl.textContent = `LLM 导演 Agent · ${agentInfo.model || '已启用'}`;
         badgeEl.className = 'pill pill-ok';
       } else {
-        badgeEl.textContent = '本地自适应蓝图';
-        badgeEl.className = 'pill pill-accent';
+        badgeEl.textContent = agentInfo.fallback_reason ? 'LLM 异常已回退' : '本地自适应蓝图';
+        badgeEl.className = agentInfo.fallback_reason ? 'pill pill-warn' : 'pill pill-accent';
       }
     }
-    const asciiText = active.ascii_preview || active.report?.ascii_preview || '';
+
+    // 1. Provenance & health badges bar
+    if (provBar) {
+      provBar.innerHTML = '';
+      const chips = [];
+      const bpmVal = Number(prov.timing_bpm ?? active.bpm ?? 0);
+      const offVal = Math.round(Number(prov.timing_offset ?? active.offset ?? 0));
+      const conf = prov.timing_confidence;
+      const confStr = typeof conf === 'number' ? ` · 置信度 ${Math.round(conf * 100)}%` : '';
+      chips.push({
+        label: `拍线：${bpmVal.toFixed(2)} BPM / ${offVal}ms (${prov.timing_source || active.timing_source || 'auto'}${confStr})`,
+        cls: prov.timing_stable === false ? 'pill pill-warn' : 'pill pill-ok',
+      });
+      const stemName = prov.stem_engine || rep.v32?.stem_engine || 'unknown';
+      const isNeuralStem = Boolean(prov.neural_stems ?? rep.v32?.neural_stems);
+      chips.push({
+        label: `分轨：${stemName}${isNeuralStem ? ' (神经)' : ' (频谱近似)'}`,
+        cls: isNeuralStem ? 'pill pill-ok' : 'pill pill-warn',
+      });
+      const rhythmSrc = prov.rhythm_source || rep.v32?.rhythm_source || 'acoustic_onset_fallback';
+      const isV32Rhythm = rhythmSrc === 'v32_neural';
+      chips.push({
+        label: isV32Rhythm
+          ? `采音骨架：${prov.v32_model || 'V32'} 神经采音 (${prov.skeleton_note_count || 0} 物)`
+          : '采音骨架：纯声学近似（未启用 V32）',
+        cls: isV32Rhythm ? 'pill pill-ok' : 'pill pill-warn',
+      });
+      if (agentInfo.token_usage?.total_tokens) {
+        chips.push({
+          label: `Token：${agentInfo.token_usage.total_tokens} (${agentInfo.token_usage.requests || 0} 次请求)`,
+          cls: 'pill pill-muted',
+        });
+      }
+      if (rep.compile_ms !== undefined) {
+        chips.push({ label: `编译：${rep.compile_ms} ms`, cls: 'pill pill-muted' });
+      }
+      for (const c of chips) {
+        const span = document.createElement('span');
+        span.className = c.cls;
+        span.textContent = c.label;
+        provBar.appendChild(span);
+      }
+      provBar.classList.remove('hidden');
+    }
+
+    // 2. Low-confidence timing octave/half-speed one-click candidates
+    if (candBar) {
+      candBar.innerHTML = '';
+      const cands = Array.isArray(prov.timing_candidates) ? prov.timing_candidates : [];
+      if (prov.timing_stable === false && cands.length > 0) {
+        const tip = document.createElement('span');
+        tip.className = 'hint warn-text';
+        tip.textContent = '拍线置信度偏低，可一键切换候选 BPM / Offset 并保存：';
+        candBar.appendChild(tip);
+        for (const c of cands.slice(0, 4)) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-ghost btn-xs';
+          btn.textContent = `${Number(c.bpm).toFixed(2)} BPM (${Math.round(Number(c.offset))}ms)`;
+          btn.addEventListener('click', async () => {
+            try {
+              const updated = await apiJson(`/api/projects/${encodeURIComponent(project.id)}/timing`, {
+                method: 'POST',
+                json: { bpm: Number(c.bpm), offset: Number(c.offset) },
+              });
+              renderProject(updated);
+              showToast(`已切换拍线为 ${Number(c.bpm).toFixed(2)} BPM，点击「换个思路再抽一版」重新对齐`, 'ok');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+          candBar.appendChild(btn);
+        }
+        candBar.classList.remove('hidden');
+      } else {
+        candBar.classList.add('hidden');
+      }
+    }
+
+    // 3. Detailed KPI metric cards grid
+    if (stats) {
+      stats.innerHTML = '';
+      const notes = Array.isArray(active.notes) ? active.notes : [];
+      const holds = notes.filter((n) => n.end > n.start).length;
+      const lnPct = notes.length ? ((holds * 100) / notes.length).toFixed(1) : '0.0';
+      const stars = metrics.stars ?? rep.v32?.star_measurement?.stars ?? rep.v32?.difficulty;
+      const maxShare = metrics.max_lane_share !== undefined ? `${(metrics.max_lane_share * 100).toFixed(1)}%` : '—';
+      const lrText = (metrics.left_hand_ratio !== undefined)
+        ? `${Math.round(metrics.left_hand_ratio * 100)}/${Math.round((metrics.center_ratio || 0) * 100)}/${Math.round(metrics.right_hand_ratio * 100)}`
+        : '—';
+      const kpis = [
+        { k: '目标键数', v: `${active.settings?.keys || 7}K` },
+        { k: '星数 (rosu-pp)', v: stars !== undefined ? `${Number(stars).toFixed(2)}★` : '—' },
+        { k: '总物量 / LN 占比', v: `${notes.length} · ${lnPct}%` },
+        { k: '平均 / 峰值 NPS', v: metrics.avg_nps !== undefined ? `${metrics.avg_nps} / ${metrics.peak_nps}` : '—' },
+        { k: '左 / 中 / 右占比', v: lrText },
+        { k: '最大同押 / 同时长条', v: `${metrics.max_chord_size ?? '—'} / ${metrics.max_simultaneous_holds ?? '—'}` },
+        { k: '短纵连 (自适应)', v: String(metrics.short_jack_count ?? '—'), warn: (metrics.short_jack_count || 0) > 12 },
+        { k: '最高单轨占比', v: maxShare, warn: (metrics.max_lane_share || 0) > 0.28 },
+        { k: '最长同轨连打', v: String(metrics.max_consecutive_same_lane ?? '—'), warn: (metrics.max_consecutive_same_lane || 0) >= 3 },
+        { k: '打散纵连 / 裁重叠', v: `${guard.broken_unintended_jacks ?? 0} / ${guard.trimmed_overlaps ?? 0}` },
+      ];
+      for (const item of kpis) {
+        const box = document.createElement('div');
+        box.className = 'stat-card' + (item.warn ? ' stat-warn' : '');
+        const label = document.createElement('span');
+        label.className = 'stat-k';
+        label.textContent = item.k;
+        const val = document.createElement('strong');
+        val.className = 'stat-v';
+        val.textContent = item.v;
+        box.append(label, val);
+        stats.appendChild(box);
+      }
+    }
+
+    // 4. Clickable section NPS bar chart
+    const secNps = Array.isArray(metrics.section_nps) ? metrics.section_nps : [];
+    const secBp = Array.isArray(rep.section_blueprint) ? rep.section_blueprint : [];
+    if (secPanel && secBars && secNps.length) {
+      secBars.innerHTML = '';
+      const maxNps = Math.max(1, ...secNps.map((s) => Number(s.nps) || 0));
+      const bpmNum = Math.max(10, Number(active.bpm || 120));
+      const offNum = Number(active.offset || 0);
+      const barMs = (60000 / bpmNum) * Number(active.meter || 4);
+      secNps.forEach((s, i) => {
+        const bp = secBp.find((b) => b.section_id === s.section_id) || secBp[i] || {};
+        const startMs = Math.max(0, offNum + Number(bp.start_bar || 0) * barMs);
+        const pct = Math.max(6, Math.round(((Number(s.nps) || 0) / maxNps) * 100));
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sec-bar-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'sec-bar-lbl';
+        lbl.textContent = `${s.section_id} ${s.role || ''}`;
+        const track = document.createElement('span');
+        track.className = 'sec-bar-track';
+        const fill = document.createElement('span');
+        fill.className = `sec-bar-fill role-${s.role || 'verse'}`;
+        fill.style.width = `${pct}%`;
+        track.appendChild(fill);
+        const meta = document.createElement('span');
+        meta.className = 'sec-bar-meta';
+        meta.textContent = `${Number(s.nps).toFixed(1)} NPS · ${bp.motion || ''}`;
+        btn.append(lbl, track, meta);
+        btn.addEventListener('click', () => {
+          const player = document.getElementById('audioPlayer');
+          if (!player) return;
+          player.currentTime = startMs / 1000;
+          player.play().catch(() => {});
+        });
+        secBars.appendChild(btn);
+      });
+      secPanel.classList.remove('hidden');
+    } else if (secPanel) {
+      secPanel.classList.add('hidden');
+    }
+
+    // 5. Stage 1 / 2 / 3 LLM Director Report
+    const concept = rep.director_concept || {};
+    const rounds = Array.isArray(agentInfo.critic_rounds) ? agentInfo.critic_rounds : [];
+    if (dirPanel && dirReport && (concept.title || concept.overall_direction || secBp.length || rounds.length)) {
+      dirReport.innerHTML = '';
+      if (concept.title || concept.overall_direction) {
+        const block = document.createElement('div');
+        block.className = 'dir-block';
+        const h = document.createElement('strong');
+        h.textContent = `Stage 1 立意：${concept.title || ''}`;
+        const p = document.createElement('p');
+        p.className = 'hint';
+        p.textContent = concept.overall_direction || '';
+        block.append(h, p);
+        if (Array.isArray(concept.creative_highlights) && concept.creative_highlights.length) {
+          const ul = document.createElement('ul');
+          ul.className = 'dir-list';
+          for (const hi of concept.creative_highlights) {
+            const li = document.createElement('li');
+            li.textContent = hi;
+            ul.appendChild(li);
+          }
+          block.appendChild(ul);
+        }
+        dirReport.appendChild(block);
+      }
+      if (rounds.length) {
+        const block = document.createElement('div');
+        block.className = 'dir-block';
+        const h = document.createElement('strong');
+        h.textContent = `Stage 3 审谱记录（${rounds.length} 轮）`;
+        block.appendChild(h);
+        for (const r of rounds) {
+          const row = document.createElement('div');
+          row.className = 'critic-row';
+          row.textContent = `第 ${r.round} 轮 · ${r.approved ? '通过' : '修订'} · ${r.verdict || ''}（${Number(r.stars_before || 0).toFixed(2)}★ → ${Number(r.stars_after || 0).toFixed(2)}★，补丁 ${r.patches_applied || 0}）`;
+          block.appendChild(row);
+        }
+        dirReport.appendChild(block);
+      }
+      if (secBp.length) {
+        const det = document.createElement('details');
+        det.className = 'fold-inner';
+        const sum = document.createElement('summary');
+        sum.textContent = `Stage 2 分段编舞参数表（${secBp.length} 段）`;
+        det.appendChild(sum);
+        const wrap = document.createElement('div');
+        wrap.className = 'table-wrap';
+        const tbl = document.createElement('table');
+        tbl.className = 'mini-table';
+        const thead = document.createElement('thead');
+        thead.innerHTML = '<tr><th>段</th><th>小节</th><th>主奏声部</th><th>拓扑</th><th>尾端</th><th>密度</th></tr>';
+        tbl.appendChild(thead);
+        const tb = document.createElement('tbody');
+        for (const s of secBp) {
+          const tr = document.createElement('tr');
+          const cells = [
+            `${s.section_id} (${s.role})`,
+            `${s.start_bar}–${s.end_bar}`,
+            (s.primary_actors || []).join(', '),
+            `${Array.isArray(s.lane_subset) ? s.lane_subset.join('/') : s.lane_subset} · ${s.motion}`,
+            `${s.tail_mode} (${Math.round((s.ln_ratio_target || 0) * 100)}%)`,
+            String(s.density_scale),
+          ];
+          for (const c of cells) {
+            const td = document.createElement('td');
+            td.textContent = c;
+            tr.appendChild(td);
+          }
+          tb.appendChild(tr);
+        }
+        tbl.appendChild(tb);
+        wrap.appendChild(tbl);
+        det.appendChild(wrap);
+        dirReport.appendChild(det);
+      }
+      dirPanel.classList.remove('hidden');
+    } else if (dirPanel) {
+      dirPanel.classList.add('hidden');
+    }
+
+    const asciiText = active.ascii_preview || rep.ascii_preview || '';
     if (asciiFold && asciiEl) {
       if (asciiText) {
         asciiEl.textContent = asciiText;
@@ -176,24 +427,7 @@
     }
 
     if (stats) {
-      stats.innerHTML = '';
-      const notes = Array.isArray(active.notes) ? active.notes : [];
-      const holds = notes.filter((n) => n.end > n.start).length;
-      const lnPct = notes.length ? Math.round((holds * 100) / notes.length) : 0;
-      const measuredStars = active.report?.v32?.star_measurement?.stars ?? active.report?.v32?.difficulty;
-      const chips = [
-        `键数：${active.settings?.keys || 7}K`,
-        `物量：${notes.length}`,
-        `LN 占比：${lnPct}%`,
-        `星数：${measuredStars !== undefined ? Number(measuredStars).toFixed(2) : '—'}`,
-        `BPM：${Number(active.bpm || 0).toFixed(1)}`,
-      ];
-      for (const text of chips) {
-        const box = document.createElement('div');
-        box.className = 'stat-box';
-        box.textContent = text;
-        stats.appendChild(box);
-      }
+      // Already rendered as rich stat-card grid above.
     }
 
     if (notesEl) {
@@ -545,6 +779,19 @@
     });
 
     document.addEventListener('ml:refresh-status', refreshStatus);
+    root.MLApp = {
+      openProject: async (pid) => {
+        try {
+          const proj = await apiJson(`/api/projects/${encodeURIComponent(pid)}`);
+          state.lastRunCandidateIds = [];
+          renderProject(proj);
+          setActiveTab('single');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
+    };
     root.MLBatchUI?.init();
     refreshStatus();
   }

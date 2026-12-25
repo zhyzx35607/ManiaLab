@@ -40,7 +40,7 @@ ManiaLab 3.0 是面向 osu!mania 6–10K（重点 7K / 10K）的本地**「音�
 
 ```powershell
 # 启动本地工作台（示例使用 venv Python）
-& .\workspace_exp\build-venv\Scripts\python.exe -m manialab
+& .\workspace_exp\build-venv\Scripts\python.exe .\launcher.py --port 8080
 
 # 运行全量 Python 回归测试
 & .\workspace_exp\build-venv\Scripts\python.exe -m pytest -q

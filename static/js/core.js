@@ -86,13 +86,29 @@
   }
 
   async function pollJob(jobId, onProgress) {
+    let retries = 0;
+    const maxRetries = 6;
     while (true) {
-      const job = await apiJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+      let job;
+      try {
+        job = await apiJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+        retries = 0;
+      } catch (err) {
+        const msg = String(err?.message || '');
+        const isTransient = err instanceof TypeError || /Failed to fetch|NetworkError|502|503|504/i.test(msg);
+        if (isTransient && retries < maxRetries) {
+          retries += 1;
+          showToast(`连接短暂波动，正在自动重连 (${retries}/${maxRetries})…`, 'info');
+          await new Promise((r) => setTimeout(r, 800 * retries));
+          continue;
+        }
+        throw err;
+      }
       if (typeof onProgress === 'function') onProgress(job);
       if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') {
         return job;
       }
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 450));
     }
   }
 

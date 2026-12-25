@@ -89,6 +89,8 @@ def register_agent_routes(
     data_root: Path,
     media_cache,
     stem_engine,
+    v32_engine=None,
+    resources: Path | None = None,
 ):
     data_root = Path(data_root).resolve()
 
@@ -126,6 +128,8 @@ def register_agent_routes(
                 metadata_override=opts["metadata"],
                 stem_engine_id=opts["stem_engine"],
                 llm_client=llm_client,
+                v32_engine=v32_engine,
+                resources=resources,
                 progress=progress,
                 cancelled=cancelled,
             )

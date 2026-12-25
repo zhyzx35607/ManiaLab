@@ -260,3 +260,63 @@ def test_adaptive_blueprint_differentiates_fast_vs_ballad():
     assert bp_ballad["sections"][1]["tail_grammar"]["ln_ratio_target"] > bp_fast["sections"][1]["tail_grammar"]["ln_ratio_target"]
     assert "guitar" in bp_fast["sections"][0]["layer_routing"]["primary_actors"]
     assert "piano" in bp_ballad["sections"][0]["layer_routing"]["primary_actors"]
+
+
+def test_86bpm_anchor_plus_active_no_center_jack_wall():
+    """Regression for user's real 86 BPM ballad: no center-column jack wall or blind jack metric."""
+    score = _synthetic_score(bpm=86.0, bar_count=12, tempo_feel="slow_ballad")
+    res = compile_chart(score, {
+        "keys": 7,
+        "division": 4,
+        "sections": [{
+            "section_id": "S1",
+            "role": "chorus",
+            "start_bar": 0,
+            "end_bar": 12,
+            "layer_routing": {
+                "primary_actors": ["vocals", "drums_kick", "drums_snare", "piano"],
+                "actor_chord_size": {"drums_kick": 2},
+            },
+            "spatial_topology": {
+                "lane_subset": "all",
+                "motion": "anchor_plus_active",
+                "anchor_lane": 3,
+            },
+            "tail_grammar": {"mode": "natural_sustain", "ln_ratio_target": 0.4},
+            "density_dynamics": {"density_scale": 1.0, "max_chord_size": 3},
+        }],
+    })
+    m = res["metrics"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert m["short_jack_threshold_ms"] > 300.0  # BPM-adaptive threshold catches 1/4-beat jacks at 86 BPM
+    assert m["short_jack_count"] == 0, m
+    assert m["max_lane_share"] <= 0.30, m
+    assert m["max_consecutive_same_lane"] <= 2, m
+
+
+def test_compile_uses_v32_skeleton_as_truth_source_without_hallucinating_silence():
+    """When skeleton_notes are present, notes must align to skeleton timestamps (silent bars stay empty)."""
+    score = _synthetic_score(bpm=120.0, bar_count=8)
+    # Provide skeleton events ONLY in bars 0..1 (0..4000ms); bars 2..7 MUST stay empty.
+    skel = [
+        Note(start=0, end=500, lane=1),
+        Note(start=500, end=500, lane=4),
+        Note(start=1000, end=1500, lane=2),
+        Note(start=2000, end=2000, lane=0),
+        Note(start=2000, end=2000, lane=6),
+        Note(start=2500, end=3000, lane=3),
+    ]
+    res = compile_chart(score, {
+        "keys": 7,
+        "sections": [{
+            "section_id": "S1", "role": "verse", "start_bar": 0, "end_bar": 8,
+            "layer_routing": {"primary_actors": ["vocals", "drums_kick", "piano"]},
+            "spatial_topology": {"lane_subset": "all", "motion": "free_flow"},
+            "tail_grammar": {"mode": "natural_sustain", "ln_ratio_target": 0.4},
+            "density_dynamics": {"density_scale": 1.0, "max_chord_size": 3},
+        }],
+    }, skeleton_notes=skel)
+    assert res["used_skeleton"] is True
+    assert validate(res["notes"], 7)["valid"] is True
+    assert len(res["notes"]) == len(skel)
+    assert all(n.start < 4000 for n in res["notes"])

@@ -1,4 +1,4 @@
-/* Heterogeneous batch gacha UI: global defaults + per-song overrides + single reroll. */
+/* Heterogeneous batch gacha UI: in-place polling updates + per-song overrides + detail jump. */
 (function (root) {
   'use strict';
 
@@ -77,6 +77,89 @@
     return out;
   }
 
+  function renderActions(container, item) {
+    container.innerHTML = '';
+    const rerollBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-xs', 'data-role': 'reroll-btn' }, '再抽一版');
+    rerollBtn.disabled = state.running;
+    rerollBtn.addEventListener('click', () => runSingleReroll(item));
+    container.appendChild(rerollBtn);
+
+    if (item.candidateIds && item.candidateIds.length > 0) {
+      const detailBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-xs', 'data-role': 'detail-btn' }, '查看详情');
+      detailBtn.addEventListener('click', () => {
+        if (root.MLApp?.openProject) {
+          root.MLApp.openProject(item.id);
+        }
+      });
+      container.appendChild(detailBtn);
+
+      const dlBtn = el('button', { type: 'button', class: 'btn btn-primary btn-xs', 'data-role': 'dl-btn' }, '下载 .osz');
+      dlBtn.addEventListener('click', () => {
+        const query = item.candidateIds.length === 1
+          ? `candidate_id=${encodeURIComponent(item.candidateIds[0])}`
+          : `candidate_ids=${encodeURIComponent(item.candidateIds.join(','))}`;
+        root.MLCore.triggerDownload(`/api/projects/${encodeURIComponent(item.id)}/export/osz?${query}`);
+      });
+      container.appendChild(dlBtn);
+    }
+  }
+
+  function statusPillClass(status) {
+    if (status === '已完成') return 'status-chip status-ok';
+    if (status === '失败' || status === '分析失败') return 'status-chip status-err';
+    if (status === '生成中' || status === '重抽中' || status === '分析中') return 'status-chip status-run';
+    return 'status-chip';
+  }
+
+  /**
+   * Update dynamic cells in place WITHOUT destroying tbody DOM so open
+   * <details> override panels and active inputs stay untouched during polling.
+   */
+  function syncRowsInPlace() {
+    const tbody = document.getElementById('batchSongRows');
+    if (!tbody) return;
+    for (const item of state.items) {
+      const tr = tbody.querySelector(`tr[data-project-id="${CSS.escape(item.id)}"]`);
+      if (!tr) {
+        renderRows();
+        return;
+      }
+      const badge = tr.querySelector('[data-role="cache-badge"]');
+      if (badge) {
+        badge.className = item.cached ? 'pill pill-ok' : 'pill pill-warn';
+        badge.textContent = item.cached ? '已缓存' : '首次分析';
+      }
+      const bpmLabel = tr.querySelector('[data-role="bpm-label"]');
+      if (bpmLabel) {
+        const bpmText = item.bpm ? `${Number(item.bpm).toFixed(1)} BPM` : '自动测拍';
+        const offText = item.bpm && item.offset !== undefined ? ` · ${Math.round(Number(item.offset))}ms` : '';
+        bpmLabel.textContent = bpmText + offText;
+      }
+      const stText = tr.querySelector('[data-role="status-text"]');
+      if (stText) {
+        stText.className = statusPillClass(item.status || '待处理');
+        stText.textContent = item.status || '待处理';
+      }
+      const stMsg = tr.querySelector('[data-role="status-msg"]');
+      if (stMsg) {
+        stMsg.textContent = item.message || '';
+        stMsg.classList.toggle('hidden', !item.message);
+      }
+      const actWrap = tr.querySelector('[data-role="actions-wrap"]');
+      if (actWrap) {
+        const hasDl = Boolean(actWrap.querySelector('[data-role="dl-btn"]'));
+        const wantDl = Boolean(item.candidateIds && item.candidateIds.length > 0);
+        if (hasDl !== wantDl) {
+          renderActions(actWrap, item);
+        } else {
+          const reroll = actWrap.querySelector('[data-role="reroll-btn"]');
+          if (reroll) reroll.disabled = state.running;
+        }
+      }
+    }
+    updateSummary();
+  }
+
   function renderRows() {
     const tbody = document.getElementById('batchSongRows');
     if (!tbody) return;
@@ -92,9 +175,9 @@
     for (const item of state.items) {
       const tr = el('tr', { 'data-project-id': item.id });
 
-      // Title + expandable advanced override
+      // Title + expandable advanced override (stays open during polling!)
       const tdTitle = el('td');
-      tdTitle.appendChild(el('strong', null, item.title || item.id));
+      tdTitle.appendChild(el('strong', { class: 'song-title-cell' }, item.title || item.id));
       const detail = el('details', { class: 'override-detail' });
       detail.appendChild(el('summary', { class: 'hint' }, '专属提示词 / 键数 / BPM'));
       const grid = el('div', { class: 'override-grid' });
@@ -149,11 +232,13 @@
       const tdMeta = el('td');
       const cacheBadge = el(
         'span',
-        { class: item.cached ? 'pill pill-ok' : 'pill pill-warn' },
+        { class: item.cached ? 'pill pill-ok' : 'pill pill-warn', 'data-role': 'cache-badge' },
         item.cached ? '已缓存' : '首次分析',
       );
       tdMeta.appendChild(cacheBadge);
-      tdMeta.appendChild(el('div', { class: 'hint' }, item.bpm ? `${Number(item.bpm).toFixed(1)} BPM` : '自动测拍'));
+      const bpmText = item.bpm ? `${Number(item.bpm).toFixed(1)} BPM` : '自动测拍';
+      const offText = item.bpm && item.offset !== undefined ? ` · ${Math.round(Number(item.offset))}ms` : '';
+      tdMeta.appendChild(el('div', { class: 'hint mono-num', 'data-role': 'bpm-label' }, bpmText + offText));
       tr.appendChild(tdMeta);
 
       // Style override
@@ -205,34 +290,36 @@
 
       // Status
       const tdStatus = el('td');
-      tdStatus.appendChild(el('div', null, item.status || '待处理'));
-      if (item.message) tdStatus.appendChild(el('div', { class: 'hint' }, item.message));
+      tdStatus.appendChild(el('span', { class: statusPillClass(item.status || '待处理'), 'data-role': 'status-text' }, item.status || '待处理'));
+      tdStatus.appendChild(el('div', { class: item.message ? 'hint status-msg' : 'hint status-msg hidden', 'data-role': 'status-msg' }, item.message || ''));
       tr.appendChild(tdStatus);
 
       // Actions
       const tdAct = el('td');
-      const actWrap = el('div', { class: 'inline-row' });
-      const rerollBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-xs' }, '再抽一版');
-      rerollBtn.disabled = state.running;
-      rerollBtn.addEventListener('click', () => runSingleReroll(item));
-      actWrap.appendChild(rerollBtn);
-
-      if (item.candidateIds && item.candidateIds.length > 0) {
-        const dlBtn = el('button', { type: 'button', class: 'btn btn-primary btn-xs' }, '下载 .osz');
-        dlBtn.addEventListener('click', () => {
-          const query = item.candidateIds.length === 1
-            ? `candidate_id=${encodeURIComponent(item.candidateIds[0])}`
-            : `candidate_ids=${encodeURIComponent(item.candidateIds.join(','))}`;
-          root.MLCore.triggerDownload(`/api/projects/${encodeURIComponent(item.id)}/export/osz?${query}`);
-        });
-        actWrap.appendChild(dlBtn);
-      }
+      const actWrap = el('div', { class: 'inline-row action-wrap', 'data-role': 'actions-wrap' });
+      renderActions(actWrap, item);
       tdAct.appendChild(actWrap);
       tr.appendChild(tdAct);
 
       tbody.appendChild(tr);
     }
     updateSummary();
+  }
+
+  function applySnapshot(snapshot) {
+    if (!Array.isArray(snapshot?.items)) return;
+    for (const row of snapshot.items) {
+      const target = state.items.find((x) => x.id === row.project);
+      if (!target) continue;
+      target.status = row.status === 'done' ? '已完成' : row.status === 'error' ? '失败' : row.status === 'running' ? '生成中' : '排队中';
+      target.message = row.message || row.error || '';
+      const ids = row.result?.candidate_ids || (row.result?.candidate_id ? [row.result.candidate_id] : null);
+      if (ids && ids.length) target.candidateIds = ids;
+      if (row.result?.bpm !== undefined) target.bpm = row.result.bpm;
+      if (row.result?.offset !== undefined) target.offset = row.result.offset;
+      if (row.status === 'done') target.cached = true;
+    }
+    syncRowsInPlace();
   }
 
   async function importBatchFiles(files) {
@@ -274,7 +361,7 @@
   async function runBatch() {
     if (state.running || !state.items.length) return;
     state.running = true;
-    renderRows();
+    syncRowsInPlace();
     const statusText = document.getElementById('batchStatusText');
     const resumeBtn = document.getElementById('batchResumeBtn');
     if (resumeBtn) resumeBtn.classList.add('hidden');
@@ -294,21 +381,10 @@
       state.activeBatchId = submitted.id;
       if (statusText) statusText.textContent = `批量 Agent 抽卡运行中（批次 ${submitted.id.slice(0, 8)}）…`;
       const finalJob = await pollJob(submitted.id, (snapshot) => {
-        if (Array.isArray(snapshot.items)) {
-          for (const row of snapshot.items) {
-            const target = state.items.find((x) => x.id === row.project);
-            if (!target) continue;
-            target.status = row.status === 'done' ? '已完成' : row.status === 'error' ? '失败' : row.status === 'running' ? '生成中' : '排队中';
-            target.message = row.message || '';
-            const ids = row.result?.candidate_ids || (row.result?.candidate_id ? [row.result.candidate_id] : null);
-            if (ids) target.candidateIds = ids;
-            if (row.status === 'done') target.cached = true;
-          }
-          renderRows();
-        }
+        applySnapshot(snapshot);
       });
       if (finalJob.status === 'done') {
-        if (statusText) statusText.textContent = '批量抽卡全部完成，可单曲或打包导出';
+        if (statusText) statusText.textContent = '批量抽卡全部完成，可点「查看详情」审阅或打包导出';
         showToast('批量抽卡全部完成', 'ok');
       } else {
         if (statusText) statusText.textContent = `批次未全部完成：${finalJob.status}`;
@@ -320,7 +396,7 @@
       showToast(err.message, 'error');
     } finally {
       state.running = false;
-      renderRows();
+      syncRowsInPlace();
     }
   }
 
@@ -329,7 +405,7 @@
     state.running = true;
     item.status = '重抽中';
     item.message = '';
-    renderRows();
+    syncRowsInPlace();
     try {
       const defaults = readGlobalDefaults();
       const ov = buildOverridePayload(item);
@@ -344,12 +420,17 @@
       });
       const finalJob = await pollJob(submitted.id, (snapshot) => {
         const row = Array.isArray(snapshot.items) ? snapshot.items[0] : null;
-        if (row) item.message = row.message || '';
+        if (row) {
+          item.message = row.message || '';
+          syncRowsInPlace();
+        }
       });
       const row = Array.isArray(finalJob.items) ? finalJob.items[0] : null;
       if (finalJob.status === 'done' && row) {
         const ids = row.result?.candidate_ids || (row.result?.candidate_id ? [row.result.candidate_id] : []);
         if (ids.length) item.candidateIds = ids;
+        if (row.result?.bpm !== undefined) item.bpm = row.result.bpm;
+        if (row.result?.offset !== undefined) item.offset = row.result.offset;
         item.cached = true;
         item.status = '已完成';
         item.message = `已重抽（${ids.length} 版）`;
@@ -366,37 +447,27 @@
       showToast(err.message, 'error');
     } finally {
       state.running = false;
-      renderRows();
+      syncRowsInPlace();
     }
   }
 
   async function resumeBatch() {
     if (!state.activeBatchId || state.running) return;
     state.running = true;
-    renderRows();
+    syncRowsInPlace();
     try {
       const submitted = await apiJson(`/api/batch/jobs/${encodeURIComponent(state.activeBatchId)}/resume`, {
         method: 'POST',
         json: {},
       });
       await pollJob(submitted.id, (snapshot) => {
-        if (Array.isArray(snapshot.items)) {
-          for (const row of snapshot.items) {
-            const target = state.items.find((x) => x.id === row.project);
-            if (!target) continue;
-            target.status = row.status === 'done' ? '已完成' : row.status === 'error' ? '失败' : '运行中';
-            target.message = row.message || '';
-            const ids = row.result?.candidate_ids || (row.result?.candidate_id ? [row.result.candidate_id] : null);
-            if (ids) target.candidateIds = ids;
-          }
-          renderRows();
-        }
+        applySnapshot(snapshot);
       });
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
       state.running = false;
-      renderRows();
+      syncRowsInPlace();
     }
   }
 

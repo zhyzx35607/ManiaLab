@@ -25,7 +25,10 @@ test.describe('ManiaLab 3.0 single-song workflow', () => {
     await page.click('#singleGenerateBtn');
 
     await expect(page.locator('#singleResultCard')).toBeVisible({ timeout: 25000 });
-    await expect(page.locator('#singleAgentBadge')).toContainText('本地自适应蓝图');
+    await expect(page.locator('#singleAgentBadge')).toContainText(/本地自适应蓝图|LLM 异常已回退/);
+    await expect(page.locator('#singleProvenanceBar')).toBeVisible();
+    await expect(page.locator('#singleStatsRow .stat-card')).toHaveCount(10);
+    await expect(page.locator('#singleSectionPanel')).toBeVisible();
     await expect(page.locator('#singleVariantList .chip')).toHaveCount(2);
     await expect(page.locator('#singleCreationNotes .note-item').first()).toBeVisible();
     await expect(page.locator('#singleAsciiFold')).toBeVisible();

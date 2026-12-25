@@ -45,7 +45,7 @@ def create_app(resources, data_root):
     task_service = ProjectTasks(projects, logger)
     v32_engine = V32Engine(data_root, resources)
     v32_separator = Separator(resources, profile="six")
-    stem_engine = StemEngine(resources, data_root=data_root, separator=v32_separator)
+    stem_engine = StemEngine(resources, data_root=data_root, separator=v32_separator, v32_engine=v32_engine)
     analysis_services = SimpleNamespace(parameters=parameters)
     app.extensions.update(
         projects=projects,
@@ -247,6 +247,8 @@ def create_app(resources, data_root):
         data_root=data_root,
         media_cache=media_cache,
         stem_engine=stem_engine,
+        v32_engine=v32_engine,
+        resources=resources,
     )
     register_export_routes(app, projects=projects, resources=resources, current_audio=current_audio)
     register_playback_routes(

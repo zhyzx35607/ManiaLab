@@ -344,3 +344,27 @@ def test_agent_fallback_mode_multi_take_and_batch_cache_reuse(tmp_path):
     assert hits["timing_cached"] is True
     assert hits["stems_cached"] is True
     assert hits["score_cached"] is True
+    prov = snap2["result"]["provenance"]
+    assert "stem_engine" in prov
+    assert "rhythm_source" in prov
+    assert len(snap2["result"]["reports"][0]["section_blueprint"]) >= 1
+    assert len(snap2["result"]["reports"][0]["metrics"]["lane_distribution"]) == 7
+
+
+def test_long_song_section_splitting_capped_at_16_bars():
+    import numpy as np
+    from manialab.semantic_score import extract_music_score
+
+    # 120s uniform-ish track @ 120 BPM = 60 bars -> every section MUST be <= 16 bars!
+    sr = 8000
+    n = sr * 120
+    t = np.arange(n, dtype=np.float32) / sr
+    steady = (0.3 * np.sin(2 * np.pi * 440.0 * t)).astype(np.float32)
+    zeros = np.zeros(n, dtype=np.float32)
+    score = extract_music_score(
+        {"vocals": steady, "drums": zeros, "piano": zeros, "guitar": zeros, "other": zeros, "bass": zeros},
+        sample_rate=sr, bpm=120.0, offset_ms=0.0, meter=4,
+    )
+    assert len(score["sections"]) >= 4
+    for sec in score["sections"]:
+        assert (sec["end_bar"] - sec["start_bar"]) <= 16, sec
