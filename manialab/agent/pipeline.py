@@ -1,10 +1,17 @@
-"""End-to-end ManiaLab 3.0 3-Stage LLM Director Agent pipeline.
+"""End-to-end ManiaLab 3.0 generation pipeline.
 
-Orchestrates all 4 global ``audio_sha256`` cache layers:
-1. Timing (``timing.json`` / ``.osz`` redline / manual override)
-2. 5-stem separation (BS-Roformer / HTDemucs-6s / CUDA HDemucs-4s / honest spectral fallback)
-3. Full bar/beat 5-stem semantic music score (``music_score.json``)
-4. Mapperatorinator V32 neural rhythm skeleton (``v32_skeleton/`` when local V32 is ready)
+Architecture (Ticket #13):
+- Quality floor >= ManiaLab 2.0: when local ``v32_engine`` is available, the
+  pipeline runs the FULL 2.0 flagship Mapperatorinator ``v32`` stack
+  (Demucs vocal boost + ``generate_sections`` + vocal gap fill + dropout
+  rescue + air LN tail trim + release handover + Torosu/Sculptural 6-10K).
+- LLM Director Agent acts in two non-destructive surgical spots:
+  1. Pre-V32: strictly bounded ``section_arc_overrides`` (diff delta ±0.5, LN).
+  2. Post-V32: localized micro-designs via ``surgical_editor.py`` guarded by
+     ``validate_surgical_floor`` (preserving 90%+ of V32's native patterns).
+- Modes: ``v32_agent`` (default), ``v32_pure`` (flagship 2.0 direct),
+  ``ab_compare`` (both from a SINGLE cached V32 GPU run).
+- Offline/no-GPU fallback: falls back cleanly to the ergonomic compiler.
 """
 from __future__ import annotations
 
@@ -22,6 +29,7 @@ from ..candidate_identity import new_candidate_id
 from ..compiler.ascii_render import render_key_moments_ascii
 from ..compiler.compiler import compile_chart
 from ..compiler.default_blueprint import build_adaptive_blueprint
+from ..compiler.guardrails import evaluate_compiled_chart
 from ..domain import Note, export_osu, parse_osu
 from ..fast_timing import analyze_fast_timing
 from ..mapper_metadata import effective_metadata
@@ -34,6 +42,30 @@ from .analyst import analyze_song_concept
 from .choreographer import choreograph_blueprint
 from .critic import critique_and_refine
 from .llm_client import OpenAICompatibleClient, load_llm_config, scrub_secret
+from .surgical_director import direct_surgical_polish, plan_v32_section_arc
+
+
+VALID_GENERATION_MODES = ("v32_agent", "v32_pure", "ab_compare")
+
+
+def _select_v32_variant(status: dict, requested: str | None = None) -> str | None:
+    """Default to flagship ``v32``; fall back to ``v32-mini`` only if ``v32`` isn't ready."""
+    models = status.get("models") or {}
+
+    def _ready(name: str) -> bool:
+        info = models.get(name) or {}
+        return bool(info.get("ready") or info.get("available"))
+
+    if requested in ("v32", "v32-mini"):
+        if _ready(requested):
+            return requested
+        alt = "v32-mini" if requested == "v32" else "v32"
+        return alt if _ready(alt) else None
+    if _ready("v32"):
+        return "v32"
+    if _ready("v32-mini"):
+        return "v32-mini"
+    return None
 
 
 def _resolve_tempo_dict(
@@ -68,7 +100,7 @@ def _resolve_tempo_dict(
         base = dict(cached.get("tempo") or {"bpm": 120.0, "offset": 0.0, "meter": 4})
         timing_cached = True
     else:
-        progress(8, "静默测拍（全局缓存未命中）")
+        progress(6, "静默测拍（全局缓存未命中）")
         analysis = analyze_fast_timing(audio_path, work_dir, progress, cancelled)
         if media_cache is not None:
             media_cache.put_timing(audio_sha, analysis, title=state.get("title"))
@@ -88,6 +120,24 @@ def _resolve_tempo_dict(
         for c in raw_cands[:5]
         if isinstance(c, dict) and c.get("bpm") is not None and c.get("offset") is not None
     ]
+    # Ensure v32/pipeline.py sees a valid revision>=3 analysis matching audio_sha256.
+    if not isinstance(state.get("analysis"), dict) or int((state.get("analysis") or {}).get("revision") or 0) < 3:
+        state["analysis"] = {
+            "revision": 9,
+            "audio_sha256": audio_sha,
+            "fast_timing_only": True,
+            "tempo": {
+                "bpm": bpm,
+                "offset": offset,
+                "division": int(base.get("division") or 4),
+                "meter": meter,
+                "stable": bool(base.get("stable", True)),
+                "source": base.get("source", "osz_redline"),
+                "candidates": compact_cands,
+            },
+            "candidates": [],
+            "timing_attacks": [],
+        }
     return {
         "bpm": bpm,
         "offset": offset,
@@ -101,182 +151,392 @@ def _resolve_tempo_dict(
     }, timing_cached
 
 
-def _ensure_v32_skeleton(
+def _note_objs_from_dicts(raw_notes: list[dict], keys: int) -> list[Note]:
+    out = []
+    for item in raw_notes or []:
+        if not isinstance(item, dict) or "start" not in item:
+            continue
+        lane = max(0, min(keys - 1, int(item.get("lane", 0))))
+        s = int(item["start"])
+        e = int(item.get("end", s))
+        out.append(Note(start=s, end=max(s, e), lane=lane, strength=float(item.get("strength", 1.0)), source=str(item.get("source", "v32"))))
+    out.sort(key=lambda n: (n.start, n.lane, n.end))
+    return out
+
+
+def _build_section_eval(music_score: dict, bpm: float, offset_ms: float, meter: int) -> list[dict]:
+    bar_ms = (60000.0 / max(10.0, bpm)) * meter
+    return [
+        {
+            "section_id": s["section_id"],
+            "role": s["role"],
+            "start_ms": offset_ms + s["start_bar"] * bar_ms,
+            "end_ms": offset_ms + s["end_bar"] * bar_ms,
+        }
+        for s in (music_score.get("sections") or [])
+    ]
+
+
+def _run_flagship_v32_path(
     *,
-    v32_engine: Any,
-    resources: Path | None,
-    media_cache: Any,
+    pid: str,
+    state: dict,
     audio_path: Path,
     audio_sha: str,
-    work_dir: Path,
     tempo: dict,
-    target_diff: float | None,
-    title: str | None,
-    progress: Callable[[int, str], None],
-    cancelled: Callable[[], bool],
-) -> tuple[list[Note] | None, dict]:
-    """Load or compute a cached Mapperatorinator V32 neural rhythm skeleton."""
-    meta = {
-        "rhythm_source": "acoustic_onset_fallback",
-        "v32_model": None,
-        "skeleton_cached": False,
-        "skeleton_note_count": 0,
-        "fallback_reason": None,
-    }
-    if v32_engine is None:
-        return None, meta
-    try:
-        status = v32_engine.status()
-    except Exception as exc:
-        meta["fallback_reason"] = str(exc)[:180]
-        return None, meta
-    if not status.get("available"):
-        return None, meta
+    music_score: dict,
+    stem_manifest: dict,
+    timing_cached: bool,
+    score_cached: bool,
+    v32_engine: Any,
+    v32_operation_factory: Any,
+    resources: Path | None,
+    sorted_keysets: list[int],
+    style_id: str,
+    difficulty: float | None,
+    draw_count: int,
+    director_prompt: str,
+    variation_seed: int,
+    max_critic_rounds: int,
+    generation_mode: str,
+    model_variant: str,
+    metadata_override: dict | None,
+    client: OpenAICompatibleClient | None,
+    secret_to_scrub: str,
+    cb_progress: Callable[[int, str], None],
+    cb_cancel: Callable[[], bool],
+    t_start: float,
+) -> dict:
+    """Execute full-strength 2.0 V32 flagship base + optional surgical Agent polish."""
+    target_diff = float(difficulty if difficulty is not None else 5.5)
+    base_meta = effective_metadata(state)
+    ov_meta = metadata_override if isinstance(metadata_override, dict) else {}
+    title_str = str(ov_meta.get("TitleUnicode") or base_meta.get("TitleUnicode") or state.get("title") or "Untitled")
+    artist_str = str(ov_meta.get("ArtistUnicode") or base_meta.get("ArtistUnicode") or state.get("artist") or "Unknown")
+    creator_str = str(ov_meta.get("creator") or ov_meta.get("Creator") or base_meta.get("Creator") or "ManiaLab").strip()[:64] or "ManiaLab"
+    base_suffix = str(ov_meta.get("version_suffix") or "").strip()[:48]
+    audio_filename = Path(str(state.get("audio") or "audio.ogg")).name
+    sec_eval = _build_section_eval(music_score, tempo["bpm"], tempo["offset"], tempo["meter"])
 
-    models = status.get("models") or {}
-    model_variant = (
-        "v32-mini"
-        if ((models.get("v32-mini") or {}).get("ready") or (models.get("v32-mini") or {}).get("available"))
-        else (
-            "v32"
-            if ((models.get("v32") or {}).get("ready") or (models.get("v32") or {}).get("available"))
-            else None
-        )
-    )
-    if model_variant is None:
-        return None, meta
-
-    skel_diff = float(target_diff if target_diff is not None else 5.0)
-    skel_diff = max(1.0, min(10.0, round(skel_diff * 2.0) / 2.0))
-    skel_key = v32_skeleton_key(
-        model_variant=model_variant,
-        model_keys=7,
-        bpm=tempo["bpm"],
-        offset_ms=tempo["offset"],
-        division=4,
-        timing_source="local_timing",
-        difficulty=skel_diff,
-        hold_note_ratio=0.40,
-        vocal_boost_mode="off",
-    )
-
-    if media_cache is not None:
-        cached = media_cache.get_v32_skeleton(audio_sha, skel_key)
-        if isinstance(cached, dict) and isinstance(cached.get("notes"), list) and cached["notes"]:
-            notes = [
-                Note(
-                    start=int(item["start"]),
-                    end=int(item["end"]),
-                    lane=int(item.get("lane", 0)),
-                    strength=float(item.get("strength", 1.0)),
-                    source="v32_skeleton",
-                )
-                for item in cached["notes"]
-                if isinstance(item, dict) and "start" in item and "end" in item
-            ]
-            if notes:
-                meta.update(
-                    rhythm_source="v32_neural",
-                    v32_model=model_variant,
-                    skeleton_cached=True,
-                    skeleton_note_count=len(notes),
-                )
-                progress(52, f"命中全局 V32 ({model_variant}) 神经骨架缓存 · {len(notes)} 物件")
-                return notes, meta
-
-    tmp_dir = Path(tempfile.mkdtemp(prefix="ml-v32-skel-", dir=str(work_dir)))
-    try:
-        ref_path = tmp_dir / "ref.osu"
-        out_dir = tmp_dir / "out"
-        tpl = (Path(resources) / "vendor" / "mapperatorinator" / "template.osu") if resources else None
-        ref_osu = export_osu(
-            [],
-            7,
-            tpl if (tpl and tpl.is_file()) else None,
-            title=str(title or "Untitled"),
-            artist="Unknown",
-            creator="ManiaLab",
-            version="Ref",
-            audio=audio_path.name,
-            bpm=tempo["bpm"],
-            offset=tempo["offset"],
-            meter=tempo["meter"],
-        )
-        ref_path.write_text(ref_osu, encoding="utf-8")
-        progress(38, f"RTX 4050 运行 {model_variant} 神经采音骨架…")
-        gen = v32_engine.generate(
-            model_variant=model_variant,
-            audio_path=audio_path,
-            reference_chart=ref_path,
-            output_dir=out_dir,
-            keycount=7,
-            difficulty=skel_diff,
-            hold_note_ratio=0.40,
-            timing_source="local_timing",
-            device="auto",
-            progress=lambda pct, msg: progress(38 + int(pct * 0.16), f"V32 骨架 · {msg}"),
-            cancelled=cancelled,
-        )
-        map_path = Path(gen["map"])
-        parsed = parse_osu(map_path.read_text(encoding="utf-8"))
-        notes = sorted(parsed.get("notes") or [], key=lambda n: (n.start, n.lane, n.end))
-        if not notes:
-            meta["fallback_reason"] = "V32 神经骨架返回空谱面"
-            return None, meta
-        if media_cache is not None:
-            media_cache.put_v32_skeleton(
-                audio_sha,
-                skel_key,
-                {
-                    "notes": [n.data() for n in notes],
-                    "model_variant": model_variant,
-                    "difficulty": skel_diff,
-                    "elapsed_seconds": gen.get("elapsed_seconds"),
-                },
-                title=title,
+    # Stage 1: pre-V32 concept & bounded section arc overrides (only when LLM + agent mode active)
+    concept: dict[str, Any] = {}
+    arc_overrides: list[dict] = []
+    llm_error: str | None = None
+    if generation_mode != "v32_pure" and client is not None:
+        try:
+            cb_progress(32, f"Stage 1 理解 5 轨语义 · 规划 {model_variant} 起伏弧线")
+            concept = analyze_song_concept(
+                music_score,
+                client=client,
+                keys=sorted_keysets[0],
+                style_preset=style_id,
+                target_stars=target_diff,
+                director_prompt=director_prompt,
+                take_index=1,
             )
-        meta.update(
-            rhythm_source="v32_neural",
-            v32_model=model_variant,
-            skeleton_cached=False,
-            skeleton_note_count=len(notes),
+            arc_overrides = plan_v32_section_arc(
+                music_score,
+                concept,
+                client=client,
+                target_stars=target_diff,
+                style_preset=style_id,
+            )
+        except Exception as err:
+            llm_error = scrub_secret(err, secret_to_scrub)[:240]
+            concept = {}
+            arc_overrides = []
+
+    # Run FULL 2.0 V32 flagship pipeline ONCE in an isolated state clone!
+    v32_payload: dict[str, Any] = {
+        "preset": style_id,
+        "style_preset": style_id,
+        "director_prompt": director_prompt,
+        "model_variant": model_variant,
+        "keys": sorted_keysets[0],
+        "keysets": sorted_keysets,
+        "difficulty": target_diff,
+        "bpm": tempo["bpm"],
+        "offset": tempo["offset"],
+        "division": tempo["division"],
+        "vocal_boost_mode": "demucs",
+        "vocal_gap_fill": True,
+        "ranked_polish_mode": "balanced",
+        "timing_confirmed": True,
+        "metadata": {"creator": creator_str, "version_suffix": base_suffix},
+    }
+    if variation_seed > 0:
+        v32_payload["variation_seed"] = variation_seed
+    if arc_overrides:
+        v32_payload["section_arc_overrides"] = arc_overrides
+
+    tmp_state = copy.deepcopy(state)
+    tmp_state["variants"] = []
+    cb_progress(38, f"运行 2.0 满血 {model_variant} 旗舰基座（含 Demucs 人声凸显与精修）…")
+    v32_op = v32_operation_factory(pid, v32_payload)
+    committed = False
+    try:
+        v32_result = v32_op(
+            tmp_state,
+            lambda pct, msg: cb_progress(38 + int(pct * 0.42), f"{model_variant} 基座 · {msg}"),
+            cb_cancel,
         )
-        return notes, meta
-    except InterruptedError:
-        raise
-    except Exception as exc:
-        meta["fallback_reason"] = str(exc)[:200]
-        return None, meta
+        committed = True
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        cleanup = getattr(v32_op, "cleanup", None)
+        if callable(cleanup):
+            cleanup(_committed=committed)
 
+    base_variants = list(tmp_state.get("variants") or [])
+    if not base_variants:
+        raise ValueError(f"满血 {model_variant} 基座未返回有效候选")
 
-def _enrich_score_for_llm(music_score: dict, skeleton_notes: list[Note] | None) -> dict:
-    """Attach per-bar V32 neural note density & LN hints onto an in-memory copy for LLM stages."""
-    if not skeleton_notes:
-        return music_score
-    cloned = copy.deepcopy(music_score)
-    profile = cloned.get("song_profile") or {}
-    bpm = float(profile.get("bpm") or 120.0)
-    offset_ms = float(profile.get("offset_ms") or 0.0)
-    meter = int(profile.get("meter") or 4)
-    bar_ms = (60000.0 / max(10.0, bpm)) * meter
+    skel_cached = bool(
+        ((base_variants[-1].get("report") or {}).get("v32") or {}).get("skeleton_cached", False)
+    )
 
-    per_bar_total: dict[int, int] = {}
-    per_bar_holds: dict[int, int] = {}
-    for n in skeleton_notes:
-        b = max(0, int((n.start - offset_ms) // bar_ms))
-        per_bar_total[b] = per_bar_total.get(b, 0) + 1
-        if n.end > n.start:
-            per_bar_holds[b] = per_bar_holds.get(b, 0) + 1
-    for bar in cloned.get("bars") or []:
-        idx = int(bar.get("bar_index", 0))
-        cnt = per_bar_total.get(idx, 0)
-        h = per_bar_holds.get(idx, 0)
-        bar["v32_note_count"] = cnt
-        bar["v32_ln_ratio"] = round(h / max(1, cnt), 2) if cnt else 0.0
-    cloned["rhythm_truth_source"] = "v32_neural"
-    return cloned
+    generated_candidates: list[dict] = []
+    last_ascii_preview = ""
+    tpl = (Path(resources) / "vendor" / "mapperatorinator" / "template.osu") if resources else None
+
+    for base_var in base_variants:
+        target_keys = int((base_var.get("settings") or {}).get("keys") or sorted_keysets[0])
+        base_notes = _note_objs_from_dicts(base_var.get("notes") or [], target_keys)
+        base_bpm = float(base_var.get("bpm") or tempo["bpm"])
+        base_offset = float(base_var.get("offset") or tempo["offset"])
+        base_meter = int(base_var.get("meter") or tempo["meter"])
+        base_div = int(base_var.get("division") or tempo["division"])
+
+        # Measure real metrics of flagship V32 base chart.
+        base_osu = export_osu(
+            base_notes,
+            target_keys,
+            tpl if (tpl and tpl.is_file()) else None,
+            title=title_str,
+            artist=artist_str,
+            creator=creator_str,
+            version=f"{model_variant} Pure {target_keys}K",
+            audio=audio_filename,
+            bpm=base_bpm,
+            offset=base_offset,
+            meter=base_meter,
+        )
+        base_metrics = evaluate_compiled_chart(
+            base_notes, osu_text=base_osu, keys=target_keys, bpm=base_bpm, offset_ms=base_offset, sections=sec_eval,
+        )
+        base_ascii = render_key_moments_ascii(
+            base_notes, music_score, keys=target_keys, division=base_div, max_windows=4, window_bars=2,
+        )
+        last_ascii_preview = base_ascii
+
+        def _make_provenance(mode_label: str, *, note_count: int) -> dict:
+            return {
+                "timing_source": tempo.get("source", "auto"),
+                "timing_bpm": base_bpm,
+                "timing_offset": base_offset,
+                "timing_confidence": tempo.get("confidence"),
+                "timing_stable": bool(tempo.get("stable", True)),
+                "timing_reliability": tempo.get("reliability", ""),
+                "timing_candidates": tempo.get("candidates", []),
+                "stem_engine": stem_manifest["engine_id"],
+                "stem_source": stem_manifest.get("source", stem_manifest["engine_id"]),
+                "neural_stems": bool(stem_manifest.get("neural", True)),
+                "rhythm_source": f"v32_flagship_base ({model_variant})",
+                "v32_model": model_variant,
+                "generation_mode": mode_label,
+                "skeleton_cached": skel_cached,
+                "skeleton_note_count": note_count,
+                "skeleton_fallback_reason": None,
+            }
+
+        # Emit pure V32 flagship candidate for ``v32_pure`` and ``ab_compare``.
+        if generation_mode in ("v32_pure", "ab_compare"):
+            pure_cand = copy.deepcopy(base_var)
+            pure_cand["candidate_id"] = new_candidate_id()
+            pure_cand["source_audio_sha256"] = audio_sha
+            pure_cand["agent_mode"] = "v32_pure"
+            pure_cand["ascii_preview"] = base_ascii
+            pure_meta = dict(pure_cand.get("metadata") or {})
+            pure_meta["creator"] = creator_str
+            pure_meta["version_suffix"] = f"{base_suffix} V32-Pure".strip() if generation_mode == "ab_compare" else base_suffix
+            pure_cand["metadata"] = pure_meta
+            pure_rep = dict(pure_cand.get("report") or {})
+            pure_rep["metrics"] = base_metrics
+            pure_rep["provenance"] = _make_provenance("v32_pure", note_count=len(base_notes))
+            pure_rep["ascii_preview"] = base_ascii
+            pure_rep["agent"] = {
+                "mode": "v32_pure",
+                "model": None,
+                "fallback_reason": None,
+                "critic_rounds": [],
+                "approved": True,
+                "token_usage": None,
+            }
+            pure_rep["v32"] = {
+                **(pure_rep.get("v32") or {}),
+                "target_keys": target_keys,
+                "model_variant": model_variant,
+                "star_measurement": {"stars": base_metrics.get("stars", 0.0)},
+                "rhythm_source": "v32_neural",
+                "v32_model": model_variant,
+                "stem_engine": stem_manifest["engine_id"],
+                "neural_stems": bool(stem_manifest.get("neural", True)),
+            }
+            pure_cand["report"] = pure_rep
+            pure_cand["selection"] = {
+                **(pure_cand.get("selection") or {}),
+                "message": f"ManiaLab 2.0 满血 {model_variant} 旗舰直出（{target_keys}K，零 LLM 改写）。",
+                "layout_origin": "mapperatorinator_v32",
+            }
+            generated_candidates.append(pure_cand)
+
+        # Emit surgical Agent-polished candidate for ``v32_agent`` and ``ab_compare``.
+        if generation_mode in ("v32_agent", "ab_compare"):
+            effective_client = client if llm_error is None else None
+            cb_progress(86, f"Stage 2/3 非破坏性手术刀精修 · {target_keys}K")
+            try:
+                polished = direct_surgical_polish(
+                    base_notes,
+                    music_score,
+                    concept,
+                    client=effective_client,
+                    keys=target_keys,
+                    bpm=base_bpm,
+                    offset_ms=base_offset,
+                    meter=base_meter,
+                    division=base_div,
+                    title=title_str,
+                    artist=artist_str,
+                    creator=creator_str,
+                    version=f"{model_variant}+Agent {target_keys}K",
+                    audio=audio_filename,
+                    template_path=tpl,
+                    max_rounds=max_critic_rounds,
+                    target_stars=target_diff,
+                    director_prompt=director_prompt,
+                    variation_seed=variation_seed,
+                )
+                fallback_reason = llm_error
+            except Exception as err:
+                fallback_reason = scrub_secret(err, secret_to_scrub)[:240]
+                polished = direct_surgical_polish(
+                    base_notes,
+                    music_score,
+                    concept,
+                    client=None,
+                    keys=target_keys,
+                    bpm=base_bpm,
+                    offset_ms=base_offset,
+                    meter=base_meter,
+                    division=base_div,
+                    title=title_str,
+                    artist=artist_str,
+                    creator=creator_str,
+                    version=f"{model_variant}+Surgical {target_keys}K",
+                    audio=audio_filename,
+                    template_path=tpl,
+                    max_rounds=0,
+                    target_stars=target_diff,
+                    director_prompt=director_prompt,
+                    variation_seed=variation_seed,
+                )
+                effective_client = None
+
+            edited = polished["edited"]
+            last_ascii_preview = polished["ascii_preview"]
+            agent_cand = copy.deepcopy(base_var)
+            agent_cand["candidate_id"] = new_candidate_id()
+            agent_cand["source_audio_sha256"] = audio_sha
+            agent_cand["notes"] = [n.data() for n in edited["notes"]]
+            agent_cand["event_count"] = len(edited["notes"])
+            agent_cand["agent_mode"] = "llm_agent" if effective_client is not None else "adaptive_fallback"
+            agent_cand["ascii_preview"] = polished["ascii_preview"]
+            agent_meta = dict(agent_cand.get("metadata") or {})
+            agent_meta["creator"] = creator_str
+            agent_meta["version_suffix"] = f"{base_suffix} V32+Agent".strip() if generation_mode == "ab_compare" else base_suffix
+            agent_cand["metadata"] = agent_meta
+            combined_notes = (edited["creation_notes"] or []) + (agent_cand.get("creation_notes") or [])
+            combined_notes.sort(key=lambda x: int(x.get("time_ms", 0) or 0))
+            agent_cand["creation_notes"] = combined_notes
+            agent_trace = {
+                "mode": agent_cand["agent_mode"],
+                "model": effective_client.config.model if effective_client is not None else None,
+                "fallback_reason": fallback_reason,
+                "concept_title": concept.get("title", ""),
+                "creative_highlights": concept.get("creative_highlights", []),
+                "critic_rounds": polished["critic_rounds"],
+                "approved": polished["approved"],
+                "token_usage": dict(effective_client.usage_totals) if effective_client is not None else None,
+                "arc_overrides_count": len(arc_overrides),
+            }
+            agent_rep = dict(agent_cand.get("report") or {})
+            agent_rep["metrics"] = edited["metrics"]
+            agent_rep["guardrails"] = edited["guardrail_report"]
+            agent_rep["compile_ms"] = edited["compile_ms"]
+            agent_rep["surgical_report"] = edited["surgical_report"]
+            agent_rep["director_concept"] = concept
+            agent_rep["provenance"] = _make_provenance(generation_mode, note_count=len(base_notes))
+            agent_rep["ascii_preview"] = polished["ascii_preview"]
+            agent_rep["agent"] = agent_trace
+            agent_rep["v32"] = {
+                **(agent_rep.get("v32") or {}),
+                "target_keys": target_keys,
+                "model_variant": model_variant,
+                "star_measurement": {"stars": edited["metrics"].get("stars", 0.0)},
+                "rhythm_source": "v32_neural",
+                "v32_model": model_variant,
+                "stem_engine": stem_manifest["engine_id"],
+                "neural_stems": bool(stem_manifest.get("neural", True)),
+                "agent": agent_trace,
+                "creation_notes": combined_notes,
+            }
+            agent_cand["report"] = agent_rep
+            agent_cand["selection"] = {
+                **(agent_cand.get("selection") or {}),
+                "message": (
+                    f"ManiaLab 3.0 满血 {model_variant} 旗舰基座 + 手术刀精修"
+                    f"（保留原谱 {round(edited['surgical_report']['retained_ratio'] * 100)}%，"
+                    f"应用 {edited['surgical_report']['applied_count']} 处微雕）。"
+                ),
+                "layout_origin": "v32_surgical_agent",
+            }
+            generated_candidates.append(agent_cand)
+
+    if sha256_file(audio_path, cancelled=cb_cancel) != audio_sha:
+        raise ValueError("生成期间项目音频发生变化，候选未保存")
+    if cb_cancel():
+        raise InterruptedError("已取消，原有候选已保留")
+
+    state["variants"] = (state.get("variants", []) + generated_candidates)[-16:]
+    state["active"] = len(state["variants"]) - 1
+    state["settings"] = generated_candidates[-1]["settings"].copy()
+    cb_progress(100, f"已完成（{model_variant} 旗舰基座），生成 {len(generated_candidates)} 份谱面")
+
+    candidate_ids = [c["candidate_id"] for c in generated_candidates]
+    result = {
+        "candidate_ids": candidate_ids,
+        "keysets": [int((c.get("settings") or {}).get("keys") or sorted_keysets[0]) for c in generated_candidates],
+        "draw_count": len(generated_candidates),
+        "reports": [c["report"] for c in generated_candidates],
+        "agent_mode": generated_candidates[-1].get("agent_mode", "v32_pure"),
+        "generation_mode": generation_mode,
+        "model_variant": model_variant,
+        "ascii_preview": last_ascii_preview,
+        "bpm": tempo["bpm"],
+        "offset": tempo["offset"],
+        "elapsed_seconds": round(time.perf_counter() - t_start, 3),
+        "cache_hits": {
+            "timing_cached": timing_cached,
+            "stems_cached": bool(stem_manifest.get("cached", False)),
+            "score_cached": bool(score_cached),
+            "skeleton_cached": skel_cached,
+        },
+        "provenance": generated_candidates[-1]["report"]["provenance"],
+    }
+    if len(candidate_ids) == 1:
+        result["candidate_id"] = candidate_ids[0]
+        result["report"] = generated_candidates[0]["report"]
+    del v32_engine, v32_result, draw_count
+    return result
 
 
 def run_agent_generation(
@@ -298,13 +558,17 @@ def run_agent_generation(
     explicit_offset: float | None = None,
     metadata_override: dict | None = None,
     stem_engine_id: str | None = None,
-    llm_client: OpenAICompatibleClient | None = None,
+    llm_client: Any = None,
     v32_engine: Any = None,
+    v32_operation_factory: Any = None,
+    pid: str | None = None,
+    generation_mode: str = "v32_agent",
+    model_variant: str | None = None,
     resources: Path | None = None,
     progress: Callable[[int, str], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> dict:
-    """Execute the full cached 5-stem + optional V32 skeleton + 3-stage LLM Agent pipeline."""
+    """Execute ManiaLab 3.0 generation (flagship 2.0 V32 base + surgical Agent, or offline fallback)."""
     t_start = time.perf_counter()
     cb_progress = progress or (lambda _pct, _msg: None)
     cb_cancel = cancelled or (lambda: False)
@@ -312,6 +576,8 @@ def run_agent_generation(
     sorted_keysets = sorted({int(k) for k in keysets})
     draw_count = max(1, min(4, int(draw_count)))
     max_critic_rounds = max(0, min(2, int(max_critic_rounds)))
+    if generation_mode not in VALID_GENERATION_MODES:
+        generation_mode = "v32_agent"
 
     if cb_cancel():
         raise InterruptedError("已取消，原有候选已保留")
@@ -334,16 +600,16 @@ def run_agent_generation(
     if cb_cancel():
         raise InterruptedError("已取消，原有候选已保留")
 
-    # 2. 5-Stem Separation (Layer 2 cache — prefers local CUDA HDemucs 4s over spectral fallback)
+    # 2. 5-Stem Separation (Layer 2 cache — prefers CUDA HDemucs 4s over spectral fallback)
     chosen_engine = stem_engine_id or preferred_stem_engine(data_root)
-    cb_progress(15, "命中分轨缓存或执行神经分轨")
+    cb_progress(12, "命中分轨缓存或执行神经分轨")
     stems, stem_manifest = stem_engine.separate_to_cache(
         audio_path,
         audio_sha256=audio_sha,
         media_cache=media_cache,
         engine_id=chosen_engine,
         work_dir=work_dir,
-        progress=lambda pct, msg: cb_progress(15 + int(pct * 0.20), msg),
+        progress=lambda pct, msg: cb_progress(12 + int(pct * 0.14), msg),
         cancelled=cb_cancel,
         allow_fallback=True,
         title=state.get("title"),
@@ -352,7 +618,7 @@ def run_agent_generation(
         raise InterruptedError("已取消，原有候选已保留")
 
     # 3. Music Semantic Score (Layer 3 cache)
-    cb_progress(35, "加载/生成 5 轨逐拍语义乐谱")
+    cb_progress(27, "加载/生成 5 轨逐拍语义乐谱")
     music_score, score_cached, score_key = analyze_or_load_music_score(
         audio_sha,
         media_cache=media_cache,
@@ -379,23 +645,7 @@ def run_agent_generation(
         "drum_summary": music_score["drum_summary"],
     }
 
-    # 4. V32 neural rhythm skeleton (Layer 4 cache — real audio-to-note timing truth!)
-    skeleton_notes, skel_meta = _ensure_v32_skeleton(
-        v32_engine=v32_engine,
-        resources=resources,
-        media_cache=media_cache,
-        audio_path=audio_path,
-        audio_sha=audio_sha,
-        work_dir=work_dir,
-        tempo=tempo,
-        target_diff=difficulty,
-        title=state.get("title"),
-        progress=cb_progress,
-        cancelled=cb_cancel,
-    )
-    llm_score = _enrich_score_for_llm(music_score, skeleton_notes)
-
-    # Resolve LLM client (pass llm_client=False to force local adaptive blueprint without network).
+    # Resolve LLM client (pass llm_client=False to force 0-API local mode).
     client = None if llm_client is False else llm_client
     secret_to_scrub = ""
     if client is None and llm_client is not False:
@@ -406,6 +656,48 @@ def run_agent_generation(
     elif client is not None:
         secret_to_scrub = getattr(getattr(client, "config", None), "api_key", "")
 
+    # Preferred path: FULL 2.0 V32 FLAGSHIP BASE + optional non-destructive surgical Agent!
+    selected_variant = None
+    if v32_engine is not None and v32_operation_factory is not None:
+        try:
+            v32_status = v32_engine.status()
+            if v32_status.get("available"):
+                selected_variant = _select_v32_variant(v32_status, model_variant)
+        except Exception:
+            selected_variant = None
+
+    if selected_variant is not None:
+        return _run_flagship_v32_path(
+            pid=pid or str(state.get("id") or "project"),
+            state=state,
+            audio_path=audio_path,
+            audio_sha=audio_sha,
+            tempo=tempo,
+            music_score=music_score,
+            stem_manifest=stem_manifest,
+            timing_cached=timing_cached,
+            score_cached=score_cached,
+            v32_engine=v32_engine,
+            v32_operation_factory=v32_operation_factory,
+            resources=resources,
+            sorted_keysets=sorted_keysets,
+            style_id=style_id,
+            difficulty=difficulty,
+            draw_count=draw_count,
+            director_prompt=director_prompt,
+            variation_seed=variation_seed,
+            max_critic_rounds=max_critic_rounds,
+            generation_mode=generation_mode,
+            model_variant=selected_variant,
+            metadata_override=metadata_override,
+            client=client,
+            secret_to_scrub=secret_to_scrub,
+            cb_progress=cb_progress,
+            cb_cancel=cb_cancel,
+            t_start=t_start,
+        )
+
+    # Offline / no-GPU fallback: ergonomic compiler (keeps unit tests & Playwright fast).
     base_meta = effective_metadata(state)
     ov_meta = metadata_override if isinstance(metadata_override, dict) else {}
     title_str = str(ov_meta.get("TitleUnicode") or base_meta.get("TitleUnicode") or state.get("title") or "Untitled")
@@ -425,16 +717,12 @@ def run_agent_generation(
         for k_idx, target_keys in enumerate(sorted_keysets):
             if cb_cancel():
                 raise InterruptedError("已取消，原有候选已保留")
-            step_pct = 56 + int(39 * ((take_idx - 1) * len(sorted_keysets) + k_idx) / max(1, draw_count * len(sorted_keysets)))
+            step_pct = 55 + int(40 * ((take_idx - 1) * len(sorted_keysets) + k_idx) / max(1, draw_count * len(sorted_keysets)))
             version_suffix = base_suffix
             if draw_count > 1:
                 version_suffix = f"{version_suffix} Take {take_idx}".strip()
             chart_version = f"{target_keys}K {version_suffix}".strip() or f"ManiaLab 3.0 {target_keys}K"
-            meta_copy = {
-                "creator": creator_str,
-                "version_suffix": version_suffix,
-            }
-
+            meta_copy = {"creator": creator_str, "version_suffix": version_suffix}
             agent_trace: dict[str, Any] = {
                 "mode": "llm_agent" if client is not None else "adaptive_fallback",
                 "model": client.config.model if client is not None else None,
@@ -444,15 +732,11 @@ def run_agent_generation(
                 "token_usage": None,
             }
             director_concept: dict[str, Any] = {}
-            compiled: dict
-            blueprint: dict
-            ascii_preview: str
-
             if client is not None:
                 try:
                     cb_progress(step_pct, f"Stage 1 理解音乐 · {target_keys}K Take {take_idx}")
                     concept = analyze_song_concept(
-                        llm_score,
+                        music_score,
                         client=client,
                         keys=target_keys,
                         style_preset=style_id,
@@ -464,33 +748,18 @@ def run_agent_generation(
                     prior_concepts.append(concept)
                     director_concept = dict(concept)
                     agent_trace["concept_title"] = concept.get("title", "")
-                    agent_trace["take_angle"] = concept.get("take_angle", "")
                     agent_trace["creative_highlights"] = concept.get("creative_highlights", [])
-
                     cb_progress(min(94, step_pct + 8), f"Stage 2 分段自由编舞 · {target_keys}K Take {take_idx}")
                     blueprint = choreograph_blueprint(
-                        llm_score,
-                        concept,
-                        client=client,
-                        keys=target_keys,
-                        style_preset=style_id,
-                        target_stars=difficulty,
-                        director_prompt=director_prompt,
+                        music_score, concept, client=client, keys=target_keys,
+                        style_preset=style_id, target_stars=difficulty, director_prompt=director_prompt,
                     )
-
                     cb_progress(min(96, step_pct + 15), f"Stage 3 视觉化审谱自检 · {target_keys}K Take {take_idx}")
                     reviewed = critique_and_refine(
-                        music_score,
-                        blueprint,
-                        client=client,
-                        skeleton_notes=skeleton_notes,
-                        title=title_str,
-                        artist=artist_str,
-                        creator=creator_str,
-                        version=chart_version,
-                        audio=audio_filename,
-                        max_rounds=max_critic_rounds,
-                        target_stars=difficulty,
+                        music_score, blueprint, client=client,
+                        title=title_str, artist=artist_str, creator=creator_str,
+                        version=chart_version, audio=audio_filename,
+                        max_rounds=max_critic_rounds, target_stars=difficulty,
                         director_prompt=director_prompt,
                     )
                     compiled = reviewed["compiled"]
@@ -504,47 +773,28 @@ def run_agent_generation(
                     agent_trace["mode"] = "adaptive_fallback"
                     agent_trace["fallback_reason"] = safe_reason
                     overall_mode = "adaptive_fallback"
-                    cb_progress(min(95, step_pct + 10), "LLM 调用异常，已切换本地自适应蓝图")
                     blueprint = build_adaptive_blueprint(
-                        music_score,
-                        keys=target_keys,
-                        target_stars=difficulty,
-                        style_preset=style_id,
-                        director_prompt=director_prompt,
+                        music_score, keys=target_keys, target_stars=difficulty,
+                        style_preset=style_id, director_prompt=director_prompt,
                         variation_seed=variation_seed + (take_idx - 1) * 3,
                     )
                     compiled = compile_chart(
-                        music_score,
-                        blueprint,
-                        skeleton_notes=skeleton_notes,
-                        title=title_str,
-                        artist=artist_str,
-                        creator=creator_str,
-                        version=chart_version,
-                        audio=audio_filename,
+                        music_score, blueprint, title=title_str, artist=artist_str,
+                        creator=creator_str, version=chart_version, audio=audio_filename,
                     )
                     ascii_preview = render_key_moments_ascii(
                         compiled["notes"], music_score, keys=target_keys, division=blueprint["division"], max_windows=4, window_bars=2,
                     )
             else:
-                cb_progress(step_pct, f"本地自适应编舞 · {target_keys}K Take {take_idx}")
+                cb_progress(step_pct, f"离线自适应编舞 · {target_keys}K Take {take_idx}")
                 blueprint = build_adaptive_blueprint(
-                    music_score,
-                    keys=target_keys,
-                    target_stars=difficulty,
-                    style_preset=style_id,
-                    director_prompt=director_prompt,
+                    music_score, keys=target_keys, target_stars=difficulty,
+                    style_preset=style_id, director_prompt=director_prompt,
                     variation_seed=variation_seed + (take_idx - 1) * 3,
                 )
                 compiled = compile_chart(
-                    music_score,
-                    blueprint,
-                    skeleton_notes=skeleton_notes,
-                    title=title_str,
-                    artist=artist_str,
-                    creator=creator_str,
-                    version=chart_version,
-                    audio=audio_filename,
+                    music_score, blueprint, title=title_str, artist=artist_str,
+                    creator=creator_str, version=chart_version, audio=audio_filename,
                 )
                 ascii_preview = render_key_moments_ascii(
                     compiled["notes"], music_score, keys=target_keys, division=blueprint["division"], max_windows=4, window_bars=2,
@@ -564,11 +814,12 @@ def run_agent_generation(
                 "stem_engine": stem_manifest["engine_id"],
                 "stem_source": stem_manifest.get("source", stem_manifest["engine_id"]),
                 "neural_stems": bool(stem_manifest.get("neural", True)),
-                "rhythm_source": skel_meta["rhythm_source"],
-                "v32_model": skel_meta["v32_model"],
-                "skeleton_cached": bool(skel_meta["skeleton_cached"]),
-                "skeleton_note_count": int(skel_meta["skeleton_note_count"]),
-                "skeleton_fallback_reason": skel_meta["fallback_reason"],
+                "rhythm_source": "acoustic_onset_fallback",
+                "v32_model": None,
+                "generation_mode": generation_mode,
+                "skeleton_cached": False,
+                "skeleton_note_count": 0,
+                "skeleton_fallback_reason": "v32_unavailable",
             }
             section_blueprint = [
                 {
@@ -586,10 +837,7 @@ def run_agent_generation(
                 }
                 for s in blueprint["sections"]
             ]
-            prefs = parameters({
-                "keys": target_keys,
-                "key_layout": DEFAULT_KEY_LAYOUTS[target_keys],
-            })
+            prefs = parameters({"keys": target_keys, "key_layout": DEFAULT_KEY_LAYOUTS[target_keys]})
             report = {
                 "metrics": metrics,
                 "guardrails": compiled["guardrail_report"],
@@ -606,13 +854,13 @@ def run_agent_generation(
                     "creation_notes": creation_notes,
                     "stem_engine": stem_manifest["engine_id"],
                     "neural_stems": bool(stem_manifest.get("neural", True)),
-                    "rhythm_source": skel_meta["rhythm_source"],
-                    "v32_model": skel_meta["v32_model"],
+                    "rhythm_source": "acoustic_onset_fallback",
+                    "v32_model": None,
                     "cache": {
                         "timing_cached": timing_cached,
                         "stems_cached": bool(stem_manifest.get("cached", False)),
                         "score_cached": bool(score_cached),
-                        "skeleton_cached": bool(skel_meta["skeleton_cached"]),
+                        "skeleton_cached": False,
                     },
                     "agent": agent_trace,
                 },
@@ -626,17 +874,14 @@ def run_agent_generation(
                     "beat_override_count": len(blueprint["beat_overrides"]),
                 },
             }
-            candidate = {
+            generated_candidates.append({
                 "candidate_id": new_candidate_id(),
                 "mode": "audio",
                 "notes": [n.data() for n in compiled["notes"]],
                 "settings": prefs,
                 "report": report,
                 "selection": {
-                    "message": (
-                        f"ManiaLab 3.0 {'LLM 导演 Agent' if agent_trace['mode'] == 'llm_agent' else '本地自适应蓝图'} "
-                        f"原生 {target_keys}K 编译（Take {take_idx} · {skel_meta['rhythm_source']}）。"
-                    ),
+                    "message": f"ManiaLab 3.0 离线回退原生 {target_keys}K 编译（Take {take_idx}）。",
                     "layout_origin": "agent_v3",
                     "preset": style_id,
                 },
@@ -661,8 +906,7 @@ def run_agent_generation(
                 "elapsed_seconds": round(time.perf_counter() - t_start, 3),
                 "event_count": len(compiled["notes"]),
                 "leak_radar_bookmarks": [],
-            }
-            generated_candidates.append(candidate)
+            })
 
     if sha256_file(audio_path, cancelled=cb_cancel) != audio_sha:
         raise ValueError("生成期间项目音频发生变化，候选未保存")
@@ -681,6 +925,7 @@ def run_agent_generation(
         "draw_count": draw_count,
         "reports": [c["report"] for c in generated_candidates],
         "agent_mode": overall_mode,
+        "generation_mode": generation_mode,
         "ascii_preview": last_ascii_preview,
         "bpm": tempo["bpm"],
         "offset": tempo["offset"],
@@ -688,7 +933,7 @@ def run_agent_generation(
             "timing_cached": timing_cached,
             "stems_cached": bool(stem_manifest.get("cached", False)),
             "score_cached": bool(score_cached),
-            "skeleton_cached": bool(skel_meta["skeleton_cached"]),
+            "skeleton_cached": False,
         },
         "provenance": generated_candidates[-1]["report"]["provenance"],
     }

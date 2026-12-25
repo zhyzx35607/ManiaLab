@@ -45,6 +45,7 @@
 
   function readGlobalDefaults() {
     const keys = Number(document.getElementById('batchDefaultKeys')?.value || 7);
+    const generationMode = document.getElementById('batchDefaultGenMode')?.value || 'v32_agent';
     const style = document.getElementById('batchDefaultStyle')?.value || 'ai_auto';
     const diffRaw = document.getElementById('batchDefaultDifficulty')?.value;
     const difficulty = diffRaw === '' || diffRaw === undefined ? 5.5 : Number(diffRaw);
@@ -53,11 +54,11 @@
     return {
       keysets: [keys],
       keys,
+      generation_mode: generationMode,
       style_preset: style,
       difficulty: Number.isFinite(difficulty) ? difficulty : 5.5,
       draw_count: Number.isInteger(drawCount) && drawCount >= 1 && drawCount <= 4 ? drawCount : 1,
       director_prompt: prompt,
-      engine: 'v32-mini',
       timing_confirmed: true,
     };
   }

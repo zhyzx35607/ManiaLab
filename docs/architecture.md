@@ -1,12 +1,17 @@
 # ManiaLab 3.0 架构说明
 
-## 当前仓库代码现状（Ticket #12 RTX 4050 真曲验证基线）
+## 当前仓库代码现状（Ticket #13 旗舰 V32 基座 + 手术刀 Agent 基线）
 
-ManiaLab 3.0 **Phase 0–5 与 Ticket #12 核心修复已全部落地**：
-- Phase 1 已删除 15 个淘汰后端模块、6 个旧前端文件与废弃脚本，落地 `manialab/settings_routes.py`、`.osz` 仅音源/封面/红线导入、手动 Timing、`per_project_overrides` 与极简双 Tab 前端。
-- Phase 2 + Ticket #12 已落地 `media_cache.py`（4 层 `audio_sha256` 缓存）、`stem_engine.py`（自动探测本机 RTX 4050 CUDA `hdemucs_high_trained.pt` 输出 `hdemucs_4s` 真实神经分轨，无 GPU 时诚实隔离 `spectral_fallback`）、`semantic_score.py`（局部自适应瞬态降噪 + 单段硬上限 ≤ 16 小节）。
-- Phase 3 + Ticket #12 已落地 `manialab/compiler/` 子包：当 V32 神经骨架可用时作为主节奏/旋律真相源（零静音瞎填）；`_ErgonomicState` 人体工学代价求解器（长条占用分轨、强力防意外纵连、双手与列负荷均衡、触边折返）；`guardrails.py` 连续纵连打散与 BPM 自适应 `short_jack_count` / `max_lane_share` / `max_consecutive_same_lane`。
-- Phase 4 + Ticket #12 已落地 `manialab/agent/`（接入 Layer 4 `v32_skeleton` 全局缓存、注入逐小节 V32 密度摘要、`provenance` 来源透明化、`director_concept` 与 `section_blueprint`）以及 `static/` 高信息密度 Studio UI（`pollJob` 自动退避重试、批量表就地 DOM 更新不关闭 `<details>`、单曲来源健康条/倍半速候选一键切换/10 项 KPI/可点击段落 NPS 条图/Stage 1-2-3 导演报告）。
+ManiaLab 3.0 **工单 #06–#13 已全部落地**：
+- **核心架构原则（Ticket #13 翻正）**：下限锁死 **≥ ManiaLab 2.0 满血旗舰版 `v32`（`Mapperatorinator-v32-74f2258`）**，不再用规则循环推倒重铺 V32 已生成的人类级键型。
+- **双轨生成管线**：
+  - **主路径（本地 GPU / V32 就绪）**：`agent/pipeline.py` 默认优先选用旗舰 `v32`（仅未装 `v32` 时回退 `v32-mini`），完整调用 2.0 `manialab/v32/pipeline.py`（Demucs 人声凸显、`generate_sections` 分段神经推理、双路人声补洞、漏音抢救、空气 LN 尾端裁切、最小放手间隔、Ranked 乐句精修、Torosu/Sculptural 6–10K 与 Layer 4 全局缓存）。
+  - **LLM 手术刀精修**：
+    1. 前置（可选）：`surgical_director.plan_v32_section_arc` 生成限幅 `section_arc_overrides`（`difficulty_delta ∈ [-0.5, +0.5]`、`hold_note_ratio ∈ [0.18, 0.72]`）注入 `v32/pipeline.py`。
+    2. 后置：`compiler/surgical_editor.py` 执行非破坏性 4 类局部微雕（`motif_links` / `phrase_tail_extensions` / `bar_sculpts` / ≤ 4 小节 `beat_overrides`），采用**非量化冲突修补**保留三连音与原谱精确时值，并经 `validate_surgical_floor` 安全下限校验（物量波动 ≤ 20%、10 段密度不低于基座 65%、列占比与短纵连不恶化）。
+  - **三种出谱模式**：`v32_agent`（默认）、`v32_pure`（2.0 旗舰直出）、`ab_compare`（单次 GPU 推理同包产出直出 + 精修双难度 A/B 对比）。
+  - **离线/无 GPU 回退**：无本地 V32 运行时（如 CI）自动走 `compiler/compiler.py` 动力学编舞器，保障测试快速稳定。
+- **全局缓存 / 5 轨 / UI**：`media_cache.py` 4 层共享缓存、`stem_engine.py`（优先 CUDA `hdemucs_4s`）、`semantic_score.py`（单段 ≤ 16 小节）、`launcher.py` 自动探测本地 `torosu-cli.exe`、高信息密度 Studio 双 Tab UI（轮询不破坏 `<details>`、10 项 KPI、段落 NPS 柱图、导演报告与手术刀保留率）。
 
 ## ManiaLab 3.0 目标架构（Ticket #07 – #11 逐步落地）
 

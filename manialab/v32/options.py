@@ -39,6 +39,7 @@ _ALLOWED_PAYLOAD = {
     "timing_confirmed",
     "timing_source",
     "metadata",
+    "section_arc_overrides",
 }
 
 
@@ -214,4 +215,25 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     options["ranked_polish_mode"] = ranked_polish_mode
     options["pattern_composer_mode"] = pattern_composer_mode
     options["auto_kiai"] = auto_kiai
+    raw_arc = payload.get("section_arc_overrides")
+    cleaned_arc = []
+    if isinstance(raw_arc, list):
+        for item in raw_arc[:32]:
+            if not isinstance(item, dict):
+                continue
+            try:
+                s_ms = int(round(float(item["start_ms"])))
+                e_ms = int(round(float(item["end_ms"])))
+                delta = max(-0.5, min(0.5, float(item.get("difficulty_delta", 0.0))))
+                ln = max(0.18, min(0.72, float(item.get("hold_note_ratio", 0.40))))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if e_ms > s_ms >= 0:
+                cleaned_arc.append({
+                    "start_ms": s_ms,
+                    "end_ms": e_ms,
+                    "difficulty_delta": round(delta, 3),
+                    "hold_note_ratio": round(ln, 3),
+                })
+    options["section_arc_overrides"] = cleaned_arc or None
     return options, timing_confirmed

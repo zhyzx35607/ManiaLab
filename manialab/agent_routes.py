@@ -8,7 +8,7 @@ import secrets
 
 from flask import jsonify, request
 
-from .agent.pipeline import run_agent_generation
+from .agent.pipeline import VALID_GENERATION_MODES, run_agent_generation
 from .arrange_config import DEFAULT_KEY_LAYOUTS
 from .candidate_routes import _completed_batch_candidates, _normalize_keysets, _validate_override
 from .presets import DEFAULT_PRESET, canonical_preset_id
@@ -62,6 +62,14 @@ def _parse_agent_options(payload: dict) -> dict:
     if stem_engine_id is not None and stem_engine_id not in STEM_ENGINES:
         raise ValueError("stem_engine 必须为 bs_roformer_sw 或 htdemucs_6s")
 
+    generation_mode = payload.get("generation_mode", "v32_agent")
+    if generation_mode not in VALID_GENERATION_MODES:
+        raise ValueError("generation_mode 必须为 v32_agent、v32_pure 或 ab_compare")
+
+    model_variant = payload.get("model_variant")
+    if model_variant is not None and model_variant not in ("v32", "v32-mini"):
+        raise ValueError("model_variant 必须为 v32 或 v32-mini")
+
     metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
     return {
         "keysets": keysets,
@@ -75,6 +83,8 @@ def _parse_agent_options(payload: dict) -> dict:
         "bpm": explicit_bpm,
         "offset": explicit_offset,
         "stem_engine": stem_engine_id,
+        "generation_mode": generation_mode,
+        "model_variant": model_variant,
         "metadata": metadata,
     }
 
@@ -128,7 +138,11 @@ def register_agent_routes(
                 metadata_override=opts["metadata"],
                 stem_engine_id=opts["stem_engine"],
                 llm_client=llm_client,
-                v32_engine=v32_engine,
+                v32_engine=app.extensions.get("v32_engine") or v32_engine,
+                v32_operation_factory=app.extensions.get("v32_operation_factory"),
+                pid=pid,
+                generation_mode=opts["generation_mode"],
+                model_variant=opts["model_variant"],
                 resources=resources,
                 progress=progress,
                 cancelled=cancelled,

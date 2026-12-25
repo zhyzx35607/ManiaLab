@@ -144,11 +144,14 @@
     const agentMode = active.agent_mode || agentInfo.mode || 'adaptive_fallback';
 
     if (badgeEl) {
-      if (agentMode === 'llm_agent') {
-        badgeEl.textContent = `LLM 导演 Agent · ${agentInfo.model || '已启用'}`;
+      if (agentMode === 'v32_pure') {
+        badgeEl.textContent = `纯 V32 旗舰直出 · ${prov.v32_model || 'v32'}`;
+        badgeEl.className = 'pill pill-ok';
+      } else if (agentMode === 'llm_agent') {
+        badgeEl.textContent = `V32 旗舰 + LLM 精修 · ${agentInfo.model || '已启用'}`;
         badgeEl.className = 'pill pill-ok';
       } else {
-        badgeEl.textContent = agentInfo.fallback_reason ? 'LLM 异常已回退' : '本地自适应蓝图';
+        badgeEl.textContent = agentInfo.fallback_reason ? 'LLM 异常已回退' : '本地自适应精修';
         badgeEl.className = agentInfo.fallback_reason ? 'pill pill-warn' : 'pill pill-accent';
       }
     }
@@ -172,13 +175,20 @@
         cls: isNeuralStem ? 'pill pill-ok' : 'pill pill-warn',
       });
       const rhythmSrc = prov.rhythm_source || rep.v32?.rhythm_source || 'acoustic_onset_fallback';
-      const isV32Rhythm = rhythmSrc === 'v32_neural';
+      const isV32Rhythm = rhythmSrc.includes('v32');
       chips.push({
         label: isV32Rhythm
-          ? `采音骨架：${prov.v32_model || 'V32'} 神经采音 (${prov.skeleton_note_count || 0} 物)`
+          ? `基座引擎：${prov.v32_model || 'V32'} (${prov.skeleton_note_count || 0} 物)`
           : '采音骨架：纯声学近似（未启用 V32）',
         cls: isV32Rhythm ? 'pill pill-ok' : 'pill pill-warn',
       });
+      if (rep.surgical_report) {
+        const sr = rep.surgical_report;
+        chips.push({
+          label: `手术刀精修：保留原谱 ${Math.round((sr.retained_ratio || 0) * 100)}% · 应用 ${sr.applied_count || 0} / 拦截 ${sr.rejected_count || 0}`,
+          cls: 'pill pill-accent',
+        });
+      }
       if (agentInfo.token_usage?.total_tokens) {
         chips.push({
           label: `Token：${agentInfo.token_usage.total_tokens} (${agentInfo.token_usage.requests || 0} 次请求)`,
@@ -519,6 +529,7 @@
       await saveMetadataIfEdited();
 
       const diffRaw = document.getElementById('singleDifficulty')?.value;
+      const generationMode = document.getElementById('singleGenerationMode')?.value || 'v32_agent';
       const stylePreset = document.getElementById('singleStylePreset')?.value || 'ai_auto';
       const drawCount = Number(document.getElementById('singleDrawCount')?.value || 1);
       const directorPrompt = (document.getElementById('singleDirectorPrompt')?.value || '').trim();
@@ -526,6 +537,7 @@
       const payload = {
         keys: keysets[0],
         keysets,
+        generation_mode: generationMode,
         style_preset: stylePreset,
         draw_count: drawCount,
         director_prompt: directorPrompt,

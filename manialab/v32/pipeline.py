@@ -276,6 +276,20 @@ def _run_v32_inference(
             force_lora_descriptors=False,
             year=options["year"],
         )
+        arc_overrides = options.get("section_arc_overrides")
+        if arc_overrides and dynamic_sections:
+            for sec in dynamic_sections:
+                s_mid = 0.5 * (float(sec.get("start_ms", 0)) + float(sec.get("end_ms", 0)))
+                match = next(
+                    (ov for ov in arc_overrides if ov["start_ms"] <= s_mid <= ov["end_ms"]),
+                    None,
+                )
+                if match is None:
+                    continue
+                base_d = float(sec.get("difficulty", options["difficulty"]))
+                sec["difficulty"] = round(max(1.0, min(10.0, base_d + float(match["difficulty_delta"]))), 3)
+                base_ln = float(sec.get("hold_note_ratio", options["hold_note_ratio"]))
+                sec["hold_note_ratio"] = round(max(0.18, min(0.78, 0.5 * base_ln + 0.5 * float(match["hold_note_ratio"]))), 3)
 
     from ..v32_engine import V32Engine
 

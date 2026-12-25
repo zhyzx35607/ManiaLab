@@ -320,3 +320,63 @@ def test_compile_uses_v32_skeleton_as_truth_source_without_hallucinating_silence
     assert validate(res["notes"], 7)["valid"] is True
     assert len(res["notes"]) == len(skel)
     assert all(n.start < 4000 for n in res["notes"])
+
+
+def test_surgical_editor_preserves_v32_patterns_and_enforces_safety_floor():
+    """Verify non-destructive motif mirror, tail extension, and rollback of cliff-creating edits."""
+    from manialab.compiler import apply_surgical_edits
+
+    score = _synthetic_score(bpm=120.0, bar_count=8)
+    bar_ms = 2000.0
+    # Create realistic polyphonic V32-like base chart across all 8 bars.
+    base_notes = []
+    for b in range(8):
+        b0 = b * bar_ms
+        for beat in range(4):
+            t = int(round(b0 + beat * 500))
+            lane_a = (b + beat * 2) % 7
+            lane_b = (lane_a + 3) % 7
+            base_notes.append(Note(start=t, end=t + (400 if beat % 2 == 0 else 0), lane=lane_a))
+            if beat in (0, 2):
+                base_notes.append(Note(start=t, end=t, lane=lane_b))
+
+    # 1. Valid gentle edit: mirror bar 0..1 -> bar 4..5 + extend one note tail + 1 bar override
+    res = apply_surgical_edits(
+        base_notes,
+        score,
+        {
+            "motif_links": [{"source_start_bar": 0, "source_end_bar": 2, "target_start_bar": 4, "transform": "horizontal_mirror"}],
+            "phrase_tail_extensions": [{"time_ms": 1900.0, "breath_gap_ms": 800.0}],
+            "beat_overrides": [{"bar": 7, "beat": 0.0, "lane": 3, "duration_beats": 1.0, "replace_bar": False, "note_tag": "ending"}],
+            "creation_notes": [{"time_ms": 8000, "section": "S2", "title": "镜像呼应", "detail": "复用首段并水平镜像"}],
+        },
+        keys=7,
+        bpm=120.0,
+        offset_ms=0.0,
+        meter=4,
+    )
+    sr = res["surgical_report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert sr["applied_count"] >= 2
+    assert sr["retained_ratio"] >= 0.60
+    assert "Bookmarks:" in res["osu_text"]
+
+    # 2. Malicious cliff-creating edit: wiping bar 0..3 with replace_bar=True MUST be rejected!
+    malicious = apply_surgical_edits(
+        base_notes,
+        score,
+        {
+            "beat_overrides": [
+                {"bar": b, "beat": 0.0, "lane": 0, "duration_beats": 0.0, "replace_bar": True, "note_tag": "wipe"}
+                for b in range(4)
+            ],
+        },
+        keys=7,
+        bpm=120.0,
+        offset_ms=0.0,
+        meter=4,
+    )
+    msr = malicious["surgical_report"]
+    assert msr["rejected_count"] >= 1
+    assert msr["retained_ratio"] == 1.0
+    assert len(malicious["notes"]) == len(base_notes)

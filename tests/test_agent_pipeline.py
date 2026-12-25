@@ -368,3 +368,90 @@ def test_long_song_section_splitting_capped_at_16_bars():
     assert len(score["sections"]) >= 4
     for sec in score["sections"]:
         assert (sec["end_bar"] - sec["start_bar"]) <= 16, sec
+
+
+def test_agent_uses_full_v32_flagship_base_and_ab_compare(tmp_path):
+    """Ensure flagship 'v32' is selected by default and ab_compare invokes V32 ONCE."""
+    from manialab.domain import Note
+
+    repo_root = Path(__file__).resolve().parents[1]
+    app = create_app(repo_root, tmp_path)
+
+    v32_calls = []
+
+    class _FakeFlagshipEngine:
+        def status(self):
+            return {
+                "available": True,
+                "source_available": True,
+                "models": {
+                    "v32": {"ready": True},
+                    "v32-mini": {"ready": True},
+                },
+            }
+
+    def fake_v32_factory(_pid, payload):
+        v32_calls.append(dict(payload))
+
+        def op(state, progress, _cancelled):
+            progress(60, "fake flagship v32")
+            notes = []
+            for b in range(4):
+                for beat in range(4):
+                    t = int(round((b * 4 + beat) * 500))
+                    notes.append(Note(start=t, end=t + 350, lane=(b + beat) % 7).data())
+            var = {
+                "candidate_id": "a" * 32,
+                "mode": "audio",
+                "notes": notes,
+                "settings": {"keys": 7, "key_layout": "7k"},
+                "bpm": float(payload["bpm"]),
+                "offset": float(payload["offset"]),
+                "division": 4,
+                "meter": 4,
+                "timing_revision": 3,
+                "source_audio_sha256": state["audio_sha256"],
+                "metadata": {"creator": "ManiaLab", "version_suffix": ""},
+                "report": {"v32": {"model_variant": payload["model_variant"], "target_keys": 7}},
+                "creation_notes": [],
+                "created": time.time(),
+            }
+            state["variants"] = [var]
+            state["active"] = 0
+            return {"candidate_id": var["candidate_id"], "report": var["report"]}
+
+        op.cleanup = lambda _committed=False: None
+        return op
+
+    app.extensions["v32_engine"] = _FakeFlagshipEngine()
+    app.extensions["v32_operation_factory"] = fake_v32_factory
+
+    client = app.test_client()
+    token = app.config["TOKEN"]
+    headers = {"X-ManiaLab-Token": token}
+    osz_bytes = _make_rhythmic_osz(tmp_path / "flagship.osz", bpm=120.0, duration_s=8.0, title="Flagship Test")
+    pid = client.post(
+        "/api/import",
+        data={"files": (io.BytesIO(osz_bytes), "flagship.osz")},
+        content_type="multipart/form-data",
+        headers=headers,
+    ).get_json()["id"]
+
+    resp = client.post(
+        f"/api/projects/{pid}/agent-generate",
+        json={"keysets": [7], "generation_mode": "ab_compare", "style_preset": "ai_auto"},
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    snap = _wait_job(client, token, resp.get_json()["id"])
+    assert snap["status"] == "done", snap
+    res = snap["result"]
+    assert len(v32_calls) == 1
+    assert v32_calls[0]["model_variant"] == "v32"  # MUST default to flagship, NOT mini!
+    assert v32_calls[0]["vocal_boost_mode"] == "demucs"
+    assert res["model_variant"] == "v32"
+    assert len(res["candidate_ids"]) == 2
+
+    proj = client.get(f"/api/projects/{pid}", headers=headers).get_json()
+    assert proj["variants"][-2]["agent_mode"] == "v32_pure"
+    assert proj["variants"][-1]["report"]["surgical_report"]["retained_ratio"] >= 0.70

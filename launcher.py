@@ -74,6 +74,17 @@ def main():
     parser.add_argument("--data-dir")
     args = parser.parse_args()
     resources = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+    if not os.environ.get("MANIALAB_TOROSU_CLI"):
+        torosu_candidates = [
+            resources / "workspace_exp" / "rust-env" / "target" / "release" / "torosu-cli.exe",
+            resources / "workspace_exp" / "rust-env" / "target" / "debug" / "torosu-cli.exe",
+        ]
+        portable_root = resources / "workspace_exp" / "portable-build"
+        if portable_root.is_dir():
+            torosu_candidates.extend(sorted(portable_root.rglob("torosu-cli.exe")))
+        found_cli = next((p for p in torosu_candidates if p.is_file()), None)
+        if found_cli is not None:
+            os.environ["MANIALAB_TOROSU_CLI"] = str(found_cli.resolve())
     root = Path(args.data_dir) if args.data_dir else Path(os.getenv("LOCALAPPDATA", Path.home())) / "ManiaLab"
     root.mkdir(parents=True, exist_ok=True)
     # Keep one writer per data directory. Reopening the app opens its existing UI.

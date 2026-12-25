@@ -81,6 +81,15 @@
           </div>
 
           <div class="field">
+            <label for="singleGenerationMode">出谱模式（默认满血 V32 旗舰）</label>
+            <select id="singleGenerationMode">
+              <option value="v32_agent" selected>V32 旗舰 + LLM 手术刀精修（推荐）</option>
+              <option value="v32_pure">纯 V32 旗舰直出（2.0 满血基座）</option>
+              <option value="ab_compare">同包 A/B 双版对比（直出 vs 精修）</option>
+            </select>
+          </div>
+
+          <div class="field">
             <label for="singleStylePreset">风格方向</label>
             <select id="singleStylePreset">
               <option value="ai_auto" selected>AI 自适应自由发挥</option>
@@ -213,6 +222,14 @@
               <option value="8">8K</option>
               <option value="9">9K</option>
               <option value="10">10K</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="batchDefaultGenMode">默认出谱模式</label>
+            <select id="batchDefaultGenMode">
+              <option value="v32_agent" selected>V32 旗舰 + LLM 手术刀精修</option>
+              <option value="v32_pure">纯 V32 旗舰直出</option>
+              <option value="ab_compare">同包 A/B 对比</option>
             </select>
           </div>
           <div class="field">
