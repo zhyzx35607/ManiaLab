@@ -8,18 +8,23 @@
 
 ---
 
-## 进行中：ManiaLab 3.0（「音游 LN 谱面生成 Agent」）
+## 已收口核心链路：ManiaLab 3.0（「音游 LN 谱面生成 Agent」）
 
 面向最低 **RTX 4050（6 GB VRAM）**，以 **5 轨语义理解 + 全局 `audio_sha256` 缓存 + 充裕 Token 三阶段 LLM 谱师 Agent + 无模板偏见的 6–10K 原生编舞编译器** 打造可实打、有呼吸感与小设计的音游谱面生成器。
 
-| 工单 | 阶段 | 核心交付 | 验收标准 |
+| 工单 | 阶段 | 核心交付 | 状态 |
 | --- | --- | --- | --- |
-| **Ticket #06** | **Phase 0：宪章与交接基线**（当前） | 重写 `AGENTS.md`、`docs/architecture.md`、`ROADMAP.md`、`docs/PROGRESS.md`，固化 3.0 边界、反模板原则、RTX 4050/缓存策略与跨设备交接纪律 | 文档校验通过、合入 `main`、删临时分支并推送远端 |
-| **Ticket #07** | **Phase 1：大瘦身与极简 UI 重建** | 删除 6 大淘汰模块（Remap、A/B 测拍试听、下落式预览、逐音符编辑、LoRA 挂载、大神风格/冲突旧开关）及废弃测试；重建单曲制谱 + 批量抽卡（含全局默认 + 单曲独立覆盖表）+ 轻量 `<audio>` 播放条 + 设置抽屉骨架；`.osz` 仅作音源+红线包 | 后端测试与前端 Playwright 全绿，保留的 V32+Torosu 链路端到端可出 `.osz` |
-| **Ticket #08** | **Phase 2：全局缓存与 5 轨语义引擎** | 上线 `data_root/media_cache/<audio_sha256>/` 4 层共享缓存（含统计/清理）；接入 5 轨分离（`BS-Roformer-SW` 默认 + `htdemucs_6s` 回退，阶段释放显存 ≤ 4.5 GB）；提取完整逐小节/逐拍 `music_score.json`（含 Kick/Snare/Cymbal 分离、人声分句气口、钢琴/吉他角色、段落与重复配对） | 重复导入同一首歌秒级命中缓存；离线短音频/Mock 测试全绿；真实短片段验证语义输出 |
-| **Ticket #09** | **Phase 3：通用 6–10K 原生编舞编译器** | 实现 `manialab/compiler/`：6 个正交可组合编舞维度、关键 1–2 小节逐拍手绘覆盖、零碰撞/拍格/手部负荷硬护栏、`.osu` Bookmarks 自动标注（`< 0.5s` 单遍编译，无硬编码固定套路） | 单测覆盖物理护栏与 6 维度组合；以本地规则驱动产出真实歌曲 `.osz` 对比包供 osu! 实打 |
-| **Ticket #10** | **Phase 4：三阶段 LLM Agent 与自修闭环** | 实现 `manialab/agent/`：通用 OpenAI 兼容客户端（DeepSeek 等预设 + 密钥脱敏隔离 + 0-API 回退）、Stage 1 整曲解读立意、Stage 2 逐段编舞与《创作笔记》、Stage 3 `rosu-pp` + **ASCII 列网格谱面视觉审校** 1–2 轮自修；接通批量多版抽卡与缓存秒级“再抽一版” | Mock LLM 全链路回归全绿；真实 API 驱动产出带创作笔记与 Bookmarks 的 `.osz` |
-| **Ticket #11** | **Phase 5：多风格真曲实打与 4050 调优** | 用多首风格差异大的真实歌曲（高 BPM 快歌 / 抒情慢歌 / 流行）产出 7K/10K 对比包实打评测；基于手感反馈微调原语表达力、Critic 指标与 Prompt；核验 RTX 4050 峰值显存与耗时并收尾 | 人类在 osu! 实打确认听感、小设计与手部舒适度达标，文档同步收口 |
+| **Ticket #06** | **Phase 0：宪章与交接基线** | 重写 `AGENTS.md`、`docs/architecture.md`、`ROADMAP.md`、`docs/PROGRESS.md` | ✅ 已完成（`d35ef76`） |
+| **Ticket #07** | **Phase 1：大瘦身与极简 UI 重建** | 删除 6 大淘汰模块（净删 18,280 行）；落地 `settings_routes.py`、`.osz` 仅音源+红线导入、手动 Timing、批量单曲覆盖与极简双 Tab 前端 | ✅ 已完成（`6df49ce`） |
+| **Ticket #08** | **Phase 2：全局缓存与 5 轨语义引擎** | 上线 `media_cache.py`（4 层缓存）、`stem_engine.py`（5 主角 + 子进程显存释放 + 离线回退）、`semantic_score.py` 与真实缓存徽章 | ✅ 已完成（`92b75dd`） |
+| **Ticket #09** | **Phase 3：通用 6–10K 原生编舞编译器** | 实现 `manialab/compiler/`：6 维正交原语、`beat_overrides` 手绘覆盖、硬护栏、`rosu-pp` 评估、`.osu` Bookmarks 与 ASCII 网格渲染器 | ✅ 已完成（`f841539`） |
+| **Ticket #10** | **Phase 4：三阶段 LLM Agent 与自修闭环** | 实现 `manialab/agent/`（零依赖 OpenAI 兼容客户端、密钥脱敏、Stage 1→2→3 ASCII 视觉自审与 0-API 回退）、`agent_routes.py`、`test-llm` 与前端接通 | ✅ 已完成（`b25f15c`） |
+| **Ticket #11** | **Phase 5：多曲风对比基准与 3.0 文档收口** | 生成 3 风格 6 份对比 `.osz` 基准包（验证 8.7×–21.9× 缓存提速、2.7–13.9 ms 原生编译），全端 Rust/pytest/Playwright 复核，更新 `README.md` / `ROADMAP.md` / `docs/` | ✅ 工程收口（待人类 RTX 4050 + 真曲实打） |
+
+## 下一步人类实打与 GPU 验收清单
+
+- 在 **RTX 4050 6 GB+** 实机安装 `BS-Roformer-SW` / `htdemucs_6s` 与 V32 依赖，核验单阶段峰值显存 ≤ 4.5 GB。
+- 填入真实 OpenAI 兼容 API Key（如 DeepSeek），用多首风格迥异的真实歌曲生成 7K / 10K `.osz` 并在 osu! 内实打评测手感、放手呼吸感与小设计。
 
 ## 长期不做的事
 

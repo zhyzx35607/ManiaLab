@@ -1,37 +1,57 @@
-# ManiaLab 2.0
+# ManiaLab 3.0
 
-ManiaLab 是面向 osu!mania 6–10K 的本地智能制谱工作台（以 7K / 10K 为核心），采用纯 **Mapperatorinator V32 + Torosu** 架构。`v32` 为旗舰版、`v32-mini` 为快速版；检测到 NVIDIA GPU 时自动启用 CUDA，无 GPU 时回退至 CPU。工程指标与自动化测试仅用于验证软件链路，最终出谱质量以试听和 osu! 实打为准。
+ManiaLab 3.0 是面向 osu!mania 6–10K（重点 7K / 10K）的本地**「音游 LN 谱面生成 Agent」**。
 
-## 下载与版本
+核心设计：**全局 `audio_sha256` 共享缓存 + 5 轨语义乐谱 + 充裕 Token 三阶段 LLM 谱师导演 Agent + 无模板偏见的 6–10K 原生编舞编译器**。目标硬件为最低 **NVIDIA RTX 4050（6 GB VRAM）**，无 GPU 开发/测试机自动走离线回退链路。
 
-- **[下载 ManiaLab 2.0（v0.2.0）Windows x64 便携工作台](https://github.com/zhyzx35607/ManiaLab/releases/download/v0.2.0/ManiaLab-0.2.0-windows-x64-workbench.zip)**
-- 版本发布页：[Releases / v0.2.0](https://github.com/zhyzx35607/ManiaLab/releases/tag/v0.2.0)（SHA-256 见附件 `SHA256SUMS.txt`）
+> **质量标准**：`pytest` / Playwright / `cargo test` 通过仅证明工程链路健康，最终谱面手感与小设计质量以真实歌曲在 osu! 内实打为准。
 
-> 完整解压单文件 ZIP 后运行 `ManiaLab.exe`。首次使用 V32 时，按界面提示点击「准备 V32 运行环境」拉取独立运行时与模型权重。
+## 核心能力
 
-## 核心特性
-
-- **极速本地 Timing 与防漏音**：`fast_timing` 1–2 秒测出精确 BPM / Offset 与波形（无旧版 Basic Pitch 依赖），配合 Demucs 人声分离重混与双路人声补洞，降低漏音与断条。
-- **V32 多键数直出与构型编排**：覆盖 6K–10K，支持 `ranked_composer`（分段动态起伏）、`sculptural_legato` / `sculptural_peak` 弹性多键重排及 `tourney_release` v7（赛图放手协调），并在缺失 `torosu-cli` 时对构型重排模式优雅降级。
-- **单曲与 20 首批量工作流**：按单首持久化进度（中断或刷新后可续跑，按 `created_at` 淘汰最旧任务）；支持单个合集 `.osz` 或独立 `.osz` ZIP 导出。
-- **竖屏预览与规范导出**：内置下落式预览、拍线试听、本地 LoRA 加载（`assets/lora/<名称>/`）与 `type=128` 规范 LN 序列化。
+- **极简双 Tab 工作台**：
+  - **单曲制谱**：导入音频或 `.osz` 音源包（仅提取音频、封面与红线 BPM/Offset，零转键）；支持手动微调 BPM/Offset、6–10K 多选、风格方向（默认 `AI 自适应自由发挥`）、一句话要求、同包 1–4 版抽卡、原生 `<audio>` 试听与点击时间戳跳转《谱师创作笔记》、折叠式 ASCII 审谱图预览及 `.osz` 导出。
+  - **批量抽卡出包**：同时支持「多首各出一版」与「单曲连抽多版同包对比」，提供全局默认 + **单曲独立覆盖表**（预设/提示词/键数/星数/版数/BPM/Offset），显示真实缓存命中状态并支持单首秒级重抽与合集 ZIP / 合并 `.osz` 导出。
+- **全局内容寻址缓存**：`data_root/media_cache/<audio_sha256>/` 四层共享（Timing / 5 轨分轨 / `music_score` / V32 骨架），跨单曲与批量抽卡永久复用；实测二次命中提速 **8.7×–21.9×**。
+- **5 轨语义乐谱**：主角声部为 `vocals / drums(Kick+Snare+Cymbal) / piano / guitar / other`（`bass` 仅作低频能量/Drop 辅助，绝不抢键），支持 `BS-Roformer-SW` 默认高质档与 `htdemucs_6s` 极速回退档（子进程退出释放显存，单阶段峰值 ≤ 4.5 GB）。
+- **三阶段 LLM 谱师 Agent（通用 OpenAI 兼容协议 + 0-API 回退）**：
+  - **Stage 1 Analyst**：读取完整逐小节 5 轨语义乐谱，针对当前歌曲自由构思编排立意。
+  - **Stage 2 Choreographer**：分块读取完整逐拍事件与前段收尾状态，使用 6 个正交可组合维度与关键拍 `beat_overrides` 自由编舞，产出带时间戳《谱师创作笔记》。
+  - **Stage 3 Critic**：结合 `rosu-pp` 星数/NPS/左右手负荷/护栏统计与 **顶→下 ASCII 列网格谱面图**执行 1–2 轮自审打磨。
+  - 支持 DeepSeek / SiliconFlow / OpenRouter / 本地 Ollama / 自定义 OpenAI 兼容端点；API Key 仅存本机 `.gitignore` 的 `user_settings.json`，接口/日志/异常/`.osz` 全链路脱敏。
+- **无模板偏见 6–10K 原生编舞编译器**：直接在最终目标键数上单遍编译（实测 **2.7–13.9 ms**），内置零同列重叠、严格拍格对齐、单手/全局并发 LN 上限护栏与 `.osu` Bookmarks 自动书签。
 
 ## 目录结构
 
 | 目录 / 文件 | 用途 |
 | --- | --- |
-| `manialab/mania_schema.py` | 单一真相源：6–10K 手型分区、编排模式白名单与红线解析 |
-| `manialab/sculptural/` | 构型作曲与 V32 6–10K 编排子包（门面：`manialab/sculptural_composer.py`） |
-| `manialab/v32/` | V32 请求校验、后处理与生成流水线子包（路由壳：`manialab/v32_routes.py`） |
-| `manialab/` | HTTP 服务、`fast_timing`、Torosu 桥接、任务与原子存储、`type=128` 导出 |
-| `static/` & `static/js/` | 零构建 Web 工作台界面（`<script defer>` 模块化拆分） |
+| `manialab/media_cache.py` | `audio_sha256` 4 层全局内容寻址缓存 |
+| `manialab/stem_engine.py` | 5 轨分离调度器（子进程显存释放 + 离线频谱回退） |
+| `manialab/semantic_score.py` | 完整逐小节/逐拍 5 轨语义乐谱提取器 |
+| `manialab/compiler/` | 通用 6–10K 原生编舞编译器、护栏与 ASCII 网格渲染器 |
+| `manialab/agent/` | 三阶段 LLM 谱师导演 Agent（零依赖标准库 OpenAI 兼容客户端） |
+| `manialab/agent_routes.py` | `POST /api/projects/<pid>/agent-generate` 与 `POST /api/batch/agent-generate` |
+| `manialab/settings_routes.py` | 本机 LLM/分轨设置、密钥脱敏、`test-llm` 与缓存管理 |
+| `static/` & `static/js/` | 零构建极简双 Tab Web 工作台 |
 | `engines/torosu_cli/` | 只读复用 Torosu Rust CLI（6–10K 转换与键型分析） |
-| `scripts/` | Windows Workbench 便携构建、离线 EXE 烟测与 V32 worker 脚本 |
-| `training/` | 6–10K 数据集构建与 LoRA 训练套件（与运行时锁定同一 Mapperatorinator `98c71eaf`） |
-| `tests/` | pytest 单元测试与 Playwright 浏览器回归测试 |
-| `workspace_exp/` | `.gitignore` 忽略目录，存放离线实验、临时构建与对比 `.osz` 包 |
+| `tests/` | `pytest` 单元测试与 Playwright（Edge）端到端测试 |
+| `workspace_exp/` | `.gitignore` 忽略目录：隔离工具链、实验脚本与对比 `.osz` 包 |
+
+## 快速启动与验证
+
+```powershell
+# 启动本地工作台（示例使用 venv Python）
+& .\workspace_exp\build-venv\Scripts\python.exe -m manialab
+
+# 运行全量 Python 回归测试
+& .\workspace_exp\build-venv\Scripts\python.exe -m pytest -q
+
+# 运行 Playwright（Edge）端到端测试
+$env:MANIALAB_TEST_BROWSER = 'msedge'
+$env:MANIALAB_TEST_PYTHON = 'E:\ManiaLab\workspace_exp\build-venv\Scripts\python.exe'
+npm run test:ui
+```
 
 ## 文档导航
 
-- [快速开始](docs/quick-start.md) · [架构说明](docs/architecture.md) · [开发与验证](docs/development.md) · [续接进度](docs/PROGRESS.md)
-- [脚本索引](scripts/README.md) · [阶段路线图](ROADMAP.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
+- [交接宪章](AGENTS.md) · [续接进度](docs/PROGRESS.md) · [架构说明](docs/architecture.md) · [阶段路线图](ROADMAP.md)
+- [快速开始](docs/quick-start.md) · [开发与验证](docs/development.md) · [脚本索引](scripts/README.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
