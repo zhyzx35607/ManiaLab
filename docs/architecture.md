@@ -2,13 +2,16 @@
 
 > **交接提示**：阅读本文件时务必区分**当前代码现状**与 **ManiaLab 3.0 目标架构**，不要误以为 3.0 新模块已经落地。
 
-## 当前仓库代码现状（Ticket #07 收口基线）
+## 当前仓库代码现状（Ticket #08 收口基线）
 
-ManiaLab 3.0 **Phase 1（工单 #07）大瘦身与极简双 Tab 前端重建已完成**：
-- 已永久删除 15 个旧 2.0 后端模块（`generation`、`chart_workspace`、`style`、`audition`、`timing_routes`、`editing`、`candidate_edit_journal`、`review`、`selection_report`、`v32_mappers`、`v32_motifs`、`v32_paragraph_guard`、`v32_column_temperature`、`anti_capsule`、`v32_calibration`）、6 个旧前端文件（`chart-preview.js`、`js/chart-canvas.js`、`note-editor.js`、`timing-detail.js`、`js/timing-ui.js`、`audio-clock.js`）及 `scripts/verify_chart_workspaces.py`（净删约 18,900 行）。
-- 已落地：`manialab/settings_routes.py`（OpenAI 兼容配置、分轨档位、缓存清理占位，API Key 仅存 `data_root/user_settings.json` 且响应严格脱敏）、`.osz` 音源+封面+首条红线导入（零转键，拒绝纯 `.osu`）、`POST /api/projects/<pid>/timing` 手动覆盖/重置、升级版 `POST /api/batch/generate`（`per_project_overrides` + `draw_count` 1–4 多版同包）、结构化 `creation_notes` 占位，以及极简双 Tab 前端（单曲制谱 / 批量抽卡出包 + 轻量 `<audio>` 播放条 + 设置抽屉）。
-- 保留底盘：`manialab/v32/{options,postprocess,pipeline}.py`、`v32_engine.py`、`v32_device.py`、`torosu_bridge.py`、`stems.py`、`separation.py`、`export_routes.py`、`ab_export.py`（仅复用媒体引用工具）、`sculptural/`（待 Ticket #09 由通用编舞编译器替代）。
-- 尚未落地（后续工单）：`manialab/media_cache.py` 与 5 轨语义引擎（Ticket #08）、`manialab/compiler/`（Ticket #09）、`manialab/agent/`（Ticket #10）。
+ManiaLab 3.0 **Phase 1（工单 #07）与 Phase 2（工单 #08）已落地**：
+- Phase 1 已删除 15 个淘汰后端模块、6 个旧前端文件与废弃脚本，落地 `manialab/settings_routes.py`（API Key 仅存本机且脱敏）、`.osz` 仅音源/封面/红线导入、手动 Timing、`per_project_overrides` + `draw_count`（1–4 版同包）与极简双 Tab 前端。
+- Phase 2 已落地：
+  - `manialab/media_cache.py`：跨项目共享的 4 层内容寻址缓存 `data_root/media_cache/<audio_sha256>/`（`timing.json`、`stems/<engine>/`、`music_score/<key>.json`、`v32_skeleton/<key>.json`），含统计与一键清理。
+  - `manialab/stem_engine.py` + `scripts/separate_5stems_worker.py`：5 主角声部（`vocals / drums / piano / guitar / other`，`bass` 仅作低频辅助）与双神经档（`bs_roformer_sw` / `htdemucs_6s`）独立子进程退出释放显存 + 诚实隔离的 `spectral_fallback` 离线槽位。
+  - `manialab/semantic_score.py`：纯 Python/numpy/scipy 完整逐小节/逐拍语义乐谱提取器（鼓组 Kick/Snare/Cymbal 三子频瞬态、人声分句/音高轮廓/气口、钢琴/吉他/其他事件、段落切分与重复段配对），已接通 `POST /api/projects/<pid>/semantic-analyze` 与 `GET /api/projects/<pid>/semantic-score`。
+  - 前端已接通真实缓存曲数/容量与批量列表每首 `已缓存 / 首次分析` 徽章。
+- 尚未落地（后续工单）：`manialab/compiler/`（Ticket #09）、`manialab/agent/`（Ticket #10）。
 
 ## ManiaLab 3.0 目标架构（Ticket #07 – #11 逐步落地）
 

@@ -83,7 +83,7 @@ def test_batch_analysis_reports_independent_results_with_max_two_active(tmp_path
             "done", "error", "done", *(["done"] * 17)]
         assert result["items"][1]["message"] == "synthetic decode error"
         assert result["items"][0]["result"] == {
-            "candidates": 0, "fast_timing_only": True,
+            "candidates": 0, "fast_timing_only": True, "cached": False,
         }
         assert 1 < peak <= 2
         projects = app.extensions["projects"]

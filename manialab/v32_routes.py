@@ -51,6 +51,7 @@ def register_v32_routes(
     resources,
     separator=None,
     task_service=None,
+    media_cache=None,
 ):
     resources = Path(resources)
     separator = separator or Separator(resources, profile="six")
@@ -64,6 +65,7 @@ def register_v32_routes(
         resources=resources,
         separator=separator,
         requested_tempo=requested_tempo,
+        media_cache=media_cache,
     )
 
     @app.get("/api/v32/status")

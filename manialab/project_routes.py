@@ -103,8 +103,14 @@ def _extract_osz_source_info(files_root: Path, osu_files: list[Path]) -> dict:
     return {}
 
 
-def register_project_routes(app, projects, task_service, *, parameters=None):
+def register_project_routes(app, projects, task_service, *, parameters=None, media_cache=None):
     del parameters
+
+    def _enrich(state: dict) -> dict:
+        payload = project_with_meter(state)
+        if media_cache is not None:
+            payload["cache_status"] = media_cache.song_cache_status(state.get("audio_sha256"))
+        return payload
 
     def import_files():
         files = request.files.getlist("files")
@@ -201,8 +207,10 @@ def register_project_routes(app, projects, task_service, *, parameters=None):
             cover_rel = osz_info.get("cover_rel") or (
                 cover_candidates[0].relative_to(files_root).as_posix() if cover_candidates else None
             )
+            audio_sha = sha256_file(audio_path)
             state.update(
                 audio=audio_path.relative_to(files_root).as_posix(),
+                audio_sha256=audio_sha,
                 cover=cover_rel,
                 title=track_metadata["TitleUnicode"],
                 artist=track_metadata["ArtistUnicode"],
@@ -213,20 +221,24 @@ def register_project_routes(app, projects, task_service, *, parameters=None):
                 state["osz_timing"] = dict(osz_info["timing"])
                 state["analysis"] = {
                     "revision": 3,
-                    "audio_sha256": sha256_file(audio_path),
+                    "audio_sha256": audio_sha,
                     "tempo": dict(osz_info["timing"]),
                     "source": "osz_redline",
                     "fast_timing_only": True,
                 }
+            elif media_cache is not None:
+                cached_timing = media_cache.get_timing(audio_sha)
+                if isinstance(cached_timing, dict):
+                    state["analysis"] = {**cached_timing, "cached": True}
             projects.save(state)
-            return jsonify(project_with_meter(state))
+            return jsonify(_enrich(state))
         except Exception:
             shutil.rmtree(path, ignore_errors=True)
             raise
 
     def get_project(pid):
         state = projects.load(pid)
-        return jsonify(project_with_meter(state))
+        return jsonify(_enrich(state))
 
     def save_manual_timing(pid):
         payload = request.get_json(silent=True)

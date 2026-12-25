@@ -17,6 +17,7 @@ from ..candidate_identity import new_candidate_id
 from ..domain import Note, export_osu, upstream_events, validate
 from ..ln_patterns import analyze_ln_patterns
 from ..mania_schema import SCULPTURAL_REARRANGE_MODES
+from ..media_cache import v32_skeleton_key
 from ..task_errors import UserVisibleTaskError
 from ..timing import grid_report
 from ..v32_charts import (
@@ -850,6 +851,7 @@ def build_v32_operation(
     requested_tempo,
     calibration_enabled=True,
     deps=None,
+    media_cache=None,
 ):
     """Create the single-project V32 operation used by both single and batch routes."""
     deps = deps if deps is not None else _routes_module()
@@ -1115,28 +1117,74 @@ def build_v32_operation(
             raise InterruptedError("已取消，原有候选已保留")
 
         duration_ms = round(len(decoded_samples) * 1000 / 22050)
-        inference, raw_chart, hold_repair, vocal_anti_leak, worker_structure_arc = _run_v32_inference(
-            engine=engine,
-            deps=deps,
-            options=options,
-            payload=payload,
-            model_keys=model_keys,
-            target_keys=target_keys,
-            strategy=strategy,
-            auto_timing_fallback=auto_timing_fallback,
-            local_timing=local_timing,
-            tempo=tempo,
-            duration_ms=duration_ms,
-            decoded_samples=decoded_samples,
-            vocal_boost=vocal_boost,
-            reference_path=reference_path,
-            reference_parts=reference_parts,
-            work=work,
-            run_path=run_path,
-            run=run,
-            progress=progress,
-            cancelled=cancelled,
-        )
+        skeleton_cached = False
+        skeleton_key = None
+        use_skeleton_cache = media_cache is not None and options.get("variation_seed") is None
+        if use_skeleton_cache:
+            skeleton_key = v32_skeleton_key(
+                model_variant=options["model_variant"],
+                model_keys=model_keys,
+                bpm=tempo["bpm"],
+                offset_ms=tempo["offset"],
+                division=tempo["division"],
+                timing_source=timing_source,
+                difficulty=options["difficulty"],
+                hold_note_ratio=options["hold_note_ratio"],
+                vocal_boost_mode=options["vocal_boost_mode"],
+            )
+            cached_skel = media_cache.get_v32_skeleton(source_sha256, skeleton_key)
+            if isinstance(cached_skel, dict) and isinstance(cached_skel.get("raw_chart"), str):
+                progress(80, "命中全局 V32 节奏骨架缓存")
+                inference = dict(cached_skel.get("inference") or {})
+                raw_chart = cached_skel["raw_chart"]
+                hold_repair = dict(cached_skel.get("hold_repair") or {})
+                vocal_anti_leak = dict(cached_skel.get("vocal_anti_leak") or {})
+                worker_structure_arc = cached_skel.get("worker_structure_arc")
+                skeleton_cached = True
+        if not skeleton_cached:
+            inference, raw_chart, hold_repair, vocal_anti_leak, worker_structure_arc = _run_v32_inference(
+                engine=engine,
+                deps=deps,
+                options=options,
+                payload=payload,
+                model_keys=model_keys,
+                target_keys=target_keys,
+                strategy=strategy,
+                auto_timing_fallback=auto_timing_fallback,
+                local_timing=local_timing,
+                tempo=tempo,
+                duration_ms=duration_ms,
+                decoded_samples=decoded_samples,
+                vocal_boost=vocal_boost,
+                reference_path=reference_path,
+                reference_parts=reference_parts,
+                work=work,
+                run_path=run_path,
+                run=run,
+                progress=progress,
+                cancelled=cancelled,
+            )
+            if use_skeleton_cache and skeleton_key is not None:
+                media_cache.put_v32_skeleton(
+                    source_sha256,
+                    skeleton_key,
+                    {
+                        "raw_chart": raw_chart,
+                        "inference": {
+                            "model_variant": inference.get("model_variant"),
+                            "model_revision": inference.get("model_revision"),
+                            "device": inference.get("device") or inference.get("device_plan"),
+                            "fast_decoder_loop_active": bool(inference.get("fast_decoder_loop_active", False)),
+                            "elapsed_seconds": inference.get("elapsed_seconds"),
+                            "peak_rss_bytes": inference.get("peak_rss_bytes"),
+                            "anti_inversion": inference.get("anti_inversion"),
+                        },
+                        "hold_repair": hold_repair,
+                        "vocal_anti_leak": vocal_anti_leak,
+                        "worker_structure_arc": worker_structure_arc,
+                    },
+                    title=state.get("title"),
+                )
 
         parsed_model = deps.parse_osu(raw_chart)
         if parsed_model["keys"] != model_keys:
@@ -1431,6 +1479,7 @@ def build_v32_operation(
             },
             "torosu": torosu_report,
             "creation_notes": creation_notes,
+            "skeleton_cached": skeleton_cached,
         }
         candidate = {
             "candidate_id": new_candidate_id(),

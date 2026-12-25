@@ -110,10 +110,11 @@ def _save_raw_settings(data_root: Path, settings: dict) -> None:
         Path(temp_name).unlink(missing_ok=True)
 
 
-def public_settings(data_root: Path) -> dict:
+def public_settings(data_root: Path, media_cache=None) -> dict:
     raw = _load_raw_settings(data_root)
     llm = raw["llm"]
     api_key = llm.get("api_key", "")
+    cache_stats = media_cache.stats() if media_cache is not None else {"songs": 0, "bytes": 0}
     return {
         "llm": {
             "provider_preset": llm["provider_preset"],
@@ -123,20 +124,26 @@ def public_settings(data_root: Path) -> dict:
             "api_key_masked": mask_api_key(api_key),
         },
         "stem_engine": raw["stem_engine"],
-        "cache": {"songs": 0, "bytes": 0},
+        "cache": {"songs": cache_stats["songs"], "bytes": cache_stats["bytes"]},
         "provider_presets": PROVIDER_PRESETS,
         "stem_engines": list(STEM_ENGINES),
     }
 
 
-def settings_summary(data_root: Path) -> dict:
+def settings_summary(data_root: Path, media_cache=None) -> dict:
     raw = _load_raw_settings(data_root)
+    cache_stats = media_cache.stats() if media_cache is not None else {"songs": 0, "bytes": 0}
     return {
         "stem_engine": raw["stem_engine"],
         "llm_configured": bool(raw["llm"].get("api_key")),
         "llm_model": raw["llm"].get("model") or "",
-        "cache_songs": 0,
+        "cache_songs": cache_stats["songs"],
+        "cache_bytes": cache_stats["bytes"],
     }
+
+
+def preferred_stem_engine(data_root: Path) -> str:
+    return _load_raw_settings(data_root)["stem_engine"]
 
 
 def _validate_base_url(value: str) -> str:
@@ -149,12 +156,12 @@ def _validate_base_url(value: str) -> str:
     return cleaned.rstrip("/")[:300]
 
 
-def register_settings_routes(app, *, data_root: Path):
+def register_settings_routes(app, *, data_root: Path, media_cache=None):
     data_root = Path(data_root).resolve()
 
     @app.get("/api/settings")
     def get_settings():
-        return jsonify(public_settings(data_root))
+        return jsonify(public_settings(data_root, media_cache=media_cache))
 
     @app.put("/api/settings")
     def update_settings():
@@ -195,8 +202,13 @@ def register_settings_routes(app, *, data_root: Path):
                     if stripped:
                         current["llm"]["api_key"] = stripped[:512]
             _save_raw_settings(data_root, current)
-        return jsonify(public_settings(data_root))
+        return jsonify(public_settings(data_root, media_cache=media_cache))
 
     @app.post("/api/settings/cache/clear")
     def clear_cache():
-        return jsonify(ok=True, cleared_songs=0, freed_bytes=0)
+        payload = request.get_json(silent=True) or {}
+        sha = payload.get("audio_sha256") if isinstance(payload, dict) else None
+        if media_cache is None:
+            return jsonify(ok=True, cleared_songs=0, freed_bytes=0)
+        result = media_cache.clear(sha)
+        return jsonify(ok=True, **result)

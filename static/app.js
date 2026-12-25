@@ -388,7 +388,7 @@
         : '未配置（将自动使用本地规则回退）';
       document.getElementById('settingStemEngine').value = data.stem_engine || 'bs_roformer_sw';
       document.getElementById('settingCacheInfo').textContent =
-        `已缓存 ${data.cache?.songs || 0} 首 · ${formatBytes(data.cache?.bytes || 0)}（Ticket #08 接入自动复用）`;
+        `已缓存 ${data.cache?.songs || 0} 首 · ${formatBytes(data.cache?.bytes || 0)}`;
       document.getElementById('settingsBackdrop')?.classList.remove('hidden');
       document.getElementById('settingsDrawer')?.classList.remove('hidden');
     } catch (err) {

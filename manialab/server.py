@@ -17,10 +17,12 @@ from .arrange import DEFAULTS, parameters
 from .candidate_routes import register_candidate_routes
 from .export_routes import register_export_routes
 from .meter import meter_for_clock, stable_audio_clock, valid_audio_clock
+from .media_cache import MediaCache
 from .playback_routes import register_playback_routes
 from .project_routes import register_project_routes
 from .separation import Separator
 from .settings_routes import register_settings_routes, settings_summary
+from .stem_engine import StemEngine
 from .storage import MAX_IMPORT_BYTES, Projects, safe_path
 from .task_service import ProjectTasks
 from .timing import DIVISIONS
@@ -38,12 +40,16 @@ def create_app(resources, data_root):
     app.config["MAX_CONTENT_LENGTH"] = MAX_IMPORT_BYTES
     app.config["TOKEN"] = secrets.token_urlsafe(32)
     projects = Projects(Path(data_root) / "projects")
+    media_cache = MediaCache(Path(data_root) / "media_cache")
     task_service = ProjectTasks(projects, logger)
     v32_engine = V32Engine(data_root, resources)
     v32_separator = Separator(resources, profile="six")
+    stem_engine = StemEngine(resources, data_root=data_root, separator=v32_separator)
     analysis_services = SimpleNamespace(parameters=parameters)
     app.extensions.update(
         projects=projects,
+        media_cache=media_cache,
+        stem_engine=stem_engine,
         jobs=task_service.jobs,
         executor=task_service.executor,
         task_service=task_service,
@@ -51,8 +57,8 @@ def create_app(resources, data_root):
         v32_engine=v32_engine,
         v32_separator=v32_separator,
     )
-    register_project_routes(app, projects, task_service, parameters=parameters)
-    register_settings_routes(app, data_root=data_root)
+    register_project_routes(app, projects, task_service, parameters=parameters, media_cache=media_cache)
+    register_settings_routes(app, data_root=data_root, media_cache=media_cache)
 
     @app.before_request
     def protect():
@@ -106,7 +112,8 @@ def create_app(resources, data_root):
             separator=separator_status,
             v32_engine=v32_status,
             torosu=torosu_status,
-            settings_summary=settings_summary(data_root),
+            settings_summary=settings_summary(data_root, media_cache=media_cache),
+            stem_engines=stem_engine.status(),
         )
 
     def current_audio(state):
@@ -208,6 +215,9 @@ def create_app(resources, data_root):
         submit=submit,
         requested_shift=requested_shift,
         services=analysis_services,
+        media_cache=media_cache,
+        stem_engine=stem_engine,
+        data_root=data_root,
     )
     register_candidate_routes(
         app,
@@ -225,6 +235,7 @@ def create_app(resources, data_root):
         resources=resources,
         separator=v32_separator,
         task_service=task_service,
+        media_cache=media_cache,
     )
     register_export_routes(app, projects=projects, resources=resources, current_audio=current_audio)
     register_playback_routes(

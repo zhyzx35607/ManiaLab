@@ -256,7 +256,7 @@
           artist: proj.artist || '',
           bpm: tempo ? tempo.bpm : null,
           offset: tempo ? tempo.offset : undefined,
-          cached: false,
+          cached: Boolean(proj.cache_status?.cached),
           override: {},
           status: proj.analysis ? '已就绪' : '待分析',
           message: tempo && tempo.source === 'osz_redline' ? '已提取 .osz 红线' : '',
