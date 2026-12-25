@@ -1,0 +1,262 @@
+"""Tests for Ticket #09: template-free native 6-10K choreography compiler."""
+from __future__ import annotations
+
+import pytest
+
+from manialab.compiler import (
+    build_adaptive_blueprint,
+    compile_chart,
+    enforce_guardrails,
+    render_bars_ascii,
+    render_key_moments_ascii,
+    validate_blueprint,
+)
+from manialab.domain import Note, parse_osu, validate
+
+
+def _synthetic_score(
+    *,
+    bpm: float = 132.0,
+    bar_count: int = 32,
+    meter: int = 4,
+    tempo_feel: str = "upbeat_pop",
+    drum_density: float = 6.0,
+    piano_prom: float = 0.65,
+    guitar_prom: float = 0.3,
+    vocal_cov: float = 0.75,
+) -> dict:
+    beat_ms = 60000.0 / bpm
+    bar_ms = beat_ms * meter
+    bars = []
+    for b in range(bar_count):
+        b_start = b * bar_ms
+        events = []
+        for beat in range(meter):
+            t_ms = b_start + beat * beat_ms
+            if beat in (0, 2):
+                events.append({"actor": "drums_kick", "time_ms": t_ms, "end_ms": t_ms, "strength": 0.9, "bar": b, "beat": beat})
+            if beat in (1, 3):
+                events.append({"actor": "drums_snare", "time_ms": t_ms, "end_ms": t_ms, "strength": 0.85, "bar": b, "beat": beat})
+            events.append({
+                "actor": "vocals",
+                "time_ms": t_ms,
+                "end_ms": t_ms + beat_ms * 0.85,
+                "strength": 0.8,
+                "bar": b,
+                "beat": beat,
+                "pitch_hz": 240.0 + ((b + beat) % 6) * 65.0,
+            })
+            events.append({
+                "actor": "piano",
+                "time_ms": t_ms + beat_ms * 0.5,
+                "end_ms": t_ms + beat_ms * 0.95,
+                "strength": 0.7,
+                "bar": b,
+                "beat": beat + 0.5,
+            })
+        bars.append({
+            "bar_index": b,
+            "start_ms": b_start,
+            "end_ms": b_start + bar_ms,
+            "bpm": bpm,
+            "meter": meter,
+            "section_id": "S1" if b < 8 else "S2" if b < 16 else "S3" if b < 24 else "S4",
+            "section_role": "intro" if b < 8 else "verse" if b < 16 else "chorus" if b < 24 else "outro",
+            "energy_norm": 0.35 if b < 8 else 0.6 if b < 16 else 0.95 if b < 24 else 0.4,
+            "dominant_actor": "vocals",
+            "active_actors": ["vocals", "drums", "piano"],
+            "actor_energy": {"vocals": 0.75, "drums": 0.7, "piano": piano_prom, "guitar": guitar_prom, "other": 0.2},
+            "bass_rms": 0.9,
+            "bass_drop_cue": b == 16,
+            "beat_events": events,
+        })
+    sections = [
+        {"section_id": "S1", "role": "intro", "start_bar": 0, "end_bar": 8, "start_ms": 0.0, "end_ms": 8 * bar_ms, "energy_mean": 0.35},
+        {"section_id": "S2", "role": "verse", "start_bar": 8, "end_bar": 16, "start_ms": 8 * bar_ms, "end_ms": 16 * bar_ms, "energy_mean": 0.6},
+        {"section_id": "S3", "role": "chorus", "start_bar": 16, "end_bar": 24, "start_ms": 16 * bar_ms, "end_ms": 24 * bar_ms, "energy_mean": 0.95},
+        {"section_id": "S4", "role": "outro", "start_bar": 24, "end_bar": 32, "start_ms": 24 * bar_ms, "end_ms": 32 * bar_ms, "energy_mean": 0.4},
+    ]
+    return {
+        "schema_version": 1,
+        "stem_source": "bs_roformer_sw",
+        "neural_stems": True,
+        "primary_actors": ["vocals", "drums", "piano", "guitar", "other"],
+        "aux_bass_only": True,
+        "song_profile": {
+            "bpm": bpm,
+            "offset_ms": 0.0,
+            "meter": meter,
+            "tempo_feel": tempo_feel,
+            "duration_s": round(bar_count * bar_ms / 1000.0, 2),
+            "bar_count": bar_count,
+            "vocal_coverage": vocal_cov,
+            "piano_prominence": piano_prom,
+            "guitar_prominence": guitar_prom,
+            "drum_density_per_bar": drum_density,
+            "dynamic_range": 0.6,
+        },
+        "sections": sections,
+        "repeat_groups": [{"group_id": "G1", "role": "verse", "instances": ["S2", "S4"], "similarity": 0.92}],
+        "vocal_phrases": [{"phrase_id": "P1", "start_ms": 0.0, "end_ms": beat_ms * 3.85, "start_bar": 0, "end_bar": 0, "syllable_count": 4, "breath_gap_after_ms": 800.0, "pickup_beats_before_bar": 0.0}],
+        "drum_summary": {"kick_count": bar_count * 2, "snare_count": bar_count * 2, "cymbal_count": 0},
+        "bars": bars,
+    }
+
+
+def test_validate_blueprint_rejects_bass_and_out_of_range():
+    with pytest.raises(ValueError, match="bass"):
+        validate_blueprint({
+            "keys": 7,
+            "sections": [{"start_bar": 0, "end_bar": 4, "layer_routing": {"primary_actors": ["bass"]}}],
+        })
+    with pytest.raises(ValueError, match="键数"):
+        validate_blueprint({"keys": 5, "sections": []})
+    with pytest.raises(ValueError, match="lane"):
+        validate_blueprint({
+            "keys": 7,
+            "beat_overrides": [{"bar": 0, "beat": 0.0, "lane": 7, "duration_beats": 1.0}],
+        })
+
+
+@pytest.mark.parametrize("keys", [6, 7, 8, 9, 10])
+def test_compile_all_6_to_10k_valid_fast_with_bookmarks_and_stars(keys):
+    score = _synthetic_score(bar_count=32)
+    bp = build_adaptive_blueprint(score, keys=keys, style_preset="ai_auto")
+    res = compile_chart(score, bp, title=f"Synth {keys}K")
+
+    assert res["compile_ms"] < 500.0, f"{keys}K compile too slow: {res['compile_ms']}ms"
+    assert validate(res["notes"], keys)["valid"] is True
+    assert len(res["notes"]) > 30
+    assert res["metrics"]["stars"] >= 0.0
+    assert "Bookmarks:" in res["osu_text"]
+    parsed = parse_osu(res["osu_text"])
+    assert parsed["keys"] == keys
+    assert validate(parsed["notes"], keys)["valid"] is True
+
+
+def test_six_orthogonal_dimensions_act_independently():
+    score = _synthetic_score(bpm=120.0, bar_count=8)
+
+    # Dim 1: actor_chord_size (kick=2, snare=3)
+    res_d1 = compile_chart(score, {
+        "keys": 7,
+        "sections": [{
+            "start_bar": 0, "end_bar": 4,
+            "layer_routing": {
+                "primary_actors": ["drums_kick", "drums_snare"],
+                "actor_chord_size": {"drums_kick": 2, "drums_snare": 3},
+            },
+            "tail_grammar": {"mode": "staccato_tap", "ln_ratio_target": 0.0},
+            "density_dynamics": {"max_chord_size": 4},
+        }],
+    })
+    assert res_d1["metrics"]["max_chord_size"] == 3
+    assert res_d1["metrics"]["ln_ratio"] == 0.0
+
+    # Dim 2: polarity subset + polarity_shift_at_bar
+    res_d2 = compile_chart(score, {
+        "keys": 7,
+        "sections": [{
+            "start_bar": 0, "end_bar": 4,
+            "layer_routing": {"primary_actors": ["drums_kick"]},
+            "spatial_topology": {"lane_subset": "even_polarity", "polarity_shift_at_bar": 2},
+            "tail_grammar": {"mode": "staccato_tap", "ln_ratio_target": 0.0},
+        }],
+    })
+    bar_ms = 2000.0
+    lanes_before = {n.lane for n in res_d2["notes"] if n.start < 2 * bar_ms}
+    lanes_after = {n.lane for n in res_d2["notes"] if 2 * bar_ms <= n.start < 4 * bar_ms}
+    assert lanes_before and all(l % 2 == 0 for l in lanes_before)
+    assert lanes_after and all(l % 2 == 1 for l in lanes_after)
+
+    # Dim 3: staccato_tap vs phrase_hold contrast
+    res_tap = compile_chart(score, {
+        "keys": 7,
+        "sections": [{"start_bar": 0, "end_bar": 4, "tail_grammar": {"mode": "staccato_tap", "ln_ratio_target": 0.0}}],
+    })
+    res_hold = compile_chart(score, {
+        "keys": 7,
+        "sections": [{"start_bar": 0, "end_bar": 4, "tail_grammar": {"mode": "phrase_hold", "ln_ratio_target": 1.0}}],
+    })
+    assert res_tap["metrics"]["ln_ratio"] == 0.0
+    assert res_hold["metrics"]["ln_ratio"] >= 0.5
+    assert res_hold["metrics"]["ln_ratio"] > res_tap["metrics"]["ln_ratio"] + 0.4
+
+    # Dim 4: breath_beats_before_end leaves quiet tail before bar 4
+    res_d4 = compile_chart(score, {
+        "keys": 7,
+        "sections": [{
+            "start_bar": 0, "end_bar": 4,
+            "layer_routing": {"primary_actors": ["drums_kick", "drums_snare"]},
+            "tail_grammar": {"mode": "staccato_tap", "ln_ratio_target": 0.0},
+            "density_dynamics": {"breath_beats_before_end": 2.0},
+        }],
+    })
+    assert all(n.start < 4 * bar_ms - 950 for n in res_d4["notes"] if n.start < 4 * bar_ms)
+
+    # Dim 5: motif_links horizontal_mirror natively on 10K
+    res_d5 = compile_chart(score, {
+        "keys": 10,
+        "sections": [{
+            "start_bar": 0, "end_bar": 8,
+            "layer_routing": {"primary_actors": ["drums_kick"]},
+            "spatial_topology": {"lane_subset": [0, 1, 2]},
+            "tail_grammar": {"mode": "staccato_tap", "ln_ratio_target": 0.0},
+        }],
+        "motif_links": [{"source_start_bar": 0, "source_end_bar": 2, "target_start_bar": 4, "transform": "horizontal_mirror"}],
+    })
+    src = [(n.start, 9 - n.lane) for n in res_d5["notes"] if n.start < 2 * bar_ms]
+    tgt = [(n.start - 4 * bar_ms, n.lane) for n in res_d5["notes"] if 4 * bar_ms <= n.start < 6 * bar_ms]
+    assert src and sorted(src) == sorted(tgt)
+
+    # Dim 6: manual beat_overrides with replace_bar
+    res_d6 = compile_chart(score, {
+        "keys": 7,
+        "sections": [{"start_bar": 0, "end_bar": 4, "layer_routing": {"primary_actors": ["drums_kick"]}}],
+        "beat_overrides": [
+            {"bar": 1, "beat": 0.0, "lane": 6, "duration_beats": 4.0, "replace_bar": True, "note_tag": "pick1"},
+            {"bar": 1, "beat": 1.0, "lane": 4, "duration_beats": 3.0, "replace_bar": False, "note_tag": "pick2"},
+            {"bar": 1, "beat": 2.0, "lane": 2, "duration_beats": 2.0, "replace_bar": False, "note_tag": "pick3"},
+            {"bar": 2, "beat": 0.0, "lane": 1, "duration_beats": 1.0, "replace_bar": True, "note_tag": "drop"},
+        ],
+    })
+    bar1_lanes = sorted(n.lane for n in res_d6["notes"] if int(n.start // bar_ms) == 1)
+    assert bar1_lanes == [2, 4, 6]
+    assert validate(res_d6["notes"], 7)["valid"] is True
+
+
+def test_guardrails_repair_malicious_overlaps_and_hand_caps():
+    bad = [Note(1000, 4000, lane=l) for l in range(7)]  # 7 simultaneous holds!
+    bad.append(Note(1000, 1000, lane=0))  # exact same start+lane collision
+    bad.append(Note(2000, 3500, lane=1))  # overlapping inside hold
+    fixed, report = enforce_guardrails(
+        bad, keys=7, bpm=120.0, offset_ms=0.0, division=4,
+        max_simultaneous_holds=4, max_holds_per_hand=2,
+    )
+    assert validate(fixed, 7)["valid"] is True
+    assert report["deduped_or_relocated"] >= 1
+    assert report["trimmed_overlaps"] >= 1 or report["released_for_hand_cap"] >= 1
+
+
+def test_ascii_renderer_outputs_readable_grid():
+    notes = [Note(0, 0, 0), Note(500, 1500, 2), Note(500, 1500, 6)]
+    text = render_bars_ascii(notes, keys=7, bpm=120.0, offset_ms=0.0, start_bar=0, end_bar=1, division=4)
+    assert "Time flows TOP -> DOWN | 7K" in text
+    assert "=== Bar 00" in text
+    assert "o" in text and "H" in text and "|" in text and "^" in text
+
+    score = _synthetic_score(bar_count=8)
+    windows = render_key_moments_ascii(notes, score, keys=10, max_windows=2, window_bars=1, highlight_bars=[0])
+    assert "10K" in windows
+
+
+def test_adaptive_blueprint_differentiates_fast_vs_ballad():
+    fast = _synthetic_score(bpm=185.0, tempo_feel="high_bpm_fast", drum_density=9.0, piano_prom=0.2, guitar_prom=0.8, vocal_cov=0.4)
+    ballad = _synthetic_score(bpm=74.0, tempo_feel="slow_ballad", drum_density=2.0, piano_prom=0.85, guitar_prom=0.2, vocal_cov=0.9)
+    bp_fast = build_adaptive_blueprint(fast, keys=7, style_preset="ai_auto")
+    bp_ballad = build_adaptive_blueprint(ballad, keys=7, style_preset="ai_auto")
+
+    assert bp_fast["sections"][1]["density_dynamics"]["density_scale"] > bp_ballad["sections"][1]["density_dynamics"]["density_scale"]
+    assert bp_ballad["sections"][1]["tail_grammar"]["ln_ratio_target"] > bp_fast["sections"][1]["tail_grammar"]["ln_ratio_target"]
+    assert "guitar" in bp_fast["sections"][0]["layer_routing"]["primary_actors"]
+    assert "piano" in bp_ballad["sections"][0]["layer_routing"]["primary_actors"]

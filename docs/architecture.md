@@ -11,7 +11,8 @@ ManiaLab 3.0 **Phase 1（工单 #07）与 Phase 2（工单 #08）已落地**：
   - `manialab/stem_engine.py` + `scripts/separate_5stems_worker.py`：5 主角声部（`vocals / drums / piano / guitar / other`，`bass` 仅作低频辅助）与双神经档（`bs_roformer_sw` / `htdemucs_6s`）独立子进程退出释放显存 + 诚实隔离的 `spectral_fallback` 离线槽位。
   - `manialab/semantic_score.py`：纯 Python/numpy/scipy 完整逐小节/逐拍语义乐谱提取器（鼓组 Kick/Snare/Cymbal 三子频瞬态、人声分句/音高轮廓/气口、钢琴/吉他/其他事件、段落切分与重复段配对），已接通 `POST /api/projects/<pid>/semantic-analyze` 与 `GET /api/projects/<pid>/semantic-score`。
   - 前端已接通真实缓存曲数/容量与批量列表每首 `已缓存 / 首次分析` 徽章。
-- 尚未落地（后续工单）：`manialab/compiler/`（Ticket #09）、`manialab/agent/`（Ticket #10）。
+- Phase 3 已落地：`manialab/compiler/` 子包（`blueprint.py` 6 维正交契约、`guardrails.py` 拍格/零重叠/手部并发硬护栏与 `rosu-pp` 评估、`ascii_render.py` 顶→下 ASCII 列网格谱面图、`compiler.py` 原生 6–10K 单遍编译器与 Bookmarks 导出、`default_blueprint.py` 无模板音乐自适应蓝图）。
+- 尚未落地（后续工单）：`manialab/agent/` 三阶段 LLM 谱师导演与前后端接通（Ticket #10）。
 
 ## ManiaLab 3.0 目标架构（Ticket #07 – #11 逐步落地）
 
