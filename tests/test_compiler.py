@@ -380,3 +380,31 @@ def test_surgical_editor_preserves_v32_patterns_and_enforces_safety_floor():
     assert msr["rejected_count"] >= 1
     assert msr["retained_ratio"] == 1.0
     assert len(malicious["notes"]) == len(base_notes)
+
+    # 3. Verify polarize_window & sustain_freeze preserve timing & record edit_timestamps_ms
+    sculpted = apply_surgical_edits(
+        base_notes,
+        score,
+        {
+            "bar_sculpts": [
+                {"kind": "polarize_window", "start_bar": 2, "end_bar": 4, "lane_subset": "even_polarity"},
+                {"kind": "sustain_freeze", "start_bar": 6, "end_bar": 7},
+            ],
+        },
+        keys=7,
+        bpm=120.0,
+        offset_ms=0.0,
+        meter=4,
+    )
+    ssr = sculpted["surgical_report"]
+    assert validate(sculpted["notes"], 7)["valid"] is True
+    assert ssr["applied_count"] == 2
+    assert len(ssr["edit_timestamps_ms"]) >= 2
+    assert int(round(2 * bar_ms)) in sculpted["bookmarks"]
+    assert int(round(6 * bar_ms)) in sculpted["bookmarks"]
+    # Every note in bars 2..3 mapped to even polarity (0, 2, 4, 6) whenever collision-free.
+    bar2_lanes = [n.lane for n in sculpted["notes"] if 2 * bar_ms <= n.start < 4 * bar_ms]
+    assert bar2_lanes and all(l % 2 == 0 for l in bar2_lanes)
+    # Bar 6 notes stretched into holds.
+    bar6_holds = [n for n in sculpted["notes"] if 6 * bar_ms <= n.start < 7 * bar_ms and n.end > n.start]
+    assert len(bar6_holds) >= 2

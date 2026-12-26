@@ -5,46 +5,42 @@
 
 ## 当前有效状态
 
-- **阶段**：ManiaLab 3.0 **工单 #06–#13 已全部完成**。Ticket #13 完成架构翻正：**下限锁死 ≥ ManiaLab 2.0 满血旗舰版 `v32`（`Mapperatorinator-v32-74f2258`）**，LLM 谱师 Agent 退守两个非破坏性手术刀位置（前置弧线微调 + 后置局部精修与安全下限校验），支持 `v32_agent` / `v32_pure` / `ab_compare` 一键切换与同包 A/B 对比。
+- **阶段**：ManiaLab 3.0 **工单 #06–#14 已全部完成**。Ticket #14 强化非破坏性手术刀表达力（新增 `polarize_window` 与 `sustain_freeze`、放宽 `beat_overrides` 至 ≤ 6 小节）、接通 `.osu` Bookmarks 精修书签全链路导出、修掉延展句尾未落格缺陷，新增导出自动时间戳命名（`.osz`/文件夹、`Title`/`TitleUnicode`、`.osu` 均带 `YYYYMMDD-HHMMSS` 防覆盖，前端 `downloadBlob` 读取 `Content-Disposition` 保留时间戳文件名），并使用用户本机 **Magpie（`workbuddy/deepseek-v4.1-flash`）** 实出两份旗舰 `v32` vs `v32+DeepSeek` A/B 对比 `.osz` 包（保留原谱 **97.1% / 97.6%**）。
 - **验证状态**：
   - `compileall manialab scripts launcher.py` 0 错误、`node --check` 全过、`git diff --check` 干净；
-  - `pytest -q` **865 passed / 1 skipped / 0 failed**（60.07s）；
-  - Playwright（Edge）**3 passed / 0 failed**（22.3s，批量轮询不关闭 `<details>` + 「查看详情」跳转完整诊断页）；
-  - **RTX 4050 旗舰 `v32` 真曲 `ab_compare` 实测（单次 GPU 推理产出双版，导出至 `workspace_exp/ticket13_ab_compare/`）**：
-    - `送你一朵小红花.mp3`（104 BPM, 7K, 277.0s）：
-      - 旗舰直出：`1,402` 物、`3.45★`、`LN 70.0%`、左/中/右 `43%/14%/43%`、7 列 `[197,197,205,196,215,197,195]`（最高 `15.3%`）、10 段密度 `[89,134,125,116,107,154,186,158,178,155]`（彻底根除 `47.7%` 断崖）、多声部共存 `43.6%`；
-      - 旗舰+精修：`1,402` 物、`3.46★`、短纵连 **`7 → 5`**、多声部共存 **`43.6% → 46.6%`**、应用 `4` 处微雕 / 拦截 `1` 处危险补丁（保留原谱 `70.0%`）。
-    - `第57次取消发送.mp3`（86 BPM, 7K, 286.7s）：
-      - 旗舰直出：`1,155` 物、`3.16★`、`LN 68.0%`、左/中/右 `43%/15%/42%`、7 列 `[155,169,168,172,171,156,164]`（最高 `14.9%`）、10 段密度 `[55,65,98,116,161,177,159,133,123,68]`、多声部共存 `42.0%`；
-      - 旗舰+精修：保留原谱 **`99.48%`**、应用 `1` 处句尾延展、多声部共存 `42.7%`。
+  - `pytest -q` **865 passed / 1 skipped / 0 failed**（63.69s）；
+  - Playwright（Edge）**3 passed / 0 failed**（18.3s）；
+  - **本机 Magpie DeepSeek + 旗舰 `v32` 真曲 A/B 实测（输出在 `workspace_exp/ticket14_magpie_ab/`，均命中缓存零重复 GPU 推理）**：
+    - `送你一朵小红花.mp3`（81,761 tokens）：*「换气即放手：7K人声释放谱」*，保留 `97.08%`，精修 `48` 音符，应用 `5` 类小设计，写入 `17` 个 `.osu` Bookmarks；
+    - `第57次取消发送.mp3`（37,073 tokens）：*「无词高潮与七键潮汐」*，保留 `97.58%`，精修 `28` 音符，应用 `3` 类小设计（安全护栏自动拦截 `short_jack_spike 26→32`），写入 `11` 个 `.osu` Bookmarks。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree，严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
-## 下一步建议（等待用户醒来实打对比）
+## 下一步建议（等待用户编辑器按书签实打验收）
 
-1. 将 `workspace_exp/ticket13_ab_compare/xiaohonghua_flagship_v32_ab_compare.osz` 与 `di57ci_flagship_v32_ab_compare.osz` 拖入 osu! 直接对比 `V32-Flagship-Pure` 与 `V32-Flagship-Surgical` 两个难度。
-2. 重启本地工作台（`.\workspace_exp\build-venv\Scripts\python.exe .\launcher.py --port 8080`，已自动探测本机 `torosu-cli.exe`），界面默认已切换为「**V32 旗舰 + LLM 手术刀精修**」，也可直接选「同包 A/B 双版对比」。
+1. 将 `workspace_exp/ticket14_magpie_ab_<timestamp>/` 下带时间戳的 `送你一朵小红花_V32_vs_DeepSeek_<timestamp>.osz` 与 `第57次取消发送_V32_vs_DeepSeek_<timestamp>.osz` 拖入 osu!，对比 `V32-Flagship-Pure 7K` 与 `V32-Flagship+DeepSeek 7K`，并在编辑器里按 `Ctrl+Right` 沿着 `Bookmarks` 书签逐处验收 DeepSeek 的小设计。
+2. 如希望让 LLM 动更多小节或微调某类手术刀原语（如修正 LLM 偶尔输出 `start_bar == end_bar` 的单小节区间），可在后续工单将单小节 `end_bar == start_bar` 视为 `[start_bar, start_bar + 1)` 提升采纳率。
 
 ## 已锁定关键决策备忘（防后续模型跑偏）
 
-- **绝不推倒重写 V32 人类级键型**：当本地 `v32_engine` 可用时，必须走 2.0 满血旗舰 `v32` 基座（默认 `v32`，仅缺失时才回退 `v32-mini`），后置精修严禁重做 1/4 格量化（保留三连音与多声部时值）。
-- **安全下限不可违背**：`validate_surgical_floor` 强制校验总物量波动 ≤ 20%、10 段密度不低于基座 65%、`max_lane_share` 与短纵连不恶化。
+- **绝不推倒重写 V32 人类级键型**：默认优先旗舰 `v32`（`Mapperatorinator-v32-74f2258`），后置手术刀严守 `validate_surgical_floor` 安全下限，且所有新修改端点必须吸附拍格。
 - **API Key 安全**：仅存本机 `data_root/user_settings.json`；接口/日志/异常/`.osz` 全链路脱敏。
 
 ## 最近 5 张已完成工单
 
-### 1. 工单 #13 — 恢复 2.0 满血 V32 旗舰基座 + 非破坏性手术刀 LLM Agent + RTX 4050 A/B 实测（当前）
-- 新增 `manialab/compiler/surgical_editor.py`（4 类局部微雕 + 非量化冲突修补 + `validate_surgical_floor` 安全下限）与 `manialab/agent/surgical_director.py`（前置弧线微调 + 后置精修导演）。
-- `v32/options.py`、`v32/pipeline.py` 接入可选 `section_arc_overrides`；`launcher.py` 自动探测本地 `torosu-cli.exe`。
-- `agent/pipeline.py`、`agent_routes.py` 与前端接入 `v32_agent` / `v32_pure` / `ab_compare`（默认启用旗舰 `v32`），`pytest` 865/1 skipped、Playwright Edge 3/3、真曲 RTX 4050 双曲 A/B 实测通过。
+### 1. 工单 #14 — 强化手术刀原语、接通 `.osu` 精修书签与本机 Magpie DeepSeek A/B 出包（当前）
+- `surgical_editor.py` 新增 `polarize_window`、`sustain_freeze`，`beat_overrides` 上限至 6 小节，所有新改端点吸附拍格，记录 `edit_timestamps_ms` 并经 `agent/pipeline.py` → `export_routes.py` 写入 `.osu` `Bookmarks:`。
+- `export_routes.py` 与 `static/js/core.js` 为所有导出（单曲/多难度/批量 `.osz` 与 `.zip`）自动附加当前 `YYYYMMDD-HHMMSS` 时间戳至文件夹/压缩包名、`Title`/`TitleUnicode` 与 `.osu` 文件名，避免在 osu! 中重名覆盖；长标题截断时优先保留尾部时间戳。
+- `surgical_director.py` 注入完整 `v32_bar_stats` 与最多 8 个 ASCII 窗口（`max_tokens=4096`）。
+- 实连本机 Magpie（`workbuddy/deepseek-v4.1-flash`）产出带时间戳的双曲 A/B 对比 `.osz`（`test_export_resources.py` 新增时间戳导出单测）。
 
-### 2. 工单 #12 — CUDA HDemucs 4s、语义降噪与 Studio 诊断面板（`9b32737`）
-- 接通 `hdemucs_4s_cuda`、强制单段 ≤ 16 小节、修复批量轮询 `<details>` 塌缩、上线来源健康条/KPI/NPS 柱图/导演报告。
+### 2. 工单 #13 — 恢复 2.0 满血 V32 旗舰基座 + 非破坏性手术刀 LLM Agent（`309ef2d`）
+- 新增 `surgical_editor.py` 与 `surgical_director.py`，接入 `section_arc_overrides`、`v32_agent`/`v32_pure`/`ab_compare` 模式与 `launcher.py` Torosu 自动探测。
 
-### 3. 工单 #11 — 多曲风基准与 3.0 文档收口（`cbe3cef`）
+### 3. 工单 #12 — CUDA HDemucs 4s、语义降噪与 Studio 诊断面板（`9b32737`）
+- 接通 `hdemucs_4s_cuda`、强制单段 ≤ 16 小节、修复批量轮询 `<details>` 塌缩。
+
+### 4. 工单 #11 — 多曲风基准与 3.0 文档收口（`cbe3cef`）
 - 生成 3 风格 6 份基准 `.osz`，复核 Rust 22/22。
 
-### 4. 工单 #10 — 三阶段 LLM 谱师 Agent（`b25f15c`）
-- 新增 `manialab/agent/`、`agent_routes.py`、`POST /api/settings/test-llm` 与 ASCII 审谱预览。
-
-### 5. 工单 #09 — 原生 6–10K 编舞编译器（`f841539`）
-- 新增 `manialab/compiler/` 子包（无 GPU 离线回退与 ASCII 渲染器）。
+### 5. 工单 #10 — 三阶段 LLM 谱师 Agent（`b25f15c`）
+- 新增 `manialab/agent/`、`agent_routes.py`、`POST /api/settings/test-llm` 与 ASCII 审谱闭环。

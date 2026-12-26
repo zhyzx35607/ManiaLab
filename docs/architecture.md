@@ -8,7 +8,8 @@ ManiaLab 3.0 **工单 #06–#13 已全部落地**：
   - **主路径（本地 GPU / V32 就绪）**：`agent/pipeline.py` 默认优先选用旗舰 `v32`（仅未装 `v32` 时回退 `v32-mini`），完整调用 2.0 `manialab/v32/pipeline.py`（Demucs 人声凸显、`generate_sections` 分段神经推理、双路人声补洞、漏音抢救、空气 LN 尾端裁切、最小放手间隔、Ranked 乐句精修、Torosu/Sculptural 6–10K 与 Layer 4 全局缓存）。
   - **LLM 手术刀精修**：
     1. 前置（可选）：`surgical_director.plan_v32_section_arc` 生成限幅 `section_arc_overrides`（`difficulty_delta ∈ [-0.5, +0.5]`、`hold_note_ratio ∈ [0.18, 0.72]`）注入 `v32/pipeline.py`。
-    2. 后置：`compiler/surgical_editor.py` 执行非破坏性 4 类局部微雕（`motif_links` / `phrase_tail_extensions` / `bar_sculpts` / ≤ 4 小节 `beat_overrides`），采用**非量化冲突修补**保留三连音与原谱精确时值，并经 `validate_surgical_floor` 安全下限校验（物量波动 ≤ 20%、10 段密度不低于基座 65%、列占比与短纵连不恶化）。
+    2. 后置：`compiler/surgical_editor.py` 执行非破坏性 4 类局部微雕（`motif_links` / `phrase_tail_extensions` / `bar_sculpts`（含 `horizontal_mirror`、`accent_downbeats`、`breath_cutout`、`polarize_window`、`sustain_freeze`）/ ≤ 6 小节 `beat_overrides`），所有新改端点吸附拍格、未改音符原样保留，经 `validate_surgical_floor` 安全下限校验后将 `edit_timestamps_ms` 写入 `surgical_bookmarks` 并透传至 `.osu` `[Editor] Bookmarks:`（Ticket #14 已用本机 Magpie DeepSeek 实测验证）。
+  - **防覆盖时间戳导出**：`export_routes.py` 每次单曲/多难度/批量导出统一生成 `YYYYMMDD-HHMMSS` 时间戳，写入 `Title`/`TitleUnicode`、`.osu` 文件名与 `.osz`/`.zip` 下载名（长标题仅截断前缀保留时间戳）；`static/js/core.js` 的 `downloadBlob` 解析 `Content-Disposition` 保留服务端时间戳文件名。
   - **三种出谱模式**：`v32_agent`（默认）、`v32_pure`（2.0 旗舰直出）、`ab_compare`（单次 GPU 推理同包产出直出 + 精修双难度 A/B 对比）。
   - **离线/无 GPU 回退**：无本地 V32 运行时（如 CI）自动走 `compiler/compiler.py` 动力学编舞器，保障测试快速稳定。
 - **全局缓存 / 5 轨 / UI**：`media_cache.py` 4 层共享缓存、`stem_engine.py`（优先 CUDA `hdemucs_4s`）、`semantic_score.py`（单段 ≤ 16 小节）、`launcher.py` 自动探测本地 `torosu-cli.exe`、高信息密度 Studio 双 Tab UI（轮询不破坏 `<details>`、10 项 KPI、段落 NPS 柱图、导演报告与手术刀保留率）。

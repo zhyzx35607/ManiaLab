@@ -399,12 +399,12 @@ def test_agent_uses_full_v32_flagship_base_and_ab_compare(tmp_path):
             for b in range(4):
                 for beat in range(4):
                     t = int(round((b * 4 + beat) * 500))
-                    notes.append(Note(start=t, end=t + 350, lane=(b + beat) % 7).data())
+                    notes.append(Note(start=t, end=t + 375, lane=(b + beat) % 7).data())
             var = {
                 "candidate_id": "a" * 32,
                 "mode": "audio",
                 "notes": notes,
-                "settings": {"keys": 7, "key_layout": "7k"},
+                "settings": {"keys": 7, "key_layout": "7k", "seed": 1},
                 "bpm": float(payload["bpm"]),
                 "offset": float(payload["offset"]),
                 "division": 4,
@@ -454,4 +454,14 @@ def test_agent_uses_full_v32_flagship_base_and_ab_compare(tmp_path):
 
     proj = client.get(f"/api/projects/{pid}", headers=headers).get_json()
     assert proj["variants"][-2]["agent_mode"] == "v32_pure"
-    assert proj["variants"][-1]["report"]["surgical_report"]["retained_ratio"] >= 0.70
+    surg_var = proj["variants"][-1]
+    assert surg_var["report"]["surgical_report"]["retained_ratio"] >= 0.70
+    assert isinstance(surg_var.get("surgical_bookmarks"), list) and surg_var["surgical_bookmarks"]
+
+    # Export .osz and verify Bookmarks line includes surgical bookmarks!
+    exp = client.get(f"/api/projects/{pid}/export/osz?candidate_id={surg_var['candidate_id']}", headers=headers)
+    assert exp.status_code == 200, exp.get_json()
+    with zipfile.ZipFile(io.BytesIO(exp.data)) as zf:
+        osu_name = next(n for n in zf.namelist() if n.endswith(".osu"))
+        osu_text = zf.read(osu_name).decode("utf-8")
+        assert "Bookmarks:" in osu_text

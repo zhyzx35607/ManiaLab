@@ -62,6 +62,24 @@
     a.remove();
   }
 
+  function _filenameFromDisposition(header, fallbackName) {
+    if (!header) return fallbackName;
+    const utf8Match = header.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+    if (utf8Match) {
+      try {
+        const decoded = decodeURIComponent(utf8Match[1].trim().replace(/^"(.*)"$/, '$1'));
+        if (decoded) return decoded;
+      } catch (_err) {
+        // Ignore malformed RFC 5987 encoding and fall back.
+      }
+    }
+    const quotedMatch = header.match(/filename\s*=\s*"([^"]+)"/i);
+    if (quotedMatch && quotedMatch[1]) return quotedMatch[1];
+    const bareMatch = header.match(/filename\s*=\s*([^;\r\n]+)/i);
+    if (bareMatch && bareMatch[1]) return bareMatch[1].trim();
+    return fallbackName;
+  }
+
   async function downloadBlob(url, options, fallbackName) {
     const opts = Object.assign({ method: 'GET' }, options || {});
     const headers = Object.assign({}, opts.headers || {});
@@ -79,9 +97,13 @@
       const err = await response.json().catch(() => ({}));
       throw new Error(err.error || `导出失败 (${response.status})`);
     }
+    const resolvedName = _filenameFromDisposition(
+      response.headers.get('Content-Disposition'),
+      fallbackName,
+    );
     const blob = await response.blob();
     const objUrl = URL.createObjectURL(blob);
-    triggerDownload(objUrl, fallbackName);
+    triggerDownload(objUrl, resolvedName);
     setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
   }
 

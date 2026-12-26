@@ -33,19 +33,26 @@ _ARC_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的 V32 旗舰模型前置导演。
 
 _SURGICAL_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的后置手术刀精修谱师（osu!mania 6–10K）。
 你面前是一份**已经由 Mapperatorinator V32 旗舰版写出、自带流畅人类级键型与多声部独立性的真实基座谱面**。
-你的铁律是：**保留 V32 已经写得好的 90% 键型，绝对禁止推倒重写或把前半首歌砍稀！**
+你的铁律是：**保留 V32 已经写得好的 80–90% 键型，绝对禁止推倒重写或把前半首歌砍稀！**
 
-你只允许下发 4 类非破坏性局部小设计补丁（JSON）：
+【创作目标 — 让玩家一打就能明显感受到“比纯 V32 多了几处大师巧思”】
+不要交白卷！请针对这首歌独一无二的情绪转折、重复段落与人声气口，自由构思 **3–6 处玩家能直观打到、听得懂的小设计**（禁止套用固定公式，一切创意由你根据这首歌的数据决定）。
+可用 4 类非破坏性局部精修原语（JSON）：
 1. `motif_links`: 重复段落复用/镜像（仅限密度相近的重复段）
    `[{"source_start_bar": int, "source_end_bar": int, "target_start_bar": int, "transform": "exact"|"horizontal_mirror"|"plane_shift"}]`
-2. `phrase_tail_extensions`: 人声乐句结尾遇到长气口时适度放手延展（仅改句尾音符）
+2. `phrase_tail_extensions`: 人声乐句结尾遇到长气口时放手延展（仅改句尾音符）
    `[{"time_ms": float, "breath_gap_ms": float}]`
-3. `bar_sculpts`: 局部呼应/点缀/段末呼吸留白
-   `[{"kind": "horizontal_mirror"|"accent_downbeats"|"breath_cutout", "start_bar": int, "end_bar": int, "beats": 0.75}]`
-4. `beat_overrides`: **最多 4 个独立小节**的高光手绘小设计（例如副歌起拍、桥段转折）
+3. `bar_sculpts`: 局部呼应/对比/点缀/呼吸留白
+   - `"horizontal_mirror"`（镜像呼应）
+   - `"accent_downbeats"`（指定小节强拍对侧手和声点缀）
+   - `"breath_cutout"`（段末 0.5–1.0 拍呼吸留白，`beats`: 0.75）
+   - `"polarize_window"`（1–4 小节局部极性/内外轨聚拢对比，`lane_subset`: `"even_polarity"|"odd_polarity"|"outer"|"inner"`）
+   - `"sustain_freeze"`（1–2 小节内连续音转化为渐进长条并齐放于 `end_bar` 起拍）
+   `[{"kind": "...", "start_bar": int, "end_bar": int, "beats": 0.75, "lane_subset": "even_polarity"}]`
+4. `beat_overrides`: **最多 6 个独立小节**的高光手绘小设计（例如转折起拍、记忆点乐句、呼应键型；注意 `bar` 从 0 开始，`beat` 是小节内拍位，`lane` 是 0..keys-1）
    `[{"bar": int, "beat": float, "lane": 0..keys-1, "duration_beats": float, "replace_bar": bool, "note_tag": "说明"}]`
 
-同时输出带时间戳的中文 `creation_notes` 解释你做了哪些点睛之笔。只返回合法 JSON：
+每应用一处小设计，必须输出对应精确 `time_ms`（毫秒）的中文 `creation_notes`，它们会被直接写入 `.osu` Bookmarks 书签供玩家在编辑器里逐处验收！只返回合法 JSON：
 {
   "motif_links": [],
   "phrase_tail_extensions": [],
@@ -244,7 +251,23 @@ def direct_surgical_polish(
             "approved": True,
         }
 
-    base_ascii = render_key_moments_ascii(base_notes, music_score, keys=keys, division=division, max_windows=4, window_bars=2)
+    bar_ms = (60000.0 / max(10.0, float(bpm))) * max(1, int(meter))
+    v32_bar_stats = []
+    for bar in music_score.get("bars") or []:
+        b_idx = int(bar.get("bar_index", 0))
+        b_start = offset_ms + b_idx * bar_ms
+        b_end = b_start + bar_ms
+        b_notes = [n for n in base_notes if b_start <= n.start < b_end]
+        v32_bar_stats.append({
+            "bar": b_idx,
+            "start_ms": int(round(b_start)),
+            "note_count": len(b_notes),
+            "hold_count": sum(1 for n in b_notes if n.end > n.start),
+            "dominant_actor": str(bar.get("dominant_actor") or ""),
+            "role": str(bar.get("section_role") or ""),
+        })
+
+    base_ascii = render_key_moments_ascii(base_notes, music_score, keys=keys, division=division, max_windows=8, window_bars=2)
     req_payload = {
         "target_keys": keys,
         "target_stars": target_stars,
@@ -255,10 +278,15 @@ def direct_surgical_polish(
         "sections": music_score.get("sections") or [],
         "repeat_groups": music_score.get("repeat_groups") or [],
         "vocal_phrase_gaps": [
-            {"end_ms": p["end_ms"], "breath_gap_after_ms": p["breath_gap_after_ms"]}
+            {
+                "bar": int(p.get("end_bar", 0)),
+                "end_ms": p["end_ms"],
+                "breath_gap_after_ms": p["breath_gap_after_ms"],
+            }
             for p in (music_score.get("vocal_phrases") or [])
             if isinstance(p.get("breath_gap_after_ms"), (int, float)) and p["breath_gap_after_ms"] >= 350.0
-        ][:24],
+        ][:32],
+        "v32_bar_stats": v32_bar_stats,
         "v32_base_metrics": base_metrics,
         "v32_base_density_10bins": base_bins,
         "v32_base_ascii_preview": base_ascii,
@@ -268,8 +296,8 @@ def direct_surgical_polish(
             {"role": "system", "content": _SURGICAL_SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(req_payload, ensure_ascii=False)},
         ],
-        temperature=0.55,
-        max_tokens=2560,
+        temperature=0.6,
+        max_tokens=4096,
     )
     if not isinstance(plan, dict):
         plan = {}

@@ -247,6 +247,7 @@ def _apply_phrase_tail_extensions(
         return notes, 0
     beat_ms = 60000.0 / max(10.0, bpm)
     min_gap = max(60.0, beat_ms * 0.20)
+    grid_ms = beat_ms / 4.0
     by_lane: dict[int, list[int]] = defaultdict(list)
     out = [Note(start=n.start, end=n.end, lane=n.lane, strength=n.strength, source=n.source, id=n.id, raw="", voice=n.voice) for n in notes]
     out.sort(key=lambda n: (n.start, n.lane, n.end))
@@ -280,12 +281,16 @@ def _apply_phrase_tail_extensions(
             continue
         cand = out[best_idx]
         desired_end = max(float(cand.end), float(cand.start) + extend_cap)
+        # Snap ONLY the newly extended endpoint onto the 1/4 beat grid.
+        desired_end = offset_ms + round((desired_end - offset_ms) / grid_ms) * grid_ms
         # Never collide with next note in the same lane.
         lane_indices = by_lane[cand.lane]
         pos = lane_indices.index(best_idx)
         if pos + 1 < len(lane_indices):
             nxt_start = float(out[lane_indices[pos + 1]].start)
-            desired_end = min(desired_end, nxt_start - min_gap)
+            if desired_end > nxt_start - min_gap:
+                snapped_cap = offset_ms + math.floor(((nxt_start - min_gap) - offset_ms) / grid_ms) * grid_ms
+                desired_end = snapped_cap
         if desired_end > cand.end + 40.0 and desired_end - cand.start >= max(90.0, beat_ms * 0.35):
             out[best_idx] = Note(
                 start=cand.start,
@@ -356,14 +361,94 @@ def _apply_bar_sculpt(
 
     if kind == "breath_cutout":
         beats = max(0.5, min(1.0, float(sculpt.get("beats") or 0.75)))
+        grid_ms = beat_ms / 4.0
         cut_start = w_end - beats * beat_ms
         res = []
         for n in notes:
             if cut_start <= n.start < w_end:
                 continue
             if n.start < cut_start < n.end:
-                new_end = int(round(cut_start - 40.0))
-                res.append(Note(start=n.start, end=max(n.start, new_end), lane=n.lane, strength=n.strength, source="surgical_breath", id=n.id, raw="", voice=n.voice))
+                new_end = offset_ms + math.floor(((cut_start - 40.0) - offset_ms) / grid_ms) * grid_ms
+                res.append(Note(start=n.start, end=max(n.start, int(round(new_end))), lane=n.lane, strength=n.strength, source="surgical_breath", id=n.id, raw="", voice=n.voice))
+            else:
+                res.append(n)
+        return res, ""
+
+    if kind == "polarize_window":
+        if eb - sb > 4:
+            return None, "polarize_window_max_4_bars"
+        subset = str(sculpt.get("lane_subset") or "even_polarity")
+        if subset == "even_polarity":
+            pool = [l for l in range(keys) if l % 2 == 0]
+        elif subset == "odd_polarity":
+            pool = [l for l in range(keys) if l % 2 == 1]
+        elif subset == "outer":
+            half = max(1, keys // 3)
+            pool = sorted(set(range(0, half)) | set(range(keys - half, keys)))
+        elif subset == "inner":
+            margin = max(1, keys // 5)
+            inner = list(range(margin, keys - margin))
+            pool = inner if len(inner) >= 2 else list(range(keys))
+        else:
+            return None, f"unknown_lane_subset:{subset}"
+        if not pool:
+            return None, "empty_lane_pool"
+
+        outside = [n for n in notes if not (w_start <= n.start < w_end)]
+        inside = sorted([n for n in notes if w_start <= n.start < w_end], key=lambda n: (n.start, n.lane, n.end))
+        min_gap = max(25, int(round(beat_ms * 0.08)))
+        # Track active holds per lane inside window (initialized from holds entering the window).
+        lane_busy_until: dict[int, float] = {l: -100000.0 for l in range(keys)}
+        for n in outside:
+            if n.start < w_start < n.end:
+                lane_busy_until[n.lane] = max(lane_busy_until[n.lane], float(n.end))
+        # Group simultaneous starts inside the window so chords stay collision-free.
+        by_start: dict[int, list[Note]] = defaultdict(list)
+        for n in inside:
+            by_start[n.start].append(n)
+        remapped: list[Note] = []
+        for t_start in sorted(by_start):
+            chord = by_start[t_start]
+            used_now: set[int] = set()
+            for n in chord:
+                free_pool = [l for l in pool if l not in used_now and lane_busy_until[l] <= t_start - min_gap]
+                if free_pool:
+                    chosen = min(free_pool, key=lambda l: (abs(l - n.lane), l))
+                else:
+                    free_any = [l for l in range(keys) if l not in used_now and lane_busy_until[l] <= t_start - min_gap]
+                    chosen = min(free_any, key=lambda l: (abs(l - n.lane), l)) if free_any else n.lane
+                used_now.add(chosen)
+                lane_busy_until[chosen] = max(lane_busy_until[chosen], float(n.end))
+                remapped.append(Note(
+                    start=n.start, end=n.end, lane=chosen,
+                    strength=n.strength, source=f"surgical_polarize:{subset}",
+                    id=n.id, raw="", voice=n.voice,
+                ))
+        return outside + remapped, ""
+
+    if kind == "sustain_freeze":
+        if eb - sb > 2:
+            return None, "sustain_freeze_max_2_bars"
+        min_gap = max(35, int(round(beat_ms * 0.10)))
+        grid_ms = beat_ms / 4.0
+        release_ms = offset_ms + math.floor(((w_end - min_gap) - offset_ms) / grid_ms) * grid_ms
+        # Build per-lane next start timestamps so stretched holds never collide downstream.
+        lane_starts: dict[int, list[int]] = defaultdict(list)
+        for n in notes:
+            lane_starts[n.lane].append(n.start)
+        for l in lane_starts:
+            lane_starts[l].sort()
+        res = []
+        for n in notes:
+            if w_start <= n.start < w_end - min_gap:
+                nxt = next((ts for ts in lane_starts[n.lane] if ts > n.start), None)
+                cap = min(release_ms, offset_ms + math.floor(((nxt - min_gap) - offset_ms) / grid_ms) * grid_ms) if nxt is not None else release_ms
+                new_end = max(n.end, int(round(cap))) if cap - n.start >= max(90, int(round(beat_ms * 0.35))) else n.end
+                res.append(Note(
+                    start=n.start, end=new_end, lane=n.lane,
+                    strength=n.strength, source="surgical_freeze",
+                    id=n.id, raw="", voice=n.voice,
+                ))
             else:
                 res.append(n)
         return res, ""
@@ -403,7 +488,7 @@ def _apply_beat_overrides(
             rejected += 1
             continue
         if bar not in allowed_bars:
-            if len(allowed_bars) >= 4:
+            if len(allowed_bars) >= 6:
                 rejected += 1
                 continue
             allowed_bars.append(bar)
@@ -489,9 +574,10 @@ def apply_surgical_edits(
     current_bins = base_bins
     applied_ops: list[dict] = []
     rejected_ops: list[dict] = []
+    edit_timestamps_ms: list[int] = []
     guardrail_report = {"input_objects": len(clean_base), "output_objects": len(clean_base), "broken_unintended_jacks": 0, "trimmed_overlaps": 0}
 
-    def _try_commit(op_kind: str, label: str, proposed: list[Note] | None, skip_reason: str = "") -> None:
+    def _try_commit(op_kind: str, label: str, proposed: list[Note] | None, skip_reason: str = "", *, timestamp_ms: int | None = None) -> None:
         nonlocal current, current_metrics, current_bins, guardrail_report
         if proposed is None:
             rejected_ops.append({"kind": op_kind, "label": label, "reason": skip_reason or "invalid"})
@@ -513,39 +599,54 @@ def apply_surgical_edits(
         current_metrics = cand_metrics
         current_bins = cand_bins
         guardrail_report = rep
-        applied_ops.append({"kind": op_kind, "label": label})
+        entry = {"kind": op_kind, "label": label}
+        if timestamp_ms is not None:
+            ts_int = max(0, int(round(timestamp_ms)))
+            entry["time_ms"] = ts_int
+            edit_timestamps_ms.append(ts_int)
+        applied_ops.append(entry)
 
     # 1. Motif links (exact / horizontal_mirror / plane_shift)
-    for link in (plan.get("motif_links") or [])[:8]:
+    for link in (plan.get("motif_links") or [])[:10]:
         if not isinstance(link, dict):
             continue
         label = f"S:{link.get('source_start_bar')}-{link.get('source_end_bar')}->T:{link.get('target_start_bar')}({link.get('transform', 'exact')})"
         proposed, err = _apply_motif_link(current, link, keys=keys, offset_ms=offset_ms, bar_ms=bar_ms)
-        _try_commit("motif_link", label, proposed, err)
+        ts = offset_ms + int(link["target_start_bar"]) * bar_ms if "target_start_bar" in link and isinstance(link.get("target_start_bar"), (int, float)) else None
+        _try_commit("motif_link", label, proposed, err, timestamp_ms=ts)
 
     # 2. Phrase tail extensions (vocal breath releases)
     tail_exts = plan.get("phrase_tail_extensions") or []
     if isinstance(tail_exts, list) and tail_exts:
         proposed, count = _apply_phrase_tail_extensions(current, tail_exts, bpm=bpm, offset_ms=offset_ms, meter=meter)
         if count > 0:
-            _try_commit("phrase_tail_extensions", f"{count} 个句尾放手延展", proposed)
+            first_ts = next((float(e["time_ms"]) for e in tail_exts if isinstance(e, dict) and e.get("time_ms") is not None), None)
+            _try_commit("phrase_tail_extensions", f"{count} 个句尾放手延展", proposed, timestamp_ms=first_ts)
+            for e in tail_exts[:12]:
+                if isinstance(e, dict) and e.get("time_ms") is not None:
+                    edit_timestamps_ms.append(max(0, int(round(float(e["time_ms"])))))
 
-    # 3. Bar sculpts (mirror / accent_downbeats / breath_cutout)
-    for sculpt in (plan.get("bar_sculpts") or [])[:8]:
+    # 3. Bar sculpts (mirror / accent_downbeats / breath_cutout / polarize_window / sustain_freeze)
+    for sculpt in (plan.get("bar_sculpts") or [])[:10]:
         if not isinstance(sculpt, dict):
             continue
         label = f"{sculpt.get('kind')}@{sculpt.get('start_bar')}-{sculpt.get('end_bar')}"
         proposed, err = _apply_bar_sculpt(current, sculpt, keys=keys, offset_ms=offset_ms, beat_ms=beat_ms, bar_ms=bar_ms)
-        _try_commit("bar_sculpt", label, proposed, err)
+        ts = offset_ms + int(sculpt["start_bar"]) * bar_ms if isinstance(sculpt.get("start_bar"), (int, float)) else None
+        _try_commit("bar_sculpt", label, proposed, err, timestamp_ms=ts)
 
-    # 4. Beat overrides (strictly capped at 4 distinct bars)
+    # 4. Beat overrides (strictly capped at 6 distinct bars)
     raw_ovs = plan.get("beat_overrides") or []
     if isinstance(raw_ovs, list) and raw_ovs:
         proposed, ok_cnt, rej_cnt = _apply_beat_overrides(
             current, raw_ovs, keys=keys, offset_ms=offset_ms, beat_ms=beat_ms, meter=meter, bar_ms=bar_ms,
         )
         if ok_cnt > 0:
-            _try_commit("beat_overrides", f"{ok_cnt} 个手绘高光拍", proposed)
+            ov_bars = sorted({int(o["bar"]) for o in raw_ovs if isinstance(o, dict) and isinstance(o.get("bar"), int)})
+            first_ts = (offset_ms + ov_bars[0] * bar_ms) if ov_bars else None
+            _try_commit("beat_overrides", f"{ok_cnt} 个手绘高光拍", proposed, timestamp_ms=first_ts)
+            for b in ov_bars[:6]:
+                edit_timestamps_ms.append(max(0, int(round(offset_ms + b * bar_ms))))
         if rej_cnt > 0:
             rejected_ops.append({"kind": "beat_overrides", "label": f"{rej_cnt} 条超出上限或无效", "reason": "bar_cap_or_invalid"})
 
@@ -562,6 +663,7 @@ def apply_surgical_edits(
 
     bookmarks = sorted({
         *(int(round(offset_ms + s["start_bar"] * bar_ms)) for s in (music_score.get("sections") or [])),
+        *(int(t) for t in edit_timestamps_ms),
         *(int(n["time_ms"]) for n in creation_notes),
         *(int(b) for b in bookmarks_extra),
     })
@@ -595,6 +697,7 @@ def apply_surgical_edits(
         "edited_density_bins": current_bins,
         "applied_ops": applied_ops,
         "rejected_ops": rejected_ops,
+        "edit_timestamps_ms": sorted(set(edit_timestamps_ms)),
         "applied_count": len(applied_ops),
         "rejected_count": len(rejected_ops),
     }

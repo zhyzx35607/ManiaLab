@@ -1,3 +1,4 @@
+from datetime import datetime
 import io
 import hashlib
 import json
@@ -23,8 +24,22 @@ _BATCH_EXPORT_DISK_RESERVE_BYTES = 256 * 1024 * 1024
 _AUDIO_EXPORT_MODES = ("audio", "sculptural")
 _COPY_CHUNK_BYTES = 1024 * 1024
 _CANDIDATE_ID = re.compile(r"^[0-9a-f]{32}$")
+_EXPORT_STAMP_RE = re.compile(r"(?:\s|^)(\d{8}-\d{6})$")
 _GENERIC_AUDIO = re.compile(r"(?:audio|track|music|untitled)(?:[ _.-]*\d+)?", re.I)
 _WINDOWS_RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", re.I)
+
+
+def _export_timestamp(now=None):
+    return (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+
+
+def _append_export_stamp(text, stamp):
+    base = str(text or "").strip()
+    if not stamp:
+        return base
+    if _EXPORT_STAMP_RE.search(base):
+        return base
+    return f"{base} {stamp}" if base else stamp
 
 
 def _safe_component(value, fallback, limit):
@@ -33,6 +48,18 @@ def _safe_component(value, fallback, limit):
     value = " ".join(value.split()).strip(" .")
     value = value.encode("utf-8")[:limit].decode("utf-8", "ignore").rstrip(" .") or fallback
     return "_" + value if _WINDOWS_RESERVED.match(value) else value
+
+
+def _safe_title_component(value, fallback, limit):
+    text = str(value or "").strip()
+    match = _EXPORT_STAMP_RE.search(text)
+    if match:
+        stamp = match.group(1)
+        prefix = text[:match.start()].strip()
+        prefix_limit = max(8, limit - len(stamp) - 1)
+        safe_prefix = _safe_component(prefix, fallback, prefix_limit)
+        return f"{safe_prefix} {stamp}"
+    return _safe_component(value, fallback, limit)
 
 
 def _export_names(content):
@@ -44,7 +71,7 @@ def _export_names(content):
     if not title_value.isascii():
         title_value = ascii_name(title_value, "Untitled")
     artist = _safe_component(artist_value, "Unknown Artist", 38)
-    title = _safe_component(title_value, "Untitled", 64)
+    title = _safe_title_component(title_value, "Untitled", 64)
     creator = _safe_component(metadata.get("Creator"), "ManiaLab", 24)
     version = _safe_component(metadata.get("Version"), "Hybrid", 40)
     song = f"{artist} - {title} ({creator})"
@@ -166,7 +193,7 @@ def _verify_osz_audio(archive, base, folder, audio_name, expected_sha256,
         raise ValueError("OSZ 中的原始音频与候选分析时的音频不一致；请恢复原音频或重新分析并生成候选")
 
 
-def _candidate_osu_content(projects, resources, project_id, state, variant):
+def _candidate_osu_content(projects, resources, project_id, state, variant, *, export_stamp=None):
     if not isinstance(variant, dict):
         raise ValueError("请先为歌曲生成候选谱面")
     if variant["mode"] in ("audio", "sculptural") and variant.get("timing_revision", 0) < 3:
@@ -223,10 +250,15 @@ def _candidate_osu_content(projects, resources, project_id, state, variant):
             + [f"[{name}]\n" + "\n".join(body)
                for name, body in timing_context.items() if name]
         ) + "\n"
-    track_metadata = effective_metadata(
+    track_metadata = dict(effective_metadata(
         state, variant, notes, variant["settings"]["keys"], original=original,
         audio=state.get("audio"),
-    )
+    ))
+    if export_stamp:
+        base_title = track_metadata.get("Title") or state.get("title") or "Untitled"
+        base_unicode = track_metadata.get("TitleUnicode") or state.get("title") or base_title
+        track_metadata["Title"] = _append_export_stamp(base_title, export_stamp)
+        track_metadata["TitleUnicode"] = _append_export_stamp(base_unicode, export_stamp)
     metadata = variant.get("metadata") if isinstance(variant.get("metadata"), dict) else {}
     version = f'ManiaLab {variant["settings"]["seed"]}'
     preset_id = variant.get("preset") or variant.get("selection", {}).get("preset")
@@ -259,6 +291,8 @@ def _candidate_osu_content(projects, resources, project_id, state, variant):
                 *variant.get("selection", {}).get("structure", {}).get("boundaries", [])[1:-1],
                 *(variant.get("leak_radar_bookmarks", [])
                   if isinstance(variant.get("leak_radar_bookmarks", []), list) else []),
+                *(variant.get("surgical_bookmarks", [])
+                  if isinstance(variant.get("surgical_bookmarks", []), list) else []),
             )
             if isinstance(time, (int, float)) and math.isfinite(time)
         }),
@@ -381,6 +415,7 @@ def _safe_osz_member_name(stem, used):
 def register_export_routes(app, projects, resources, current_audio):
     @app.get("/api/projects/<pid>/export/<kind>")
     def export(pid, kind):
+        export_stamp = _export_timestamp()
         state = projects.load(pid)
         variants = state.get("variants", [])
         active = state.get("active", -1)
@@ -413,7 +448,9 @@ def register_export_routes(app, projects, resources, current_audio):
                 variant = selected_variants[0]
             else:
                 chart_data = [
-                    _candidate_osu_content(projects, resources, pid, state, item)
+                    _candidate_osu_content(
+                        projects, resources, pid, state, item, export_stamp=export_stamp,
+                    )
                     for item in selected_variants
                 ]
                 first_content, base, folder = chart_data[0]
@@ -463,7 +500,7 @@ def register_export_routes(app, projects, resources, current_audio):
         if variant is None:
             raise ValueError("请先生成谱面")
         content, base, folder = _candidate_osu_content(
-            projects, resources, pid, state, variant,
+            projects, resources, pid, state, variant, export_stamp=export_stamp,
         )
         if variant["mode"] in _AUDIO_EXPORT_MODES:
             source_name = Path(state["audio"]).name
@@ -487,6 +524,7 @@ def register_export_routes(app, projects, resources, current_audio):
     @app.route("/api/batch/export-osz", methods=["GET", "POST"])
     @app.route("/api/batch/export-pack", methods=["GET", "POST"])
     def export_batch_osz():
+        export_stamp = _export_timestamp()
         pack = request.path.endswith("/export-pack")
         if request.method == "GET":
             encoded_items = request.args.get("items", "")
@@ -563,7 +601,9 @@ def register_export_routes(app, projects, resources, current_audio):
             if len({item.get("source_audio_sha256") for item in selected_variants}) != 1:
                 raise ValueError("同一歌曲的多难度候选原始音频不一致")
             chart_data = [
-                _candidate_osu_content(projects, resources, project_id, state, item)
+                _candidate_osu_content(
+                    projects, resources, project_id, state, item, export_stamp=export_stamp,
+                )
                 for item in selected_variants
             ]
             content, base, folder = chart_data[0]
@@ -683,7 +723,11 @@ def register_export_routes(app, projects, resources, current_audio):
             outer_buffer.seek(0)
             response = send_file(
                 outer_buffer,
-                download_name="ManiaLab-Pack.osz" if pack else "ManiaLab-批量谱包.zip",
+                download_name=(
+                    f"ManiaLab-Pack-{export_stamp}.osz"
+                    if pack
+                    else f"ManiaLab-批量谱包-{export_stamp}.zip"
+                ),
                 as_attachment=True,
                 mimetype="application/zip",
             )

@@ -457,6 +457,7 @@ def _run_flagship_v32_path(
             combined_notes = (edited["creation_notes"] or []) + (agent_cand.get("creation_notes") or [])
             combined_notes.sort(key=lambda x: int(x.get("time_ms", 0) or 0))
             agent_cand["creation_notes"] = combined_notes
+            agent_cand["surgical_bookmarks"] = list(edited["bookmarks"])
             agent_trace = {
                 "mode": agent_cand["agent_mode"],
                 "model": effective_client.config.model if effective_client is not None else None,
