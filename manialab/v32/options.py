@@ -33,6 +33,7 @@ _ALLOWED_PAYLOAD = {
     "negative_descriptors",
     "negative_filters_enabled",
     "musical_grid",
+    "v32_bpm_multiplier",
     "timeshift_bias",
     "vocal_boost_mode",
     "vocal_gap_fill",
@@ -98,12 +99,14 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         raise ValueError("timing_source 必须为 local_timing 或 v32_super")
 
     cfg_scale = payload.get("cfg_scale")
+    has_explicit_descriptors = bool(payload.get("descriptors"))
+    default_cfg = 1.5 if has_explicit_descriptors else 1.0
     base = v32_preset_options(
         preset_id,
         keys=payload.get("keys", 7),
         model_variant=payload.get("model_variant"),
         difficulty=payload.get("difficulty"),
-        cfg_scale=cfg_scale if cfg_scale is not None else 1.0,
+        cfg_scale=cfg_scale if cfg_scale is not None else default_cfg,
         hold_note_ratio=payload.get("hold_note_ratio"),
         torosu_density=payload.get("torosu_density"),
         torosu_keep_jacks=payload.get("torosu_keep_jacks"),
@@ -152,6 +155,9 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     musical_grid = payload.get("musical_grid", False)
     if type(musical_grid) is not bool:
         raise ValueError("musical_grid 必须为布尔值")
+    v32_bpm_multiplier = payload.get("v32_bpm_multiplier", 1)
+    if type(v32_bpm_multiplier) is not int or v32_bpm_multiplier not in (1, 2):
+        raise ValueError("v32_bpm_multiplier 必须为 1 或 2")
     leak_radar = payload.get("leak_radar", False)
     if type(leak_radar) is not bool:
         raise ValueError("疑似漏音书签雷达选项必须为布尔值")
@@ -235,6 +241,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     options["pattern_composer_mode"] = pattern_composer_mode
     options["auto_kiai"] = auto_kiai
     options["musical_grid"] = musical_grid
+    options["v32_bpm_multiplier"] = v32_bpm_multiplier
     raw_arc = payload.get("section_arc_overrides")
     cleaned_arc = []
     if isinstance(raw_arc, list):

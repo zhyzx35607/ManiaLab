@@ -45,9 +45,9 @@ _SURGICAL_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的**华语歌曲专属**后置
      `[{"source_start_bar": int, "source_end_bar": int, "target_start_bar": int, "transform": "exact"|"horizontal_mirror"|"plane_shift"}]`
    - `phrase_tail_extensions`: 人声乐句结尾遇到长气口时放手延展（仅改句尾音符）
      `[{"time_ms": float, "breath_gap_ms": float}]`
-   - `bar_sculpts`: 局部呼应/对比/点缀/呼吸留白（支持单小节，`end_bar == start_bar` 会自动视为该单小节）
-     - `"horizontal_mirror"` / `"accent_downbeats"` / `"breath_cutout"` / `"polarize_window"`（1–4 小节）/ `"sustain_freeze"`（1–2 小节）
-     `[{"kind": "...", "start_bar": int, "end_bar": int, "beats": 0.75, "lane_subset": "even_polarity"|"odd_polarity"|"outer"|"inner"}]`
+   - `bar_sculpts`: 局部呼应/对比/点缀/呼吸留白/放手接力（支持单小节，`end_bar == start_bar` 会自动视为该单小节）
+     - `"horizontal_mirror"` / `"accent_downbeats"` / `"breath_cutout"` / `"polarize_window"`（1–4 小节）/ `"sustain_freeze"`（1–2 小节）/ `"release_cascade"`（1–4 小节连贯放手接力链）/ `"anchor_counterpoint"`（1–4 小节外侧长按锚点+内侧旋律对位，`anchor_side`: `"left_outer"`|`"right_outer"`|`"alternate"`）
+     `[{"kind": "...", "start_bar": int, "end_bar": int, "beats": 0.75, "lane_subset": "even_polarity"|"odd_polarity"|"outer"|"inner", "anchor_side": "alternate"}]`
    - `beat_overrides`: **最多 12 个独立小节**的高光手绘小设计（每小节独立提交校验，放心创作转折起拍、记忆点乐句、呼应键型！）
      `[{"bar": int, "beat": float, "lane": 0..keys-1, "duration_beats": float, "replace_bar": bool, "note_tag": "说明"}]`
 

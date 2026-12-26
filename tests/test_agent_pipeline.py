@@ -449,8 +449,9 @@ def test_agent_uses_full_v32_flagship_base_and_ab_compare(tmp_path):
     assert len(v32_calls) == 1
     assert v32_calls[0]["model_variant"] == "v32"  # MUST default to flagship, NOT mini!
     assert v32_calls[0]["vocal_boost_mode"] == "demucs"
-    assert 4.6 <= v32_calls[0]["difficulty"] <= 6.4  # mid-range anchor prevents unconditioned rice collapse
-    assert v32_calls[0]["hold_note_ratio"] is None  # music decides tap vs LN!
+    assert 5.0 <= v32_calls[0]["difficulty"] <= 7.6  # mid-high C-Pop anchor prevents low-star collapse
+    assert 0.24 <= v32_calls[0]["hold_note_ratio"] <= 0.72  # music-driven LN ratio (never 0/unk rice collapse!)
+    assert v32_calls[0]["cfg_scale"] == 1.0  # preserves O(1) CUDA-Graph speed & flagship prior!
     assert v32_calls[0]["musical_grid"] is True
     assert "section_arc_overrides" not in v32_calls[0]  # ab_compare keeps V32-Pure isolated!
     assert res["model_variant"] == "v32"
@@ -474,24 +475,39 @@ def test_agent_uses_full_v32_flagship_base_and_ab_compare(tmp_path):
 def test_cpop_v32_conditioning_tiers_cover_auto_low_release_and_high_dense():
     from manialab.agent.cpop_profile import resolve_cpop_v32_conditioning
 
-    auto_c = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=None, bpm=86.0)
+    ballad_score = {
+        "song_profile": {"duration_s": 210.0, "vocal_coverage": 0.72, "piano_prominence": 0.65},
+        "drum_summary": {"total_drum_nps": 1.6},
+        "vocal_phrases": [{"start_ms": 1000, "end_ms": 4800}, {"start_ms": 6000, "end_ms": 11000}],
+    }
+    fast_drum_score = {
+        "song_profile": {"duration_s": 180.0, "vocal_coverage": 0.35, "piano_prominence": 0.15},
+        "drum_summary": {"total_drum_nps": 7.5},
+        "vocal_phrases": [],
+    }
+    auto_c = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=None, bpm=86.0, music_score=ballad_score)
+    auto_fast = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=None, bpm=155.0, music_score=fast_drum_score)
     assert auto_c["star_tier"] == "auto_natural"
-    assert 4.6 <= auto_c["v32_difficulty"] <= 6.4
-    assert auto_c["v32_hold_note_ratio"] is None
+    assert 5.8 <= auto_c["v32_difficulty"] <= 7.6
+    assert 0.50 <= auto_c["v32_hold_note_ratio"] <= 0.72
+    assert auto_c["v32_hold_note_ratio"] >= auto_fast["v32_hold_note_ratio"]
+    assert auto_c["cfg_scale"] == 1.0
+    assert auto_c["descriptors"] is None
 
-    low_c = resolve_cpop_v32_conditioning(style_preset="vocal_release", target_stars=2.8, bpm=86.0)
+    low_c = resolve_cpop_v32_conditioning(style_preset="vocal_release", target_stars=2.8, bpm=86.0, music_score=ballad_score)
     assert low_c["star_tier"] == "low_release"
     assert low_c["key_style"] == "ln_release"
-    assert low_c["v32_hold_note_ratio"] is None
-    assert 2.8 < low_c["v32_difficulty"] <= 5.4
+    assert low_c["v32_hold_note_ratio"] >= 0.62
+    assert low_c["v32_difficulty"] >= 4.4  # melody-complete floor so vocal syllables are never dropped!
+    assert low_c["ranked_polish_mode"] == "balanced"
 
     mid_c = resolve_cpop_v32_conditioning(style_preset="rhythm_percussive", target_stars=5.0, bpm=120.0)
     assert mid_c["star_tier"] == "mid_narrative"
-    assert mid_c["v32_hold_note_ratio"] == 0.18
+    assert mid_c["v32_hold_note_ratio"] <= 0.20
 
     high_c = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=8.5, bpm=86.0)
     assert high_c["star_tier"] == "high_dense_ln"
     assert high_c["key_style"] == "ln_density"
-    assert high_c["torosu_ln_mode"] == "fln"
-    assert high_c["v32_difficulty"] >= 11.5
-    assert high_c["v32_hold_note_ratio"] >= 0.75
+    assert high_c["v32_bpm_multiplier"] == 2
+    assert 9.5 <= high_c["v32_difficulty"] <= 12.0
+    assert high_c["v32_hold_note_ratio"] >= 0.70

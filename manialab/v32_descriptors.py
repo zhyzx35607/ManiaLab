@@ -35,6 +35,12 @@ V32_STYLE_YEAR = 2024
 _KNOWN_DESCRIPTORS = frozenset((
     *KEY_STYLE_DESCRIPTORS.values(),
     "style/mixed rice",
+    "style/vocal",
+    "style/double bpm",
+    "reading/overlaps",
+    "expression/high contrast",
+    "tech/flow",
+    "tech/finger control",
     *DEFAULT_POSITIVE_DESCRIPTORS,
     *OPTIONAL_POSITIVE_DESCRIPTORS,
     *DEFAULT_NEGATIVE_DESCRIPTORS,

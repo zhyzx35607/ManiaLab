@@ -17,9 +17,17 @@ from ..timing import snap_musical_ms
 from .guardrails import enforce_guardrails, evaluate_compiled_chart
 
 
-def _snap_endpoint(value_ms: float, *, bpm: float, offset_ms: float, grid_ms: float, musical_grid: bool) -> float:
+def _snap_endpoint(
+    value_ms: float,
+    *,
+    bpm: float,
+    offset_ms: float,
+    grid_ms: float,
+    musical_grid: bool,
+    quarter_bias_ms: float = 0.0,
+) -> float:
     if musical_grid:
-        return float(snap_musical_ms(value_ms, bpm, offset_ms))
+        return float(snap_musical_ms(value_ms, bpm, offset_ms, quarter_bias_ms=quarter_bias_ms))
     return float(offset_ms + round((value_ms - offset_ms) / grid_ms) * grid_ms)
 
 
@@ -227,7 +235,7 @@ def _apply_leak_fills(
             continue
         snapped_start = max(
             0,
-            int(round(_snap_endpoint(t_val, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid))),
+            int(round(_snap_endpoint(t_val, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid, quarter_bias_ms=10.0))),
         )
         if any(abs(n.start - snapped_start) <= 45 for n in out):
             continue
@@ -347,7 +355,7 @@ def _safe_run_guardrails(
                 if end > limit:
                     snapped_limit = int(round(_snap_floor_endpoint(
                         limit, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid,
-                    ))) if musical_grid else limit
+                    )))
                     if snapped_limit - curr.start < min_ln:
                         end = curr.start
                         stats["downgraded_short_lns"] += 1
@@ -387,8 +395,11 @@ def _apply_motif_link(
     link: dict,
     *,
     keys: int,
+    bpm: float,
     offset_ms: float,
     bar_ms: float,
+    grid_ms: float,
+    musical_grid: bool = False,
 ) -> tuple[list[Note] | None, str]:
     try:
         ss = int(link["source_start_bar"])
@@ -409,8 +420,8 @@ def _apply_motif_link(
     if not (tgt_end <= src_start or tgt_start >= src_end):
         return None, "overlapping_window"
 
-    src_notes = [n for n in notes if src_start <= n.start < src_end]
-    tgt_notes = [n for n in notes if tgt_start <= n.start < tgt_end]
+    src_notes = [n for n in notes if src_start - 0.6 <= n.start < src_end - 0.6]
+    tgt_notes = [n for n in notes if tgt_start - 0.6 <= n.start < tgt_end - 0.6]
     if not src_notes or not tgt_notes:
         return None, "empty_window"
     ratio = len(src_notes) / float(max(1, len(tgt_notes)))
@@ -418,7 +429,7 @@ def _apply_motif_link(
         return None, f"density_mismatch ({ratio:.2f})"
 
     shift = tgt_start - src_start
-    kept = [n for n in notes if not (tgt_start <= n.start < tgt_end)]
+    kept = [n for n in notes if not (tgt_start - 0.6 <= n.start < tgt_end - 0.6)]
     copied = []
     for n in src_notes:
         lane = n.lane
@@ -426,9 +437,29 @@ def _apply_motif_link(
             lane = (keys - 1) - lane
         elif transform == "plane_shift":
             lane = (lane + 1) % keys
+        snapped_s = int(round(_snap_endpoint(
+            n.start + shift,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            grid_ms=grid_ms,
+            musical_grid=musical_grid,
+            quarter_bias_ms=0.0,
+        )))
+        snapped_e = (
+            int(round(_snap_endpoint(
+                n.end + shift,
+                bpm=bpm,
+                offset_ms=offset_ms,
+                grid_ms=grid_ms,
+                musical_grid=musical_grid,
+                quarter_bias_ms=0.0,
+            )))
+            if n.end > n.start
+            else snapped_s
+        )
         copied.append(Note(
-            start=int(round(n.start + shift)),
-            end=int(round(n.end + shift)),
+            start=snapped_s,
+            end=max(snapped_s, snapped_e),
             lane=lane,
             strength=n.strength,
             source=f"surgical_motif:{transform}",
@@ -662,6 +693,108 @@ def _apply_bar_sculpt(
                 res.append(n)
         return res, ""
 
+    if kind == "release_cascade":
+        if eb - sb > 4:
+            return None, "release_cascade_max_4_bars"
+        min_gap = max(75, int(round(beat_ms / 8.0)))
+        min_hold = max(95, int(round(beat_ms * 0.22)))
+        grid_ms = beat_ms / 4.0
+        outside = [n for n in notes if not (w_start <= n.start < w_end)]
+        inside = sorted([n for n in notes if w_start <= n.start < w_end], key=lambda n: (n.start, n.lane, n.end))
+        if len(inside) < 2:
+            return None, "empty_cascade_window"
+        all_lane_starts: dict[int, list[int]] = defaultdict(list)
+        for n in notes:
+            all_lane_starts[n.lane].append(n.start)
+        for l in all_lane_starts:
+            all_lane_starts[l].sort()
+        by_t: dict[int, list[int]] = defaultdict(list)
+        for idx, n in enumerate(inside):
+            by_t[n.start].append(idx)
+        times = sorted(by_t)
+        ends = [n.end for n in inside]
+        for r_i, t in enumerate(times[:-1]):
+            for idx in by_t[t]:
+                n = inside[idx]
+                nxt_same = next((ts for ts in all_lane_starts[n.lane] if ts > n.start), None)
+                cap = (
+                    int(round(_snap_floor_endpoint(nxt_same - min_gap, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)))
+                    if nxt_same is not None
+                    else int(round(w_end))
+                )
+                for hop in (1, 2):
+                    if r_i + hop >= len(times):
+                        continue
+                    t_rel = times[r_i + hop]
+                    if n.start + min_hold <= t_rel <= cap and any(inside[j].lane != n.lane for j in by_t[t_rel]):
+                        ends[idx] = t_rel
+                        break
+        cascaded = [
+            Note(
+                start=n.start, end=max(n.start, ends[i]), lane=n.lane,
+                strength=n.strength, source="surgical_release_cascade",
+                id=n.id, raw="", voice=n.voice,
+            )
+            for i, n in enumerate(inside)
+        ]
+        return outside + cascaded, ""
+
+    if kind == "anchor_counterpoint":
+        if eb - sb > 4:
+            return None, "anchor_counterpoint_max_4_bars"
+        side = str(sculpt.get("anchor_side") or "alternate")
+        if side not in ("left_outer", "right_outer", "alternate"):
+            side = "alternate"
+        min_gap = max(65, int(round(beat_ms / 8.0)))
+        grid_ms = beat_ms / 4.0
+        outside = [n for n in notes if not (w_start <= n.start < w_end)]
+        inside = sorted([n for n in notes if w_start <= n.start < w_end], key=lambda n: (n.start, n.lane, n.end))
+        if not inside:
+            return None, "empty_anchor_window"
+        remapped: list[Note] = []
+        for b_cur in range(sb, eb):
+            b0 = offset_ms + b_cur * bar_ms
+            b1 = b0 + bar_ms
+            b_notes = [n for n in inside if b0 <= n.start < b1]
+            if not b_notes:
+                continue
+            anc_lane = (
+                0 if side == "left_outer"
+                else (keys - 1) if side == "right_outer"
+                else (0 if (b_cur - sb) % 2 == 0 else (keys - 1))
+            )
+            # Check downstream note after b1 in anc_lane
+            nxt_after = min((n.start for n in notes if n.lane == anc_lane and n.start >= b1), default=None)
+            anc_start = b_notes[0].start
+            raw_anc_end = min(b1 - min_gap, (nxt_after - min_gap) if nxt_after is not None else (b1 - min_gap))
+            anc_end = int(round(_snap_floor_endpoint(raw_anc_end, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)))
+            if anc_end - anc_start < max(120, int(round(beat_ms * 0.5))):
+                remapped.extend(b_notes)
+                continue
+            remapped.append(Note(start=anc_start, end=anc_end, lane=anc_lane, strength=1.0, source="surgical_anchor"))
+            by_t_bar: dict[int, list[Note]] = defaultdict(list)
+            for n in b_notes:
+                by_t_bar[n.start].append(n)
+            inner_pool = [l for l in range(keys) if l != anc_lane]
+            for idx_n, (t_s, row) in enumerate(sorted(by_t_bar.items())):
+                used_now = {anc_lane} if t_s <= anc_end + min_gap else set()
+                for item_i, n in enumerate(row):
+                    if t_s == anc_start and item_i == 0 and len(row) == 1:
+                        continue  # first note became the outer anchor!
+                    lane = n.lane
+                    if lane in used_now:
+                        free = [l for l in inner_pool if l not in used_now]
+                        if not free:
+                            continue
+                        lane = min(free, key=lambda l: (abs(l - n.lane), (l + idx_n) % keys))
+                    used_now.add(lane)
+                    remapped.append(Note(
+                        start=n.start, end=n.end, lane=lane,
+                        strength=n.strength, source="surgical_counterpoint",
+                        id=n.id, raw="", voice=n.voice,
+                    ))
+        return outside + remapped, ""
+
     return None, f"unknown_sculpt:{kind}"
 
 
@@ -833,7 +966,16 @@ def apply_surgical_edits(
         if not isinstance(link, dict):
             continue
         label = f"S:{link.get('source_start_bar')}-{link.get('source_end_bar')}->T:{link.get('target_start_bar')}({link.get('transform', 'exact')})"
-        proposed, err = _apply_motif_link(current, link, keys=keys, offset_ms=offset_ms, bar_ms=bar_ms)
+        proposed, err = _apply_motif_link(
+            current,
+            link,
+            keys=keys,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            bar_ms=bar_ms,
+            grid_ms=beat_ms / max(1, int(division)),
+            musical_grid=musical_grid,
+        )
         ts = offset_ms + int(link["target_start_bar"]) * bar_ms if "target_start_bar" in link and isinstance(link.get("target_start_bar"), (int, float)) else None
         _try_commit("motif_link", label, proposed, err, timestamp_ms=ts)
 

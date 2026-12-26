@@ -282,6 +282,7 @@ def _candidate_osu_content(projects, resources, project_id, state, variant, *, e
             variant["division"]
             if variant["mode"] in ("audio", "sculptural") and native_timing_points is None else None
         ),
+        musical_grid=bool(variant.get("musical_grid", False)),
         version=version,
         creator=metadata.get("creator") if isinstance(metadata.get("creator"), str) else "ManiaLab",
         track_metadata=track_metadata,

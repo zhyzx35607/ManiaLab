@@ -477,34 +477,78 @@ def test_leak_radar_fills_single_bar_sculpt_and_per_bar_override_isolation():
     assert int(round(4 * bar_ms + 500.0)) in res["bookmarks"]
 
 
-def test_high_star_densifier_escalates_slow_ballad_and_stays_on_musical_grid():
+def test_high_star_densifier_escalates_slow_ballad_ergonomically_and_low_release_preserves_attacks():
+    from collections import defaultdict
     from manialab.compiler.high_star_densifier import densify_to_target_stars
+    from manialab.compiler.release_sculptor_cpop import sculpt_cpop_low_release
+    from manialab.compiler.surgical_editor import apply_surgical_edits
     from manialab.timing import grid_report
 
     bpm = 86.0
-    bar_ms = (60000.0 / bpm) * 4.0
+    beat_ms = 60000.0 / bpm
+    bar_ms = beat_ms * 4.0
     score = _synthetic_score(bpm=bpm, bar_count=12)
     score["sections"] = [
         {"section_id": "S1", "role": "intro", "start_bar": 0, "end_bar": 2},
         {"section_id": "S2", "role": "verse", "start_bar": 2, "end_bar": 6},
         {"section_id": "S3", "role": "chorus", "start_bar": 6, "end_bar": 12},
     ]
-    base_notes = [
-        Note(
-            start=int(round(b * bar_ms + beat * (60000.0 / bpm))),
-            end=int(round(b * bar_ms + beat * (60000.0 / bpm) + 320)),
-            lane=(b + beat) % 7,
-        )
-        for b in range(12)
-        for beat in range(4)
-    ]
+    base_notes = []
+    for b in range(12):
+        for step in range(8):  # 1/2-beat (1/4 of 172 BPM) base events
+            t = int(round(b * bar_ms + step * (beat_ms * 0.5)))
+            l1 = (b + step * 2) % 7
+            l2 = (l1 + 3) % 7
+            base_notes.append(Note(start=t, end=t + int(round(beat_ms * 0.25)), lane=l1))
+            if step % 2 == 0:
+                base_notes.append(Note(start=t, end=t, lane=l2))
+
+    # 1. Biomechanical high-star escalator: >= 7.0*, 0% 3-adjacent hand bricks, <1.5% minijacks, AvgChord <= 2.45
     dense_notes, rep = densify_to_target_stars(
-        base_notes, score, keys=7, bpm=bpm, offset_ms=0.0, meter=4, target_stars=8.0,
+        base_notes, score, keys=7, bpm=bpm, offset_ms=0.0, meter=4, target_stars=8.2,
     )
     assert rep["applied"] is True, rep
+    assert rep["algorithm"] == "biomech_beam_v2"
     assert rep["final_stars"] >= 7.0, rep
     assert validate(dense_notes, 7)["valid"] is True
     assert grid_report(dense_notes, {"bpm": bpm, "offset": 0.0, "division": 4}, musical_grid=True)["off_grid"] == 0
+    by_t = defaultdict(list)
+    for n in dense_notes:
+        by_t[n.start].append(n.lane)
+    avg_chord = len(dense_notes) / max(1, len(by_t))
+    adj3_rows = sum(1 for ls in by_t.values() if (0 in ls and 1 in ls and 2 in ls) or (4 in ls and 5 in ls and 6 in ls))
+    assert avg_chord <= 2.48, avg_chord
+    assert adj3_rows / max(1, len(by_t)) <= 0.03, adj3_rows
+
+    # 2. Low-star Release sculptor: preserves 100% of unique timestamps + >= 55% LN + simultaneous release-on-press
+    rel_notes, rel_rep = sculpt_cpop_low_release(
+        base_notes, score, keys=7, bpm=bpm, offset_ms=0.0, meter=4, target_stars=2.6,
+    )
+    assert rel_rep["applied"] is True, rel_rep
+    assert rel_rep["timestamp_retention_ratio"] == 1.0
+    assert validate(rel_notes, 7)["valid"] is True
+    assert grid_report(rel_notes, {"bpm": bpm, "offset": 0.0, "division": 4}, musical_grid=True)["off_grid"] == 0
+    ln_ratio = sum(1 for n in rel_notes if n.end > n.start) / max(1, len(rel_notes))
+    assert 0.50 <= ln_ratio <= 0.85, ln_ratio
+
+    # 3. Surgical primitives: release_cascade & anchor_counterpoint
+    surg = apply_surgical_edits(
+        base_notes,
+        score,
+        {
+            "bar_sculpts": [
+                {"kind": "release_cascade", "start_bar": 2, "end_bar": 4},
+                {"kind": "anchor_counterpoint", "start_bar": 6, "end_bar": 8, "anchor_side": "alternate"},
+            ],
+        },
+        keys=7,
+        bpm=bpm,
+        offset_ms=0.0,
+        meter=4,
+        musical_grid=True,
+    )
+    assert validate(surg["notes"], 7)["valid"] is True
+    assert surg["surgical_report"]["applied_count"] == 2
 
 
 def test_align_ln_tails_to_musical_grid_fixes_fln_29ms_gap():

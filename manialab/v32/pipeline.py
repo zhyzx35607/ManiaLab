@@ -762,6 +762,7 @@ def _materialize_target_keyset(
         output_text,
         division=tempo["division"],
         allow_fl_n=options["torosu_ln_mode"] == "fln",
+        musical_grid=bool(options.get("musical_grid", False)),
     )
     minimum_ln_gap_report["short_long_buckets_preserved"] = (
         True
@@ -1094,6 +1095,9 @@ def build_v32_operation(
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
 
+        bpm_mult = int(options.get("v32_bpm_multiplier", 1) or 1)
+        infer_tempo = {**tempo, "bpm": float(tempo["bpm"]) * bpm_mult} if bpm_mult > 1 else tempo
+
         template = resources / "vendor" / "mapperatorinator" / "template.osu"
         placeholder_time = max(0, round(tempo["offset"]))
         song_duration_ms = max(placeholder_time, round(len(decoded_samples) * 1000 / 22050))
@@ -1116,6 +1120,30 @@ def build_v32_operation(
         reference = _format_sections(reference_parts)
         reference_path = run_path / "timing-context.osu"
         reference_path.write_text(reference, encoding="utf-8")
+
+        if bpm_mult > 1:
+            infer_ref = export_osu(
+                [Note(song_duration_ms, song_duration_ms, 0, id="timing-context-placeholder")],
+                model_keys,
+                template,
+                title=state.get("title", "Untitled"),
+                artist=state.get("artist", "Unknown"),
+                audio=preview.name,
+                bpm=infer_tempo["bpm"],
+                offset=tempo["offset"],
+                meter=tempo.get("meter", 4),
+                version=f"V32 timing context {model_keys}K x{bpm_mult}",
+            )
+            infer_ref_parts = sections(infer_ref)
+            infer_ref_parts["Editor"] = _set_field(
+                infer_ref_parts.get("Editor", []), "BeatDivisor", str(tempo["division"]),
+            )
+            infer_ref = _format_sections(infer_ref_parts)
+            infer_reference_path = run_path / f"timing-context-x{bpm_mult}.osu"
+            infer_reference_path.write_text(infer_ref, encoding="utf-8")
+        else:
+            infer_ref_parts = reference_parts
+            infer_reference_path = reference_path
 
         progress(2, "准备 V32 人声凸显喂耳音频")
         vocal_boost = deps.prepare_vocal_boost(
@@ -1160,6 +1188,10 @@ def build_v32_operation(
                 vocal_boost_mode=options["vocal_boost_mode"],
                 key_style=options.get("key_style", "auto"),
                 descriptors=options.get("descriptors"),
+                negative_descriptors=options.get("negative_descriptors"),
+                cfg_scale=options.get("cfg_scale", 1.0),
+                timeshift_bias=options.get("timeshift_bias", 0.4),
+                v32_bpm_multiplier=bpm_mult,
                 musical_grid=bool(options.get("musical_grid", False)),
                 torosu_ln_mode=options.get("torosu_ln_mode", "keep"),
             )
@@ -1183,12 +1215,12 @@ def build_v32_operation(
                 strategy=strategy,
                 auto_timing_fallback=auto_timing_fallback,
                 local_timing=local_timing,
-                tempo=tempo,
+                tempo=infer_tempo,
                 duration_ms=duration_ms,
                 decoded_samples=decoded_samples,
                 vocal_boost=vocal_boost,
-                reference_path=reference_path,
-                reference_parts=reference_parts,
+                reference_path=infer_reference_path,
+                reference_parts=infer_ref_parts,
                 work=work,
                 run_path=run_path,
                 run=run,
@@ -1294,6 +1326,7 @@ def build_v32_operation(
             snapped, pretrim_handover["minimum_ln_gap"] = enforce_minimum_ln_gap(
                 snapped, division=tempo["division"],
                 allow_fl_n=options["torosu_ln_mode"] == "fln",
+                musical_grid=bool(options.get("musical_grid", False)),
             )
         else:
             pretrim_handover["minimum_ln_gap"] = native_gap_report
@@ -1564,6 +1597,7 @@ def build_v32_operation(
             "audio_shift_ms": tempo["audio_shift_ms"],
             "timing_revision": 3,
             "timing_confirmed": timing_confirmed,
+            "musical_grid": bool(options["musical_grid"]),
             "native_timing_points": list(native_timing_points),
             "created": time.time(),
             "elapsed_seconds": inference.get("elapsed_seconds", 0.0),

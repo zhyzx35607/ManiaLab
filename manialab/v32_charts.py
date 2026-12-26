@@ -526,6 +526,7 @@ def enforce_minimum_ln_gap(
     allow_fl_n: bool = False,
     minimum_gap_floor_ms: int = 75,
     minimum_hold_floor_ms: int = 90,
+    musical_grid: bool = False,
 ) -> tuple[str, dict]:
     """Guarantee a playable release gap before each same-lane next object.
 
@@ -573,8 +574,9 @@ def enforce_minimum_ln_gap(
 
     def local_limits(time_ms: int) -> tuple[int, float, float]:
         offset, beat_length = local_redline(time_ms)
+        gap_div = 8 if musical_grid else 4
         return (
-            max(round(beat_length / 4), minimum_gap_floor_ms),
+            max(round(beat_length / gap_div), minimum_gap_floor_ms),
             offset,
             beat_length,
         )
@@ -611,14 +613,28 @@ def enforce_minimum_ln_gap(
 
             target_end = next_note.start - min_gap_ms
             grid_offset, beat_length = local_redline(target_end)
-            tick_ms = beat_length / division
-            grid_index = math.floor((target_end - grid_offset) / tick_ms + 1e-9)
-            new_end = round(grid_index * tick_ms + grid_offset)
-            if new_end > target_end:
-                grid_index -= 1
+            if musical_grid:
+                from .timing import MUSICAL_BEAT_FRACTIONS
+
+                beats_rel = (target_end - grid_offset) / beat_length
+                base_b = math.floor(beats_rel)
+                best_cand = None
+                for b_i in (base_b - 1, base_b, base_b + 1):
+                    for frac in MUSICAL_BEAT_FRACTIONS:
+                        cand_ms = round(grid_offset + (b_i + frac) * beat_length)
+                        if cand_ms <= target_end and (best_cand is None or cand_ms > best_cand):
+                            best_cand = cand_ms
+                new_end = best_cand if best_cand is not None else target_end
+            else:
+                tick_ms = beat_length / division
+                grid_index = math.floor((target_end - grid_offset) / tick_ms + 1e-9)
                 new_end = round(grid_index * tick_ms + grid_offset)
+                if new_end > target_end:
+                    grid_index -= 1
+                    new_end = round(grid_index * tick_ms + grid_offset)
             _, _, hold_beat_length = local_limits(note.start)
-            min_hold_ms = max(round(hold_beat_length / 4), minimum_hold_floor_ms)
+            hold_div = 8 if musical_grid else 4
+            min_hold_ms = max(round(hold_beat_length / hold_div), minimum_hold_floor_ms)
 
             fields = note.raw.split(",")
             kind = int(fields[3])

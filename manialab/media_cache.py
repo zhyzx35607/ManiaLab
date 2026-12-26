@@ -101,6 +101,10 @@ def v32_skeleton_key(
     vocal_boost_mode: str,
     key_style: str = "auto",
     descriptors: tuple[str, ...] | list[str] | None = None,
+    negative_descriptors: tuple[str, ...] | list[str] | None = None,
+    cfg_scale: float = 1.0,
+    timeshift_bias: float = 0.4,
+    v32_bpm_multiplier: int = 1,
     musical_grid: bool = False,
     torosu_ln_mode: str = "keep",
 ) -> str:
@@ -120,6 +124,14 @@ def v32_skeleton_key(
         payload["key_style"] = str(key_style)
     if descriptors:
         payload["descriptors"] = list(descriptors)
+    if negative_descriptors:
+        payload["negative_descriptors"] = list(negative_descriptors)
+    if not abs(float(cfg_scale) - 1.0) < 1e-6:
+        payload["cfg_scale"] = round(float(cfg_scale), 2)
+    if not abs(float(timeshift_bias) - 0.4) < 1e-6:
+        payload["timeshift_bias"] = round(float(timeshift_bias), 2)
+    if int(v32_bpm_multiplier) != 1:
+        payload["v32_bpm_multiplier"] = int(v32_bpm_multiplier)
     if musical_grid:
         payload["musical_grid"] = True
     if torosu_ln_mode and torosu_ln_mode != "keep":
