@@ -26,8 +26,62 @@ from .timing_fitting import (
 )
 
 DIVISIONS = (3, 4, 6, 8, 12, 16, 48)
+# Exact union of {k/8 : 0..7} and {k/12 : 0..11} in [0, 1):
+# covers 1/1, 1/2, 1/3, 1/4, 1/6, 1/8, 1/12 while excluding 1/5, 1/7, 1/9, 1/24.
+MUSICAL_BEAT_FRACTIONS = tuple(sorted({k / 8.0 for k in range(8)} | {k / 12.0 for k in range(12)}))
 TEMPO_AMBIGUITY_METER_SUPPORT_MARGIN = .2
 PRECISE_BPM_DEDUP_TOLERANCE = .001
+
+
+def _fraction_tie_bias_ms(frac: float) -> float:
+    if abs(frac * 4.0 - round(frac * 4.0)) < 1e-9:
+        return 0.0
+    if abs(frac * 8.0 - round(frac * 8.0)) < 1e-9 or abs(frac * 6.0 - round(frac * 6.0)) < 1e-9:
+        return 1.0
+    return 2.0
+
+
+def snap_musical_ms(
+    time_ms: float,
+    bpm: float,
+    offset_ms: float,
+    *,
+    quarter_bias_ms: float = 10.0,
+) -> int:
+    """Snap a timestamp to {1/4, 1/8, 1/3, 1/6, 1/12} with preference for 1/4."""
+    beat_ms = 60000.0 / max(10.0, float(bpm))
+    beats = (float(time_ms) - float(offset_ms)) / beat_ms
+    q_ms = float(offset_ms) + (round(beats * 4.0) / 4.0) * beat_ms
+    if q_ms >= -0.5 and abs(float(time_ms) - q_ms) <= quarter_bias_ms:
+        return max(0, int(round(q_ms)))
+    base_beat = math.floor(beats)
+    best_ms = max(0.0, q_ms)
+    best_score = float("inf")
+    for b in (base_beat - 1, base_beat, base_beat + 1):
+        for frac in MUSICAL_BEAT_FRACTIONS:
+            cand_ms = float(offset_ms) + (b + frac) * beat_ms
+            if cand_ms < -0.5:
+                continue
+            score = abs(float(time_ms) - cand_ms) + _fraction_tie_bias_ms(frac)
+            if score < best_score:
+                best_score = score
+                best_ms = cand_ms
+    return max(0, int(round(best_ms)))
+
+
+def musical_grid_error_ms(time_ms: float, beat_length: float, offset_ms: float) -> float:
+    """Minimum distance (ms) from time_ms to any exact tick in MUSICAL_BEAT_FRACTIONS."""
+    beat_ms = float(beat_length)
+    beats = (float(time_ms) - float(offset_ms)) / beat_ms
+    base_beat = math.floor(beats)
+    best = float("inf")
+    for b in (base_beat, base_beat + 1):
+        for frac in MUSICAL_BEAT_FRACTIONS:
+            cand = float(offset_ms) + (b + frac) * beat_ms
+            err = abs(float(time_ms) - cand)
+            if err < best:
+                best = err
+    return best
 
 
 def chart_clock_notes(notes, audio_shift_ms=0):
@@ -399,20 +453,27 @@ def estimate_timing(attacks, duration, beats_ms=None):
             "meter_model_used": use_meter}
 
 
-def grid_report(notes, tempo, *, timing_points=None):
+def grid_report(notes, tempo, *, timing_points=None, musical_grid: bool = False):
     """Check every exported endpoint, allowing only integer-ms serialization.
 
     When native timing points are supplied, each endpoint is measured against
     the active original red line. Inherited points such as Kiai are ignored.
+    When ``musical_grid=True``, endpoints are checked against the authentic
+    musical subdivision union ``{1/4, 1/8, 1/3, 1/6, 1/12}``.
     """
     division = tempo.get("division", 4)
     if type(division) is not int or division not in DIVISIONS:
         raise ValueError("拍格檢查需要有效的项目拍格细分")
     times = [t for n in notes for t in ([n.start, n.end] if n.hold else [n.start])]
     if timing_points is None:
-        tick = 60000 / tempo["bpm"] / division
-        errors = [abs((t - tempo["offset"] + tick / 2) % tick - tick / 2)
-                  for t in times]
+        beat_length = 60000 / tempo["bpm"]
+        tick = beat_length / division
+        errors = [
+            musical_grid_error_ms(t, beat_length, tempo["offset"])
+            if musical_grid
+            else abs((t - tempo["offset"] + tick / 2) % tick - tick / 2)
+            for t in times
+        ]
         source = "single_clock"
         redline_count = 1
     else:
@@ -436,13 +497,20 @@ def grid_report(notes, tempo, *, timing_points=None):
         errors = []
         for time in times:
             offset = offsets[max(0, bisect_right(offsets, time) - 1)]
-            tick = redlines[offset] / division
-            errors.append(abs((time - offset + tick / 2) % tick - tick / 2))
+            beat_length = redlines[offset]
+            if musical_grid:
+                errors.append(musical_grid_error_ms(time, beat_length, offset))
+            else:
+                tick = beat_length / division
+                errors.append(abs((time - offset + tick / 2) % tick - tick / 2))
         source = "native_redlines"
         redline_count = len(offsets)
-    return dict(endpoints=len(times), off_grid=sum(e > .501 for e in errors),
-                max_error_ms=round(max(errors, default=0), 4), tolerance_ms=.501,
-                division=division, timing_source=source, redline_count=redline_count)
+    result = dict(endpoints=len(times), off_grid=sum(e > .501 for e in errors),
+                  max_error_ms=round(max(errors, default=0), 4), tolerance_ms=.501,
+                  division=division, timing_source=source, redline_count=redline_count)
+    if musical_grid:
+        result["musical_grid"] = True
+    return result
 
 
 def align_candidates(notes, tempo, enabled=True, tolerance=30, confirmed=False):

@@ -815,6 +815,52 @@ def test_generation_options_are_validated(tmp_path, options, message):
         V32Engine.validate_options(**values)
 
 
+def test_validate_and_build_command_allow_null_difficulty_and_hold_note_ratio(tmp_path):
+    from manialab.media_cache import v32_skeleton_key
+
+    validated = V32Engine.validate_options(
+        model_variant="v32",
+        generation_strategy="7k_to_torosu",
+        torosu_density="none",
+        difficulty=None,
+        hold_note_ratio=None,
+        keys=7,
+    )
+    assert validated["difficulty"] is None
+    assert validated["hold_note_ratio"] is None
+
+    engine = V32Engine(
+        tmp_path / "data",
+        tmp_path / "resources",
+        mapper_repo=tmp_path / "mapper",
+        python=tmp_path / "python.exe",
+    )
+    command = engine.build_command(
+        model_variant="v32",
+        audio_path=tmp_path / "song.wav",
+        reference_chart=tmp_path / "timing.osu",
+        output_dir=tmp_path / "output",
+        keycount=7,
+        difficulty=None,
+        hold_note_ratio=None,
+        device_plan=DevicePlan("cpu", "CPU", None, "fp32", False, 1, 6),
+    )
+    assert "difficulty=null" in command
+    assert "hold_note_ratio=null" in command
+
+    k_none = v32_skeleton_key(
+        model_variant="v32", model_keys=7, bpm=86.0, offset_ms=0.0, division=4,
+        timing_source="local_timing", difficulty=None, hold_note_ratio=None,
+        vocal_boost_mode="demucs", musical_grid=True,
+    )
+    k_num = v32_skeleton_key(
+        model_variant="v32", model_keys=7, bpm=86.0, offset_ms=0.0, division=4,
+        timing_source="local_timing", difficulty=5.5, hold_note_ratio=0.42,
+        vocal_boost_mode="demucs", musical_grid=False,
+    )
+    assert k_none != k_num
+
+
 def test_lora_path_requires_native_adapter_files(tmp_path):
     lora = tmp_path / "lora"
     lora.mkdir()

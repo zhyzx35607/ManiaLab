@@ -30,6 +30,7 @@ from ..compiler.ascii_render import render_key_moments_ascii
 from ..compiler.compiler import compile_chart
 from ..compiler.default_blueprint import build_adaptive_blueprint
 from ..compiler.guardrails import evaluate_compiled_chart
+from ..compiler.high_star_densifier import densify_to_target_stars
 from ..domain import Note, export_osu, parse_osu
 from ..fast_timing import analyze_fast_timing
 from ..mapper_metadata import effective_metadata
@@ -38,8 +39,10 @@ from ..presets import DEFAULT_PRESET, canonical_preset_id
 from ..semantic_score import analyze_or_load_music_score
 from ..settings_routes import preferred_stem_engine
 from ..stem_engine import TARGET_SR
+from ..v32_descriptors import KEY_STYLE_DESCRIPTORS
 from .analyst import analyze_song_concept
 from .choreographer import choreograph_blueprint
+from .cpop_profile import resolve_cpop_v32_conditioning
 from .critic import critique_and_refine
 from .llm_client import OpenAICompatibleClient, load_llm_config, scrub_secret
 from .surgical_director import direct_surgical_polish, plan_v32_section_arc
@@ -208,7 +211,14 @@ def _run_flagship_v32_path(
     t_start: float,
 ) -> dict:
     """Execute full-strength 2.0 V32 flagship base + optional surgical Agent polish."""
-    target_diff = float(difficulty if difficulty is not None else 5.5)
+    target_diff = float(difficulty) if difficulty is not None else None
+    cpop_cond = resolve_cpop_v32_conditioning(
+        style_preset=style_id,
+        target_stars=target_diff,
+        bpm=float(tempo["bpm"]),
+        keys=sorted_keysets[0],
+        director_prompt=director_prompt,
+    )
     base_meta = effective_metadata(state)
     ov_meta = metadata_override if isinstance(metadata_override, dict) else {}
     title_str = str(ov_meta.get("TitleUnicode") or base_meta.get("TitleUnicode") or state.get("title") or "Untitled")
@@ -254,7 +264,10 @@ def _run_flagship_v32_path(
         "model_variant": model_variant,
         "keys": sorted_keysets[0],
         "keysets": sorted_keysets,
-        "difficulty": target_diff,
+        "difficulty": cpop_cond["v32_difficulty"],
+        "hold_note_ratio": cpop_cond["v32_hold_note_ratio"],
+        "torosu_ln_mode": cpop_cond["torosu_ln_mode"],
+        "musical_grid": True,
         "bpm": tempo["bpm"],
         "offset": tempo["offset"],
         "division": tempo["division"],
@@ -264,9 +277,15 @@ def _run_flagship_v32_path(
         "timing_confirmed": True,
         "metadata": {"creator": creator_str, "version_suffix": base_suffix},
     }
+    desc_list = list(cpop_cond["descriptors"]) if cpop_cond.get("descriptors") is not None else []
+    if not desc_list and cpop_cond.get("key_style") in KEY_STYLE_DESCRIPTORS:
+        desc_list = [KEY_STYLE_DESCRIPTORS[cpop_cond["key_style"]]]
+    if desc_list:
+        v32_payload["descriptors"] = desc_list
     if variation_seed > 0:
         v32_payload["variation_seed"] = variation_seed
-    if arc_overrides:
+    # Keep ab_compare strictly isolated so V32-Pure is never altered by LLM arc overrides.
+    if arc_overrides and generation_mode == "v32_agent":
         v32_payload["section_arc_overrides"] = arc_overrides
 
     tmp_state = copy.deepcopy(state)
@@ -305,6 +324,27 @@ def _run_flagship_v32_path(
         base_offset = float(base_var.get("offset") or tempo["offset"])
         base_meter = int(base_var.get("meter") or tempo["meter"])
         base_div = int(base_var.get("division") or tempo["division"])
+        densifier_report: dict | None = None
+        if cpop_cond["star_tier"] == "high_dense_ln":
+            p_low = str(director_prompt or "").lower()
+            wants_rice = any(k in p_low for k in ("纯米", "纯点", "不要长条", "全米", "rice only"))
+            wants_inv = any(k in p_low for k in ("反键", "inverse", "全反"))
+            eff_target_sr = float(target_diff if target_diff is not None else 8.0)
+            base_notes, densifier_report = densify_to_target_stars(
+                base_notes,
+                music_score,
+                keys=target_keys,
+                bpm=base_bpm,
+                offset_ms=base_offset,
+                meter=base_meter,
+                target_stars=eff_target_sr,
+                wants_rice=wants_rice,
+                wants_inverse=wants_inv,
+                template_path=tpl,
+            )
+            base_var = copy.deepcopy(base_var)
+            base_var["notes"] = [n.data() for n in base_notes]
+            base_var["event_count"] = len(base_notes)
 
         # Measure real metrics of flagship V32 base chart.
         base_osu = export_osu(
@@ -346,6 +386,7 @@ def _run_flagship_v32_path(
                 "skeleton_cached": skel_cached,
                 "skeleton_note_count": note_count,
                 "skeleton_fallback_reason": None,
+                "cpop_conditioning": dict(cpop_cond),
             }
 
         # Emit pure V32 flagship candidate for ``v32_pure`` and ``ab_compare``.
@@ -362,6 +403,8 @@ def _run_flagship_v32_path(
             pure_rep = dict(pure_cand.get("report") or {})
             pure_rep["metrics"] = base_metrics
             pure_rep["provenance"] = _make_provenance("v32_pure", note_count=len(base_notes))
+            if densifier_report is not None:
+                pure_rep["high_star_densifier"] = densifier_report
             pure_rep["ascii_preview"] = base_ascii
             pure_rep["agent"] = {
                 "mode": "v32_pure",
@@ -394,6 +437,7 @@ def _run_flagship_v32_path(
             effective_client = client if llm_error is None else None
             cb_progress(86, f"Stage 2/3 非破坏性手术刀精修 · {target_keys}K")
             try:
+                use_musical_grid = bool(base_var.get("native_timing_points"))
                 polished = direct_surgical_polish(
                     base_notes,
                     music_score,
@@ -414,6 +458,8 @@ def _run_flagship_v32_path(
                     target_stars=target_diff,
                     director_prompt=director_prompt,
                     variation_seed=variation_seed,
+                    musical_grid=use_musical_grid,
+                    star_tier=cpop_cond["star_tier"],
                 )
                 fallback_reason = llm_error
             except Exception as err:
@@ -438,6 +484,8 @@ def _run_flagship_v32_path(
                     target_stars=target_diff,
                     director_prompt=director_prompt,
                     variation_seed=variation_seed,
+                    musical_grid=bool(base_var.get("native_timing_points")),
+                    star_tier=cpop_cond["star_tier"],
                 )
                 effective_client = None
 
@@ -467,13 +515,16 @@ def _run_flagship_v32_path(
                 "critic_rounds": polished["critic_rounds"],
                 "approved": polished["approved"],
                 "token_usage": dict(effective_client.usage_totals) if effective_client is not None else None,
-                "arc_overrides_count": len(arc_overrides),
+                "arc_overrides_count": len(arc_overrides) if generation_mode == "v32_agent" else 0,
+                "cpop_conditioning": dict(cpop_cond),
             }
             agent_rep = dict(agent_cand.get("report") or {})
             agent_rep["metrics"] = edited["metrics"]
             agent_rep["guardrails"] = edited["guardrail_report"]
             agent_rep["compile_ms"] = edited["compile_ms"]
             agent_rep["surgical_report"] = edited["surgical_report"]
+            if densifier_report is not None:
+                agent_rep["high_star_densifier"] = densifier_report
             agent_rep["director_concept"] = concept
             agent_rep["provenance"] = _make_provenance(generation_mode, note_count=len(base_notes))
             agent_rep["ascii_preview"] = polished["ascii_preview"]

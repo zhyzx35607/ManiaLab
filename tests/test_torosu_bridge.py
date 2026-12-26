@@ -403,6 +403,26 @@ def test_ln_shape_preserves_lanes_and_non_ln_fields_but_allows_endpoint_changes(
         torosu_bridge.ln_shape_osu_text(_chart(), "keep")
 
 
+def test_ln_shape_tolerates_unused_addition_set_normalization(monkeypatch):
+    src = (
+        "osu file format v14\n\n[General]\nMode:3\n\n[Difficulty]\nCircleSize:7\n\n"
+        "[TimingPoints]\n0,500,4,2,0,100,1,0\n\n[HitObjects]\n"
+        "36,192,1000,1,0,1:1:-1:30:\n"
+    )
+    fln_out = src.replace("1000,1,0,1:1:-1:30:", "1000,128,0,1500:1:0:-1:30:")
+    monkeypatch.setattr(torosu_bridge, "_run_with_input", lambda *_a, **_kw: fln_out)
+    shaped = torosu_bridge.ln_shape_osu_text(src, "fln")
+    notes = parse_osu(shaped)["notes"]
+    assert len(notes) == 1 and notes[0].hold and notes[0].end == 1500
+
+    src_zero = src.replace("1:1:-1:30:", "0:0:0:0:")
+    fln_mat = src_zero.replace("1000,1,0,0:0:0:0:", "1000,128,0,1500:2:0:0:70:")
+    monkeypatch.setattr(torosu_bridge, "_run_with_input", lambda *_a, **_kw: fln_mat)
+    shaped2 = torosu_bridge.ln_shape_osu_text(src_zero, "fln")
+    notes2 = parse_osu(shaped2)["notes"]
+    assert len(notes2) == 1 and notes2[0].hold and notes2[0].end == 1500
+
+
 def test_cli_cancellation_terminates_and_reaps_child_process(monkeypatch):
     monkeypatch.setattr(torosu_bridge, "_cli_path", lambda: __import__("pathlib").Path(sys.executable))
     started = time.monotonic()

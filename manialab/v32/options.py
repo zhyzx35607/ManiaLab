@@ -29,6 +29,10 @@ _ALLOWED_PAYLOAD = {
     "difficulty",
     "cfg_scale",
     "hold_note_ratio",
+    "descriptors",
+    "negative_descriptors",
+    "negative_filters_enabled",
+    "musical_grid",
     "timeshift_bias",
     "vocal_boost_mode",
     "vocal_gap_fill",
@@ -132,8 +136,22 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
             generation_strategy = "native"
     if not isinstance(torosu_density, str):
         raise ValueError("Torosu 密度无效")
-    difficulty = payload.get("difficulty", base["difficulty"])
-    hold_note_ratio = payload.get("hold_note_ratio", base["hold_note_ratio"])
+    if "difficulty" in payload and payload["difficulty"] is None:
+        difficulty = None
+    else:
+        difficulty = payload.get("difficulty", base["difficulty"])
+    if "hold_note_ratio" in payload and payload["hold_note_ratio"] is None:
+        hold_note_ratio = None
+    else:
+        hold_note_ratio = payload.get("hold_note_ratio", base["hold_note_ratio"])
+    raw_descriptors = payload.get("descriptors") if "descriptors" in payload else None
+    raw_neg_descriptors = payload.get("negative_descriptors") if "negative_descriptors" in payload else None
+    negative_filters_enabled = payload.get("negative_filters_enabled", False)
+    if type(negative_filters_enabled) is not bool:
+        raise ValueError("negative_filters_enabled 必须为布尔值")
+    musical_grid = payload.get("musical_grid", False)
+    if type(musical_grid) is not bool:
+        raise ValueError("musical_grid 必须为布尔值")
     leak_radar = payload.get("leak_radar", False)
     if type(leak_radar) is not bool:
         raise ValueError("疑似漏音书签雷达选项必须为布尔值")
@@ -170,9 +188,10 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
         torosu_keep_jacks=torosu_keep_jacks,
         torosu_ln_mode=torosu_ln_mode,
         preset=preset_id,
-        descriptors=base["descriptors"],
-        negative_descriptors=base["negative_descriptors"],
+        descriptors=raw_descriptors if "descriptors" in payload else base["descriptors"],
+        negative_descriptors=raw_neg_descriptors if "negative_descriptors" in payload else base["negative_descriptors"],
         year=base["year"],
+        negative_filters_enabled=negative_filters_enabled,
         timing_source="manual" if timing_source == "local_timing" else timing_source,
         timeshift_bias=timeshift_bias,
     )
@@ -215,6 +234,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
     options["ranked_polish_mode"] = ranked_polish_mode
     options["pattern_composer_mode"] = pattern_composer_mode
     options["auto_kiai"] = auto_kiai
+    options["musical_grid"] = musical_grid
     raw_arc = payload.get("section_arc_overrides")
     cleaned_arc = []
     if isinstance(raw_arc, list):
@@ -224,8 +244,9 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
             try:
                 s_ms = int(round(float(item["start_ms"])))
                 e_ms = int(round(float(item["end_ms"])))
-                delta = max(-0.5, min(0.5, float(item.get("difficulty_delta", 0.0))))
-                ln = max(0.18, min(0.72, float(item.get("hold_note_ratio", 0.40))))
+                delta = max(-1.0, min(1.0, float(item.get("difficulty_delta", 0.0))))
+                raw_ln = item.get("hold_note_ratio")
+                ln = None if raw_ln is None else max(0.12, min(0.82, float(raw_ln)))
             except (KeyError, TypeError, ValueError):
                 continue
             if e_ms > s_ms >= 0:
@@ -233,7 +254,7 @@ def _request_options(payload: dict, engine) -> tuple[dict, bool]:
                     "start_ms": s_ms,
                     "end_ms": e_ms,
                     "difficulty_delta": round(delta, 3),
-                    "hold_note_ratio": round(ln, 3),
+                    "hold_note_ratio": round(ln, 3) if ln is not None else None,
                 })
     options["section_arc_overrides"] = cleaned_arc or None
     return options, timing_confirmed

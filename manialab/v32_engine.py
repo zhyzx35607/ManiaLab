@@ -389,8 +389,8 @@ class V32Engine:
         model_variant: str,
         generation_strategy: str,
         torosu_density: str,
-        difficulty: float,
-        hold_note_ratio: float,
+        difficulty: float | None,
+        hold_note_ratio: float | None,
         mania_column_temperature: float = 1.0,
         lora_path: str | Path | None = None,
         cfg_scale: float | None = None,
@@ -523,6 +523,8 @@ class V32Engine:
             ("hold_note_ratio", hold_note_ratio, 0, 0.85),
             ("mania_column_temperature", mania_column_temperature, 0.1, 2),
         ):
+            if name in ("difficulty", "hold_note_ratio") and value is None:
+                continue
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
                     or not math.isfinite(value) or not low <= value <= high:
                 raise ValueError(f"{name} 必须在 {low}–{high} 范围内")
@@ -539,13 +541,13 @@ class V32Engine:
             "torosu_keep_jacks": torosu_keep_jacks,
             "torosu_ln_mode": torosu_ln_mode,
             "preset": preset,
-            "difficulty": float(difficulty),
+            "difficulty": float(difficulty) if difficulty is not None else None,
             "cfg_scale": float(cfg_scale),
             "descriptors": descriptors,
             "negative_descriptors": negative_descriptors,
             "year": year,
             "key_style": key_style,
-            "hold_note_ratio": float(hold_note_ratio),
+            "hold_note_ratio": float(hold_note_ratio) if hold_note_ratio is not None else None,
             "mania_column_temperature": float(mania_column_temperature),
             "lora_path": normalized_lora,
             "force_lora_descriptors": force_lora_descriptors,
@@ -566,8 +568,8 @@ class V32Engine:
         output_dir: str | Path,
         model_directory: str | Path | None = None,
         keycount: int,
-        difficulty: float,
-        hold_note_ratio: float,
+        difficulty: float | None,
+        hold_note_ratio: float | None,
         cfg_scale: float | None = None,
         mania_column_temperature: float = 0.8,
         lora_path: str | Path | None = None,
@@ -605,13 +607,13 @@ class V32Engine:
             raise ValueError("推理起点必须为非负毫秒整数")
         if end_ms is not None and (type(end_ms) is not int or end_ms <= start_ms):
             raise ValueError("推理终点必须晚于起点")
-        if not math.isfinite(difficulty) or not 0 <= difficulty <= 15:
+        if difficulty is not None and (not math.isfinite(difficulty) or not 0 <= difficulty <= 15):
             raise ValueError("difficulty 必须在 0–15 之间")
         if isinstance(cfg_scale, bool) or not isinstance(cfg_scale, (int, float)) \
                 or not math.isfinite(cfg_scale) or not 0.5 <= cfg_scale <= 3.0 \
                 or not math.isclose(cfg_scale * 10, round(cfg_scale * 10)):
             raise ValueError("cfg_scale 必须在 0.5–3.0 之间")
-        if not math.isfinite(hold_note_ratio) or not 0 <= hold_note_ratio <= 0.85:
+        if hold_note_ratio is not None and (not math.isfinite(hold_note_ratio) or not 0 <= hold_note_ratio <= 0.85):
             raise ValueError("hold_note_ratio 必须在 0–0.85 之间")
         if not math.isfinite(mania_column_temperature) or not 0.1 <= mania_column_temperature <= 2:
             raise ValueError("mania_column_temperature 必须在 0.1–2 之间")
@@ -682,8 +684,8 @@ class V32Engine:
             "gamemode=3",
             f"keycount={keycount}",
             f"circle_size={keycount}",
-            f"hold_note_ratio={hold_note_ratio:.4f}",
-            f"difficulty={difficulty:.3f}",
+            "hold_note_ratio=null" if hold_note_ratio is None else f"hold_note_ratio={hold_note_ratio:.4f}",
+            "difficulty=null" if difficulty is None else f"difficulty={difficulty:.3f}",
             f"cfg_scale={cfg_scale:.3f}",
             f"mania_column_temperature={mania_column_temperature:.3f}",
             f"device={device_plan.device}",
@@ -958,8 +960,8 @@ class V32Engine:
         dropout_rescue: dict | None = None,
         section_cleanup: dict | None = None,
         anti_inversion: dict | None = None,
-        difficulty: float,
-        hold_note_ratio: float,
+        difficulty: float | None,
+        hold_note_ratio: float | None,
         progress,
         cancelled,
         cfg_scale: float | None = None,
@@ -1072,12 +1074,15 @@ class V32Engine:
                     or section_cleanup["division"] not in (3, 4, 6, 8, 12, 16, 48)
                     or section_cleanup.get("keycount") != keycount):
                 raise ValueError("section_cleanup 配置无效")
+            has_musical_grid = bool(section_cleanup.get("musical_grid", False))
             section_cleanup = {
                 "bpm": float(section_cleanup["bpm"]),
                 "offset_ms": float(section_cleanup["offset_ms"]),
                 "division": section_cleanup["division"],
                 "keycount": section_cleanup["keycount"],
             }
+            if has_musical_grid:
+                section_cleanup["musical_grid"] = True
         for pass_index, pass_spec in enumerate(pass_specs, start=1):
             if not isinstance(pass_spec, dict):
                 raise ValueError(f"第 {pass_index} 个 pass 必须是对象")
@@ -1341,8 +1346,8 @@ class V32Engine:
         reference_chart: str | Path,
         output_dir: str | Path,
         keycount: int,
-        difficulty: float,
-        hold_note_ratio: float,
+        difficulty: float | None,
+        hold_note_ratio: float | None,
         cfg_scale: float | None = None,
         mania_column_temperature: float = 0.8,
         lora_path: str | Path | None = None,

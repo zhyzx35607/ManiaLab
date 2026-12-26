@@ -23,6 +23,7 @@ from ..timing import grid_report
 from ..v32_charts import (
     _format_sections,
     _set_field,
+    align_ln_tails_to_musical_grid,
     clean_snapped_model_collisions,
     enforce_minimum_ln_gap,
     sanitize_zero_length_model_holds,
@@ -286,10 +287,16 @@ def _run_v32_inference(
                 )
                 if match is None:
                     continue
-                base_d = float(sec.get("difficulty", options["difficulty"]))
-                sec["difficulty"] = round(max(1.0, min(10.0, base_d + float(match["difficulty_delta"]))), 3)
-                base_ln = float(sec.get("hold_note_ratio", options["hold_note_ratio"]))
-                sec["hold_note_ratio"] = round(max(0.18, min(0.78, 0.5 * base_ln + 0.5 * float(match["hold_note_ratio"]))), 3)
+                base_d = sec.get("difficulty", options["difficulty"])
+                if base_d is not None:
+                    sec["difficulty"] = round(max(1.0, min(15.0, float(base_d) + float(match["difficulty_delta"]))), 3)
+                match_ln = match.get("hold_note_ratio")
+                if match_ln is not None:
+                    base_ln = sec.get("hold_note_ratio", options["hold_note_ratio"])
+                    if base_ln is None:
+                        sec["hold_note_ratio"] = round(max(0.12, min(0.85, float(match_ln))), 3)
+                    else:
+                        sec["hold_note_ratio"] = round(max(0.12, min(0.85, 0.5 * float(base_ln) + 0.5 * float(match_ln))), 3)
 
     from ..v32_engine import V32Engine
 
@@ -324,7 +331,7 @@ def _run_v32_inference(
                     "start_ms": 0,
                     "end_ms": duration_ms,
                     "role": "vocal_gap_fill",
-                    "difficulty": min(options["difficulty"], 4.5),
+                    "difficulty": min(options["difficulty"], 4.5) if options["difficulty"] is not None else 4.0,
                     "timeshift_bias": min(1.0, max(options["timeshift_bias"] + .3, .6)),
                     "lookback": 0.5,
                 }],
@@ -364,6 +371,7 @@ def _run_v32_inference(
                 "offset_ms": tempo["offset"],
                 "division": tempo["division"],
                 "keycount": model_keys,
+                "musical_grid": bool(options["musical_grid"]),
             },
             anti_inversion={
                 "enabled": True,
@@ -456,7 +464,7 @@ def _run_v32_inference(
         write_vocal_gap_feed(vocal_boost.stems, output_path=gap_feed)
         vocal_inference = infer_audio(
             gap_feed,
-            difficulty_value=min(options["difficulty"], 4.5),
+            difficulty_value=min(options["difficulty"], 4.5) if options["difficulty"] is not None else 4.0,
             bias_value=min(1.0, max(options["timeshift_bias"] + .3, .6)),
             message_prefix="双路人声补洞 · ",
         )
@@ -794,7 +802,12 @@ def _materialize_target_keyset(
         raise ValueError(err_prefix + report["issues"][0])
 
     beat_ms = 60000 / tempo["bpm"]
-    report["grid"] = grid_report(notes, tempo, timing_points=red_timing_points)
+    report["grid"] = grid_report(
+        notes,
+        tempo,
+        timing_points=red_timing_points,
+        musical_grid=bool(options["musical_grid"]),
+    )
     ranked_polish_report["release_metrics"] = measure_release_metrics(
         notes, bpm=tempo["bpm"], timing_points=red_timing_points,
         offset_ms=tempo["offset"], keys=target_keys,
@@ -1145,6 +1158,10 @@ def build_v32_operation(
                 difficulty=options["difficulty"],
                 hold_note_ratio=options["hold_note_ratio"],
                 vocal_boost_mode=options["vocal_boost_mode"],
+                key_style=options.get("key_style", "auto"),
+                descriptors=options.get("descriptors"),
+                musical_grid=bool(options.get("musical_grid", False)),
+                torosu_ln_mode=options.get("torosu_ln_mode", "keep"),
             )
             cached_skel = media_cache.get_v32_skeleton(source_sha256, skeleton_key)
             if isinstance(cached_skel, dict) and isinstance(cached_skel.get("raw_chart"), str):
@@ -1239,7 +1256,11 @@ def build_v32_operation(
             collision_grid_step = 1.0
         else:
             snapped, grid_snap = snap_chart_to_grid(
-                raw_chart, bpm=tempo["bpm"], offset_ms=tempo["offset"], division=tempo["division"],
+                raw_chart,
+                bpm=tempo["bpm"],
+                offset_ms=tempo["offset"],
+                division=tempo["division"],
+                musical_grid=bool(options["musical_grid"]),
             )
             native_gap_report = None
             collision_grid_step = 60000 / tempo["bpm"] / tempo["division"]
@@ -1303,6 +1324,10 @@ def build_v32_operation(
         if options["torosu_ln_mode"] != "keep":
             progress(94, f"应用 Torosu {options['torosu_ln_mode']} LN 形状")
             trimmed = deps.ln_shape_osu_text(trimmed, options["torosu_ln_mode"])
+            if options["musical_grid"] and local_timing:
+                trimmed = align_ln_tails_to_musical_grid(
+                    trimmed, bpm=tempo["bpm"], offset_ms=tempo["offset"],
+                )
         if cancelled():
             raise InterruptedError("已取消，原有候选已保留")
 

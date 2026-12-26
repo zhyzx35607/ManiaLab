@@ -102,7 +102,7 @@
 
           <div class="field">
             <label for="singleDifficulty">目标星数（留空自动）</label>
-            <input id="singleDifficulty" type="number" min="0" max="15" step="0.1" placeholder="自动 (如 5.5)">
+            <input id="singleDifficulty" type="number" min="0" max="15" step="0.1" placeholder="留空 = 听歌自动，或填 2–10★">
           </div>
 
           <div class="field">
@@ -133,6 +133,8 @@
               <input id="singleOffsetInput" type="number" min="-600000" max="600000" step="0.5" placeholder="自动">
             </div>
             <div class="field field-actions">
+              <button id="bpmDoubleBtn" type="button" class="btn btn-ghost btn-xs" title="BPM 倍频 ×2">×2</button>
+              <button id="bpmHalfBtn" type="button" class="btn btn-ghost btn-xs" title="BPM 折半 ÷2">÷2</button>
               <button id="saveTimingBtn" type="button" class="btn btn-ghost">保存拍线</button>
               <button id="resetTimingBtn" type="button" class="btn btn-ghost">恢复自动</button>
             </div>

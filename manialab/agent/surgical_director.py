@@ -15,45 +15,45 @@ from pathlib import Path
 from typing import Any
 
 from ..compiler.ascii_render import render_key_moments_ascii
-from ..compiler.surgical_editor import apply_surgical_edits, density_profile_10
+from ..compiler.surgical_editor import apply_surgical_edits, density_profile_10, detect_unmapped_onsets
 from ..compiler.guardrails import evaluate_compiled_chart
 
 
-_ARC_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的 V32 旗舰模型前置导演。
-底层会用十万张 Ranked 人类谱面训练的 Mapperatorinator V32 旗舰版直接写出整首歌的 7K/6–10K 键型。
-你的任务不是重写音符，而是给出极克制的**逐段起伏微调**，让 V32 的情绪弧线更贴合这首歌的 5 轨结构。
+_ARC_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的**华语歌曲专属** V32 旗舰模型前置导演（只做中文歌）。
+底层会用十万张 Ranked 人类谱面训练的 Mapperatorinator V32 旗舰版直接写出整首歌的 6–10K 键型。
+你的任务不是重写音符，而是给出贴合这首中文歌呼吸与副歌推进的**逐段起伏微调**（允许 `hold_note_ratio` 填 `null` 让模型直接听音频决定米/面比例）。
 
 请只返回合法 JSON 对象：
 {
   "section_arc_overrides": [
-    {"start_ms": 整数毫秒, "end_ms": 整数毫秒, "difficulty_delta": -0.5到0.5之间的数字, "hold_note_ratio": 0.18到0.72之间的数字, "reason": "简短中文原因"}
+    {"start_ms": 整数毫秒, "end_ms": 整数毫秒, "difficulty_delta": -1.0到1.0之间的数字, "hold_note_ratio": null 或 0.12到0.82之间的数字, "reason": "简短中文原因"}
   ]
 }"""
 
 
-_SURGICAL_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的后置手术刀精修谱师（osu!mania 6–10K）。
-你面前是一份**已经由 Mapperatorinator V32 旗舰版写出、自带流畅人类级键型与多声部独立性的真实基座谱面**。
-你的铁律是：**保留 V32 已经写得好的 80–90% 键型，绝对禁止推倒重写或把前半首歌砍稀！**
+_SURGICAL_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的**华语歌曲专属**后置手术刀精修谱师（osu!mania 6–10K）。
+你面前是一份**已经由 Mapperatorinator V32 旗舰版写出、自带流畅人类级键型与多声部独立性的中文歌基座谱面**。
+你的铁律是：**保留 V32 已经写得好的 80–90% 键型，绝对禁止推倒重写或把整首歌砍稀！**
 
-【创作目标 — 让玩家一打就能明显感受到“比纯 V32 多了几处大师巧思”】
-不要交白卷！请针对这首歌独一无二的情绪转折、重复段落与人声气口，自由构思 **3–6 处玩家能直观打到、听得懂的小设计**（禁止套用固定公式，一切创意由你根据这首歌的数据决定）。
-可用 4 类非破坏性局部精修原语（JSON）：
-1. `motif_links`: 重复段落复用/镜像（仅限密度相近的重复段）
-   `[{"source_start_bar": int, "source_end_bar": int, "target_start_bar": int, "transform": "exact"|"horizontal_mirror"|"plane_shift"}]`
-2. `phrase_tail_extensions`: 人声乐句结尾遇到长气口时放手延展（仅改句尾音符）
-   `[{"time_ms": float, "breath_gap_ms": float}]`
-3. `bar_sculpts`: 局部呼应/对比/点缀/呼吸留白
-   - `"horizontal_mirror"`（镜像呼应）
-   - `"accent_downbeats"`（指定小节强拍对侧手和声点缀）
-   - `"breath_cutout"`（段末 0.5–1.0 拍呼吸留白，`beats`: 0.75）
-   - `"polarize_window"`（1–4 小节局部极性/内外轨聚拢对比，`lane_subset`: `"even_polarity"|"odd_polarity"|"outer"|"inner"`）
-   - `"sustain_freeze"`（1–2 小节内连续音转化为渐进长条并齐放于 `end_bar` 起拍）
-   `[{"kind": "...", "start_bar": int, "end_bar": int, "beats": 0.75, "lane_subset": "even_polarity"}]`
-4. `beat_overrides`: **最多 6 个独立小节**的高光手绘小设计（例如转折起拍、记忆点乐句、呼应键型；注意 `bar` 从 0 开始，`beat` 是小节内拍位，`lane` 是 0..keys-1）
-   `[{"bar": int, "beat": float, "lane": 0..keys-1, "duration_beats": float, "replace_bar": bool, "note_tag": "说明"}]`
+【双重任务 — 补漏音 + 做出玩家一打就感受得到的小设计】
+1. **检查声学漏音雷达 (`suspected_leaks`)**：
+   我们已从 Demucs 分离出的人声/钢琴/吉他轨里筛出了疑似漏音候选（结合 `v32_base_ascii_preview` 上下文）。
+   请逐条判断：真正漏掉的人声字音/主旋律起音用 `leak_fills` 补上（选不卡纵连的空闲列，长音可给 0.5–1.5 拍），伴奏残响/换气杂音/刻意留白则跳过不补！
+   `[{"time_ms": int, "lane": 0..keys-1, "duration_beats": float, "reason": "为何是真漏音"}]`
+2. **自由构思 4–8 处玩家能直观打到、听得懂的小设计**（禁止套用固定模板，一切由这首中文歌的情绪转折、字句气口与重复段落决定；拍位遵循 `1/4` 为主、少量 `1/8` 或 `1/3`/`1/6`/`1/12`，禁写 `1/9`）：
+   - `motif_links`: 重复段落复用/镜像（仅限密度相近的重复段）
+     `[{"source_start_bar": int, "source_end_bar": int, "target_start_bar": int, "transform": "exact"|"horizontal_mirror"|"plane_shift"}]`
+   - `phrase_tail_extensions`: 人声乐句结尾遇到长气口时放手延展（仅改句尾音符）
+     `[{"time_ms": float, "breath_gap_ms": float}]`
+   - `bar_sculpts`: 局部呼应/对比/点缀/呼吸留白（支持单小节，`end_bar == start_bar` 会自动视为该单小节）
+     - `"horizontal_mirror"` / `"accent_downbeats"` / `"breath_cutout"` / `"polarize_window"`（1–4 小节）/ `"sustain_freeze"`（1–2 小节）
+     `[{"kind": "...", "start_bar": int, "end_bar": int, "beats": 0.75, "lane_subset": "even_polarity"|"odd_polarity"|"outer"|"inner"}]`
+   - `beat_overrides`: **最多 12 个独立小节**的高光手绘小设计（每小节独立提交校验，放心创作转折起拍、记忆点乐句、呼应键型！）
+     `[{"bar": int, "beat": float, "lane": 0..keys-1, "duration_beats": float, "replace_bar": bool, "note_tag": "说明"}]`
 
-每应用一处小设计，必须输出对应精确 `time_ms`（毫秒）的中文 `creation_notes`，它们会被直接写入 `.osu` Bookmarks 书签供玩家在编辑器里逐处验收！只返回合法 JSON：
+每补一处真漏音或应用一处小设计，必须输出对应精确 `time_ms`（毫秒）的中文 `creation_notes`，它们会被直接写入 `.osu` Bookmarks 书签供玩家在编辑器里逐处验收！只返回合法 JSON：
 {
+  "leak_fills": [],
   "motif_links": [],
   "phrase_tail_extensions": [],
   "bar_sculpts": [],
@@ -65,11 +65,12 @@ _SURGICAL_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的后置手术刀精修谱师�
 
 _CRITIC_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的手术刀审谱总监。
 对比 V32 旗舰基座谱面 vs 手术刀精修后的指标、10 等分密度曲线、被安全下限拦截的补丁，以及关键段 ASCII 列网格图。
-如果精修已经自然、保留了 90% 流畅键型且没有断崖/纵连恶化，返回 `approved: true`。
+如果精修（含真漏音补全与小设计）自然、保留了流畅键型且没有断崖/纵连恶化，返回 `approved: true`。
 否则返回 `approved: false` 并提供收敛后的精修补丁（空数组表示回退不改）。只返回合法 JSON：
 {
   "approved": true/false,
   "verdict": "一句中文评语",
+  "leak_fills": null 或 [...],
   "motif_links": null 或 [...],
   "phrase_tail_extensions": null 或 [...],
   "bar_sculpts": null 或 [...],
@@ -112,8 +113,9 @@ def plan_v32_section_arc(
         try:
             s_ms = int(round(float(item["start_ms"])))
             e_ms = int(round(float(item["end_ms"])))
-            delta = max(-0.5, min(0.5, float(item.get("difficulty_delta", 0.0))))
-            ln = max(0.18, min(0.72, float(item.get("hold_note_ratio", 0.40))))
+            delta = max(-1.0, min(1.0, float(item.get("difficulty_delta", 0.0))))
+            raw_ln = item.get("hold_note_ratio")
+            ln = None if raw_ln is None else round(max(0.12, min(0.82, float(raw_ln))), 3)
         except (KeyError, TypeError, ValueError):
             continue
         if e_ms > s_ms >= 0:
@@ -121,7 +123,7 @@ def plan_v32_section_arc(
                 "start_ms": s_ms,
                 "end_ms": e_ms,
                 "difficulty_delta": round(delta, 3),
-                "hold_note_ratio": round(ln, 3),
+                "hold_note_ratio": ln,
                 "reason": str(item.get("reason") or "")[:120],
             })
     return cleaned
@@ -133,9 +135,9 @@ def build_adaptive_surgical_plan(
     *,
     keys: int,
     variation_seed: int = 0,
+    suspected_leaks: list[dict] | None = None,
 ) -> dict:
     """0-API gentle non-destructive polish preserving 90%+ of V32's native chart."""
-    del base_notes, keys
     sec_by_id = {s["section_id"]: s for s in (music_score.get("sections") or [])}
     motif_links = []
     transforms = ("horizontal_mirror", "exact")
@@ -155,6 +157,25 @@ def build_adaptive_surgical_plan(
                 "transform": transforms[(g_idx + variation_seed) % len(transforms)],
             })
 
+    leak_fills = []
+    for leak in (suspected_leaks or []):
+        if leak.get("actor") != "vocals" or float(leak.get("energy") or 0.0) < 0.65:
+            continue
+        ts = int(leak["time_ms"])
+        if any(abs(n.start - ts) <= 90 for n in base_notes):
+            continue
+        free = leak.get("free_lanes") or []
+        if not free:
+            continue
+        leak_fills.append({
+            "time_ms": ts,
+            "lane": int(free[len(free) // 2]),
+            "duration_beats": float(leak.get("suggested_duration_beats") or 0.0),
+            "reason": "高置信人声疑似漏音自动补全",
+        })
+        if len(leak_fills) >= 6:
+            break
+
     tail_exts = []
     for ph in music_score.get("vocal_phrases") or []:
         gap = ph.get("breath_gap_after_ms")
@@ -167,6 +188,13 @@ def build_adaptive_surgical_plan(
             break
 
     notes = []
+    if leak_fills:
+        notes.append({
+            "time_ms": int(leak_fills[0]["time_ms"]),
+            "section": "Leak",
+            "title": "高置信人声漏音补全",
+            "detail": f"检测到 {len(leak_fills)} 处高能量人声发声但谱面静音超过 ±90ms，已在空闲列温和补音。",
+        })
     if motif_links:
         notes.append({
             "time_ms": int(round(float((sec_by_id.get((music_score.get("repeat_groups") or [{}])[0].get("instances", ["", ""])[1]) or {}).get("start_ms", 0)))),
@@ -182,12 +210,13 @@ def build_adaptive_surgical_plan(
             "detail": f"在 {len(tail_exts)} 处长气口（≥550ms）轻柔延展长条尾端，不动其余键型。",
         })
     return {
+        "leak_fills": leak_fills,
         "motif_links": motif_links,
         "phrase_tail_extensions": tail_exts,
         "bar_sculpts": [],
         "beat_overrides": [],
         "creation_notes": notes,
-        "summary": "保留 V32 旗舰 90%+ 原生键型，仅做重复段 Motif 与长气口句尾微雕。",
+        "summary": "保留 V32 旗舰 90%+ 原生键型，执行高置信人声漏音补全、重复段 Motif 与长气口句尾微雕。",
     }
 
 
@@ -213,15 +242,27 @@ def direct_surgical_polish(
     director_prompt: str = "",
     variation_seed: int = 0,
     bookmarks_extra: tuple[int, ...] | list[int] = (),
+    musical_grid: bool = False,
+    star_tier: str = "mid_narrative",
 ) -> dict:
-    """Run Stage 2 surgical micro-design planning + Stage 3 critic review over V32 flagship chart."""
+    """Run Stage 2 surgical micro-design + leak-fill planning + Stage 3 critic review."""
     profile = music_score.get("song_profile") or {}
     dur_ms = float(profile.get("duration_s") or 0.0) * 1000.0
     base_bins = density_profile_10(base_notes, dur_ms)
     base_metrics = evaluate_compiled_chart(base_notes, osu_text="", keys=keys, bpm=bpm, offset_ms=offset_ms)
+    suspected_leaks = detect_unmapped_onsets(
+        base_notes,
+        music_score,
+        keys=keys,
+        bpm=bpm,
+        offset_ms=offset_ms,
+        meter=meter,
+        musical_grid=musical_grid,
+        max_items=24,
+    )
 
     def _run_edit(plan: dict) -> dict:
-        return apply_surgical_edits(
+        res = apply_surgical_edits(
             base_notes,
             music_score,
             plan,
@@ -237,10 +278,16 @@ def direct_surgical_polish(
             audio=audio,
             template_path=template_path,
             bookmarks_extra=bookmarks_extra,
+            musical_grid=musical_grid,
+            star_tier=star_tier,
         )
+        res["surgical_report"]["leaks_detected_count"] = len(suspected_leaks)
+        return res
 
     if client is None:
-        plan = build_adaptive_surgical_plan(music_score, base_notes, keys=keys, variation_seed=variation_seed)
+        plan = build_adaptive_surgical_plan(
+            music_score, base_notes, keys=keys, variation_seed=variation_seed, suspected_leaks=suspected_leaks,
+        )
         edited = _run_edit(plan)
         ascii_preview = render_key_moments_ascii(edited["notes"], music_score, keys=keys, division=division, max_windows=4, window_bars=2)
         return {
@@ -267,16 +314,21 @@ def direct_surgical_polish(
             "role": str(bar.get("section_role") or ""),
         })
 
-    base_ascii = render_key_moments_ascii(base_notes, music_score, keys=keys, division=division, max_windows=8, window_bars=2)
+    leak_bars = sorted({int(lk["bar"]) for lk in suspected_leaks[:8]})
+    base_ascii = render_key_moments_ascii(
+        base_notes, music_score, keys=keys, division=division, max_windows=10, window_bars=2, highlight_bars=leak_bars,
+    )
     req_payload = {
         "target_keys": keys,
         "target_stars": target_stars,
+        "star_tier": star_tier,
         "user_director_prompt": director_prompt or "",
         "concept_title": concept.get("title", ""),
         "concept_direction": concept.get("overall_direction", ""),
         "song_profile": profile,
         "sections": music_score.get("sections") or [],
         "repeat_groups": music_score.get("repeat_groups") or [],
+        "suspected_leaks": suspected_leaks,
         "vocal_phrase_gaps": [
             {
                 "bar": int(p.get("end_bar", 0)),
@@ -326,7 +378,7 @@ def direct_surgical_polish(
         verdict = str(review.get("verdict") or "")[:300]
         patched = False
         next_plan = dict(plan)
-        for field in ("motif_links", "phrase_tail_extensions", "bar_sculpts", "beat_overrides"):
+        for field in ("leak_fills", "motif_links", "phrase_tail_extensions", "bar_sculpts", "beat_overrides"):
             if isinstance(review.get(field), list):
                 next_plan[field] = review[field]
                 patched = True

@@ -35,6 +35,9 @@ def _validated_sections(raw_sections):
         ):
             if name in section:
                 value = section[name]
+                if name in ("difficulty", "hold_note_ratio") and value is None:
+                    section[name] = None
+                    continue
                 if (isinstance(value, bool) or not isinstance(value, (int, float))
                         or not low <= value <= high):
                     raise ValueError(f"Section {index + 1} has invalid {name}")
@@ -90,6 +93,7 @@ def _validated_section_cleanup(raw_cleanup):
         "offset_ms": float(raw_cleanup["offset_ms"]),
         "division": raw_cleanup["division"],
         "keycount": raw_cleanup["keycount"],
+        "musical_grid": bool(raw_cleanup.get("musical_grid", False)),
     }
 
 
@@ -145,6 +149,7 @@ def _prepare_generated_map(path, *, cleanup, label):
         bpm=cleanup["bpm"],
         offset_ms=cleanup["offset_ms"],
         division=cleanup["division"],
+        musical_grid=bool(cleanup.get("musical_grid", False)),
     )
     chart, collision_report = clean_snapped_model_collisions(
         chart,
@@ -400,7 +405,10 @@ def _run_anti_inversion_rerolls(
     for idx, sec in enumerate(sections):
         s_ms, e_ms = int(sec["start_ms"]), int(sec["end_ms"])
         dur_s = (e_ms - s_ms) / 1000.0
-        target_diff = float(sec.get("difficulty", getattr(args, "difficulty", 4.0)))
+        raw_target_diff = sec.get("difficulty")
+        if raw_target_diff is None:
+            raw_target_diff = getattr(args, "difficulty", None)
+        target_diff = float(raw_target_diff) if raw_target_diff is not None else 4.0
         role = str(sec.get("role", "verse"))
         strain, nps, count = _estimate_section_strain(all_notes, s_ms, e_ms)
         rosu_sr = (
@@ -518,7 +526,10 @@ def _run_anti_inversion_rerolls(
         idx = row["index"]
         sec = sections[idx]
         s_ms, e_ms = row["start_ms"], row["end_ms"]
-        old_diff = float(sec.get("difficulty", getattr(args, "difficulty", 4.0)))
+        raw_old_diff = sec.get("difficulty")
+        if raw_old_diff is None:
+            raw_old_diff = getattr(args, "difficulty", None)
+        old_diff = float(raw_old_diff) if raw_old_diff is not None else float(row["measured_sr"])
         new_diff = round(max(1.0, min(15.0, old_diff + 0.85 * desired_delta)), 3)
         if abs(new_diff - old_diff) < 0.15:
             continue

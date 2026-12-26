@@ -449,6 +449,10 @@ def test_agent_uses_full_v32_flagship_base_and_ab_compare(tmp_path):
     assert len(v32_calls) == 1
     assert v32_calls[0]["model_variant"] == "v32"  # MUST default to flagship, NOT mini!
     assert v32_calls[0]["vocal_boost_mode"] == "demucs"
+    assert 4.6 <= v32_calls[0]["difficulty"] <= 6.4  # mid-range anchor prevents unconditioned rice collapse
+    assert v32_calls[0]["hold_note_ratio"] is None  # music decides tap vs LN!
+    assert v32_calls[0]["musical_grid"] is True
+    assert "section_arc_overrides" not in v32_calls[0]  # ab_compare keeps V32-Pure isolated!
     assert res["model_variant"] == "v32"
     assert len(res["candidate_ids"]) == 2
 
@@ -465,3 +469,29 @@ def test_agent_uses_full_v32_flagship_base_and_ab_compare(tmp_path):
         osu_name = next(n for n in zf.namelist() if n.endswith(".osu"))
         osu_text = zf.read(osu_name).decode("utf-8")
         assert "Bookmarks:" in osu_text
+
+
+def test_cpop_v32_conditioning_tiers_cover_auto_low_release_and_high_dense():
+    from manialab.agent.cpop_profile import resolve_cpop_v32_conditioning
+
+    auto_c = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=None, bpm=86.0)
+    assert auto_c["star_tier"] == "auto_natural"
+    assert 4.6 <= auto_c["v32_difficulty"] <= 6.4
+    assert auto_c["v32_hold_note_ratio"] is None
+
+    low_c = resolve_cpop_v32_conditioning(style_preset="vocal_release", target_stars=2.8, bpm=86.0)
+    assert low_c["star_tier"] == "low_release"
+    assert low_c["key_style"] == "ln_release"
+    assert low_c["v32_hold_note_ratio"] is None
+    assert 2.8 < low_c["v32_difficulty"] <= 5.4
+
+    mid_c = resolve_cpop_v32_conditioning(style_preset="rhythm_percussive", target_stars=5.0, bpm=120.0)
+    assert mid_c["star_tier"] == "mid_narrative"
+    assert mid_c["v32_hold_note_ratio"] == 0.18
+
+    high_c = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=8.5, bpm=86.0)
+    assert high_c["star_tier"] == "high_dense_ln"
+    assert high_c["key_style"] == "ln_density"
+    assert high_c["torosu_ln_mode"] == "fln"
+    assert high_c["v32_difficulty"] >= 11.5
+    assert high_c["v32_hold_note_ratio"] >= 0.75

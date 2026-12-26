@@ -408,3 +408,123 @@ def test_surgical_editor_preserves_v32_patterns_and_enforces_safety_floor():
     # Bar 6 notes stretched into holds.
     bar6_holds = [n for n in sculpted["notes"] if 6 * bar_ms <= n.start < 7 * bar_ms and n.end > n.start]
     assert len(bar6_holds) >= 2
+
+
+def test_musical_grid_accepts_4_8_3_6_12_and_rejects_1_9():
+    from manialab.timing import grid_report, snap_musical_ms
+
+    bpm, offset = 75.0, 0.0  # 800 ms/beat — C-Pop slow ballad
+    beat_ms = 60000.0 / bpm
+    valid_fracs = (0.0, 0.25, 0.5, 0.75, 1 / 8, 3 / 8, 5 / 8, 7 / 8, 1 / 3, 2 / 3, 1 / 6, 5 / 6, 1 / 12, 11 / 12)
+    valid_notes = [Note(start=round(offset + (i + f) * beat_ms), end=round(offset + (i + f) * beat_ms), lane=i % 7) for i, f in enumerate(valid_fracs)]
+    rep = grid_report(valid_notes, {"bpm": bpm, "offset": offset, "division": 4}, musical_grid=True)
+    assert rep["off_grid"] == 0, rep
+    assert rep["musical_grid"] is True
+
+    # 1/9 beat is not an authentic C-Pop subdivision and MUST fail musical_grid check!
+    ninth_ms = round(offset + (2 + 1 / 9.0) * beat_ms)
+    bad_rep = grid_report([Note(start=ninth_ms, end=ninth_ms, lane=0)], {"bpm": bpm, "offset": offset, "division": 4}, musical_grid=True)
+    assert bad_rep["off_grid"] == 1
+
+    # Quarter-note bias pulls slight drift (+7ms from 1/4) onto exact 1/4 instead of 1/12.
+    q_ms = offset + 1.25 * beat_ms
+    assert snap_musical_ms(q_ms + 7.0, bpm, offset) == round(q_ms)
+
+
+def test_leak_radar_fills_single_bar_sculpt_and_per_bar_override_isolation():
+    from manialab.compiler.surgical_editor import apply_surgical_edits, detect_unmapped_onsets
+
+    score = _synthetic_score(bpm=120.0, bar_count=10)
+    beat_ms = 500.0
+    bar_ms = 2000.0
+    base_notes = [
+        Note(start=int(b * bar_ms + step * beat_ms), end=int(b * bar_ms + step * beat_ms), lane=(b + step) % 7)
+        for b in range(10) if b != 4
+        for step in range(4)
+    ]
+    # Add high-energy vocal onset inside empty bar 4 -> radar MUST detect it!
+    score["vocal_events"] = [
+        {"start_ms": 4 * bar_ms + 500.0, "end_ms": 4 * bar_ms + 1000.0, "energy": 0.88},
+        {"start_ms": 1 * bar_ms + 500.0, "end_ms": 1 * bar_ms + 750.0, "energy": 0.90},  # already mapped!
+    ]
+    leaks = detect_unmapped_onsets(base_notes, score, keys=7, bpm=120.0, offset_ms=0.0, meter=4, musical_grid=True)
+    assert any(lk["actor"] == "vocals" and abs(lk["time_ms"] - (4 * bar_ms + 500.0)) <= 10 for lk in leaks), leaks
+    assert not any(abs(lk["time_ms"] - (1 * bar_ms + 500.0)) <= 65 for lk in leaks), leaks
+
+    # Single-bar sculpt (end_bar == start_bar), leak fill, AND 1 good + 1 bad (wiping) bar override!
+    res = apply_surgical_edits(
+        base_notes,
+        score,
+        {
+            "leak_fills": [{"time_ms": 4 * bar_ms + 500.0, "lane": 3, "duration_beats": 1.0, "reason": "补漏人声"}],
+            "bar_sculpts": [{"kind": "breath_cutout", "start_bar": 2, "end_bar": 2, "beats": 0.75}],
+            "beat_overrides": [
+                {"bar": 7, "beat": 0.0, "lane": 0, "duration_beats": 1.0, "replace_bar": False, "note_tag": "ok"},
+                {"bar": 0, "beat": 0.0, "lane": 0, "duration_beats": 0.0, "replace_bar": True, "note_tag": "wipe"},
+            ],
+        },
+        keys=7,
+        bpm=120.0,
+        offset_ms=0.0,
+        meter=4,
+        musical_grid=True,
+    )
+    sr = res["surgical_report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert sr["leaks_filled_count"] == 1
+    assert any(op["kind"] == "bar_sculpt" and "breath_cutout@2-2" in op["label"] for op in sr["applied_ops"]), sr
+    assert any(op["kind"] == "beat_overrides" and "bar 7" in op["label"] for op in sr["applied_ops"]), sr
+    assert int(round(4 * bar_ms + 500.0)) in res["bookmarks"]
+
+
+def test_high_star_densifier_escalates_slow_ballad_and_stays_on_musical_grid():
+    from manialab.compiler.high_star_densifier import densify_to_target_stars
+    from manialab.timing import grid_report
+
+    bpm = 86.0
+    bar_ms = (60000.0 / bpm) * 4.0
+    score = _synthetic_score(bpm=bpm, bar_count=12)
+    score["sections"] = [
+        {"section_id": "S1", "role": "intro", "start_bar": 0, "end_bar": 2},
+        {"section_id": "S2", "role": "verse", "start_bar": 2, "end_bar": 6},
+        {"section_id": "S3", "role": "chorus", "start_bar": 6, "end_bar": 12},
+    ]
+    base_notes = [
+        Note(
+            start=int(round(b * bar_ms + beat * (60000.0 / bpm))),
+            end=int(round(b * bar_ms + beat * (60000.0 / bpm) + 320)),
+            lane=(b + beat) % 7,
+        )
+        for b in range(12)
+        for beat in range(4)
+    ]
+    dense_notes, rep = densify_to_target_stars(
+        base_notes, score, keys=7, bpm=bpm, offset_ms=0.0, meter=4, target_stars=8.0,
+    )
+    assert rep["applied"] is True, rep
+    assert rep["final_stars"] >= 7.0, rep
+    assert validate(dense_notes, 7)["valid"] is True
+    assert grid_report(dense_notes, {"bpm": bpm, "offset": 0.0, "division": 4}, musical_grid=True)["off_grid"] == 0
+
+
+def test_align_ln_tails_to_musical_grid_fixes_fln_29ms_gap():
+    from manialab.timing import grid_report
+    from manialab.v32_charts import align_ln_tails_to_musical_grid
+
+    bpm, offset = 86.0, 489.0
+    beat_ms = 60000.0 / bpm
+    s1 = round(offset)
+    s2 = round(offset + beat_ms)
+    # 29ms (~1/24 beat) before s2 is off the {1/4,1/8,1/3,1/6,1/12} grid.
+    bad_end = s2 - 29
+    osu = (
+        "osu file format v14\n\n[General]\nMode:3\n\n[Difficulty]\nCircleSize:7\n\n"
+        f"[TimingPoints]\n{offset},{beat_ms:.6f},4,2,0,100,1,0\n\n[HitObjects]\n"
+        f"36,192,{s1},128,0,{bad_end}:0:0:0:0:\n"
+        f"36,192,{s2},1,0,0:0:0:0:\n"
+    )
+    fixed = align_ln_tails_to_musical_grid(osu, bpm=bpm, offset_ms=offset)
+    from manialab.domain import parse_osu
+    parsed = parse_osu(fixed)
+    assert validate(parsed["notes"], 7)["valid"] is True
+    assert grid_report(parsed["notes"], {"bpm": bpm, "offset": offset, "division": 4}, musical_grid=True)["off_grid"] == 0

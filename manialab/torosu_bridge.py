@@ -227,7 +227,9 @@ def _ln_shape_signature(notes) -> tuple[tuple, ...]:
         kind = int(fields[3])
         normalized_kind = (kind & ~128) | 1
         sample = fields[5].split(":")
-        sample = sample[1:] if note.hold else sample
+        sample = list(sample[1:] if note.hold else sample)
+        if fields[4].strip() == "0" and len(sample) >= 2:
+            sample[1] = "0"
         signature.append((
             note.lane,
             note.start,
@@ -237,6 +239,36 @@ def _ln_shape_signature(notes) -> tuple[tuple, ...]:
             tuple(part.strip() for part in sample),
         ))
     return tuple(sorted(signature))
+
+
+def _ln_shape_signatures_compatible(source_notes, output_notes) -> bool:
+    src_sig = _ln_shape_signature(source_notes)
+    out_sig = _ln_shape_signature(output_notes)
+    if src_sig == out_sig:
+        return True
+    if len(src_sig) != len(out_sig):
+        return False
+    for a, b in zip(src_sig, out_sig):
+        if a == b:
+            continue
+        if a[:5] != b[:5]:
+            return False
+        sa, sb = a[5], b[5]
+        if len(sa) != len(sb) or len(sa) < 5:
+            return False
+        # Allow torosu-cli to materialize inherited 0:0:0:0: defaults to the active
+        # timing-point sampleSet/volume on tap->LN promotion while preserving filename/index.
+        if (
+            sa[:4] == ("0", "0", "0", "0")
+            and sb[1] == "0"
+            and sb[2] == "0"
+            and sb[0].isdigit()
+            and sb[3].isdigit()
+            and sa[4:] == sb[4:]
+        ):
+            continue
+        return False
+    return True
 
 
 def convert_osu_text(
@@ -330,7 +362,7 @@ def ln_shape_osu_text(osu_text: str, mode: str) -> str:
     report = validate(parsed["notes"], parsed["keys"])
     if not report["valid"]:
         raise TorosuBridgeError("LN 转换输出结构非法：" + report["issues"][0])
-    if _ln_shape_signature(source["notes"]) != _ln_shape_signature(parsed["notes"]):
+    if not _ln_shape_signatures_compatible(source["notes"], parsed["notes"]):
         raise TorosuBridgeError("LN 转换改变了物件数量、轨道或非 LN 音效字段")
     return output
 

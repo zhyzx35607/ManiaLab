@@ -220,26 +220,36 @@ def snap_chart_to_grid(
     bpm: float,
     offset_ms: float,
     division: int = 12,
+    musical_grid: bool = False,
 ) -> tuple[str, dict]:
     """Snap generated starts and LN releases to the confirmed timing clock."""
     parsed = parse_osu(osu_text)
     tick = 60000 / float(bpm) / division
     if not math.isfinite(tick) or tick <= 0:
         raise ValueError("拍格周期无效")
+    snap_musical_ms = None
+    if musical_grid:
+        from .timing import snap_musical_ms as _snap_musical_ms
+
+        snap_musical_ms = _snap_musical_ms
     first_nonnegative_tick = math.ceil(-float(offset_ms) / tick - 1e-9)
     notes = []
     moved = []
     downgraded_holds = []
     for note in parsed["notes"]:
-        start_tick = max(
-            first_nonnegative_tick,
-            round((note.start - offset_ms) / tick),
-        )
-        start = round(offset_ms + start_tick * tick)
-        end = (
-            round(offset_ms + round((note.end - offset_ms) / tick) * tick)
-            if note.hold else start
-        )
+        if snap_musical_ms is not None:
+            start = snap_musical_ms(note.start, bpm, offset_ms)
+            end = snap_musical_ms(note.end, bpm, offset_ms) if note.hold else start
+        else:
+            start_tick = max(
+                first_nonnegative_tick,
+                round((note.start - offset_ms) / tick),
+            )
+            start = round(offset_ms + start_tick * tick)
+            end = (
+                round(offset_ms + round((note.end - offset_ms) / tick) * tick)
+                if note.hold else start
+            )
         downgrade = note.hold and end <= start
         if downgrade:
             end = start
@@ -272,7 +282,7 @@ def snap_chart_to_grid(
     ]
     result = _format_sections(content)
     parse_osu(result)
-    return result, {
+    report = {
         "division": division,
         "tick_ms": tick,
         "adjusted_objects": len(moved),
@@ -288,6 +298,67 @@ def snap_chart_to_grid(
         ),
         "adjustments": moved,
     }
+    if musical_grid:
+        report["musical_grid"] = True
+    return result, report
+
+
+def align_ln_tails_to_musical_grid(
+    osu_text: str,
+    *,
+    bpm: float,
+    offset_ms: float,
+) -> str:
+    """Floor LN release tails onto {1/4, 1/8, 1/3, 1/6, 1/12} without colliding downstream."""
+    from .timing import MUSICAL_BEAT_FRACTIONS
+
+    beat_ms = 60000.0 / max(10.0, float(bpm))
+    parsed = parse_osu(osu_text)
+    by_lane: dict[int, list] = defaultdict(list)
+    for note in parsed["notes"]:
+        by_lane[note.lane].append(note)
+
+    def _floor_musical(cap_ms: float) -> int:
+        beats = (cap_ms - float(offset_ms)) / beat_ms
+        base = math.floor(beats)
+        best = -1.0
+        for b in (base - 1, base, base + 1):
+            for frac in MUSICAL_BEAT_FRACTIONS:
+                cand = float(offset_ms) + (b + frac) * beat_ms
+                if cand <= cap_ms + 0.5 and cand > best:
+                    best = cand
+        return max(0, int(round(best))) if best >= 0 else 0
+
+    rebuilt = []
+    for lane, items in by_lane.items():
+        items.sort(key=lambda n: (n.start, n.end))
+        for idx, note in enumerate(items):
+            if not (note.hold and note.end > note.start):
+                rebuilt.append(note)
+                continue
+            cap_ms = float(note.end)
+            if idx + 1 < len(items):
+                cap_ms = min(cap_ms, float(items[idx + 1].start) - 1.0)
+            new_end = _floor_musical(cap_ms)
+            fields = note.raw.split(",")
+            if new_end <= note.start:
+                fields[3] = str((int(fields[3]) & ~128) | 1)
+                tail = fields[5].split(":")
+                fields[5] = ":".join(tail[1:]) if len(tail) > 1 else "0:0:0:0:"
+                rebuilt.append(replace(note, end=note.start, raw=",".join(fields)))
+            elif new_end != note.end:
+                tail = fields[5].split(":")
+                tail[0] = str(new_end)
+                fields[5] = ":".join(tail)
+                rebuilt.append(replace(note, end=new_end, raw=",".join(fields)))
+            else:
+                rebuilt.append(note)
+
+    content = sections(osu_text)
+    content["HitObjects"] = [n.raw for n in sorted(rebuilt, key=lambda item: (item.start, item.lane))]
+    result = _format_sections(content)
+    parse_osu(result)
+    return result
 
 
 def clean_snapped_model_collisions(

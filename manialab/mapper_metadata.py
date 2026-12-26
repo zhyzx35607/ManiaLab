@@ -169,8 +169,10 @@ def _v32_version(variant, notes, preset, suffix):
     ratio = sum(bool(note.hold) for note in notes) / max(1, len(notes))
     sr = details.get('difficulty')
     if isinstance(sr, bool) or not isinstance(sr, (int, float)):
-        sr = 0
-    pieces = [f'{keys}K', f'{sr:.1f}sr', f'LN{round(ratio * 100)}%']
+        sr_label = 'AutoSR'
+    else:
+        sr_label = f'{sr:.1f}sr'
+    pieces = [f'{keys}K', sr_label, f'LN{round(ratio * 100)}%']
     take_index = variant.get('take_index')
     if isinstance(take_index, int) and take_index >= 1:
         pieces.append(f'Take {take_index}')

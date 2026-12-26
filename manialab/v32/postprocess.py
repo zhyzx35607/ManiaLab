@@ -415,8 +415,8 @@ def _dynamic_v32_sections(
     structure_arc: dict,
     *,
     duration_ms: int,
-    difficulty: float,
-    hold_note_ratio: float,
+    difficulty: float | None,
+    hold_note_ratio: float | None,
     pattern_composer_mode: str,
     descriptors,
     lora_active: bool,
@@ -525,17 +525,25 @@ def _dynamic_v32_sections(
             "start_ms": row["start_ms"],
             "end_ms": row["end_ms"],
             "role": role,
-            "difficulty": round(max(
-                1.0 if row["role"] in ("intro", "interlude", "outro") else 0.0,
-                min(15.0, difficulty + delta),
-            ), 3),
-            "hold_note_ratio": round(max(
-                0.0,
-                min(
-                    0.80 if pattern_composer_mode == "release_composer" else 0.85,
-                    hold_note_ratio + ln_delta,
-                ),
-            ), 4),
+            "difficulty": (
+                None
+                if difficulty is None
+                else round(max(
+                    1.0 if row["role"] in ("intro", "interlude", "outro") else 0.0,
+                    min(15.0, difficulty + delta),
+                ), 3)
+            ),
+            "hold_note_ratio": (
+                None
+                if hold_note_ratio is None
+                else round(max(
+                    0.0,
+                    min(
+                        0.80 if pattern_composer_mode == "release_composer" else 0.85,
+                        hold_note_ratio + ln_delta,
+                    ),
+                ), 4)
+            ),
             "mania_column_temperature": (
                 0.72 if row["role"] in ("intro", "interlude", "outro")
                 else 0.80 if row["role"] == "verse"

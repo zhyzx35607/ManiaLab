@@ -9,6 +9,8 @@ ManiaLab 3.0 **工单 #06–#13 已全部落地**：
   - **LLM 手术刀精修**：
     1. 前置（可选）：`surgical_director.plan_v32_section_arc` 生成限幅 `section_arc_overrides`（`difficulty_delta ∈ [-0.5, +0.5]`、`hold_note_ratio ∈ [0.18, 0.72]`）注入 `v32/pipeline.py`。
     2. 后置：`compiler/surgical_editor.py` 执行非破坏性 4 类局部微雕（`motif_links` / `phrase_tail_extensions` / `bar_sculpts`（含 `horizontal_mirror`、`accent_downbeats`、`breath_cutout`、`polarize_window`、`sustain_freeze`）/ ≤ 6 小节 `beat_overrides`），所有新改端点吸附拍格、未改音符原样保留，经 `validate_surgical_floor` 安全下限校验后将 `edit_timestamps_ms` 写入 `surgical_bookmarks` 并透传至 `.osu` `[Editor] Bookmarks:`（Ticket #14 已用本机 Magpie DeepSeek 实测验证）。
+  - **纯华语专属条件与双端星档（Ticket #15）**：`agent/cpop_profile.py` 针对中文歌划分 `auto_natural`（保持 `hold_note_ratio=None` 听音频定米面 + 温和难度锚点防无条件塌缩）、`low_release`（≤ 3.8★ `LN release/coordination`）、`mid_narrative` 与 `high_dense_ln`（≥ 6.8★ 慢歌 BPM 补偿 + `LN density` + 闭环 `rosu-pp` 标定 `compiler/high_star_densifier.py`，仅在高星档启用、FLN 饱和时自动先释再塑）。
+  - **乐理拍格与 FLN 对齐**：`timing.py` / `v32_charts.py` 支持 `{1/4, 1/8, 1/3, 1/6, 1/12}` 拍格（拒 `1/9`）与 `align_ln_tails_to_musical_grid`，`torosu_bridge.py` 兼容 `fln` 升格时的默认音效字段归一化。
   - **防覆盖时间戳导出**：`export_routes.py` 每次单曲/多难度/批量导出统一生成 `YYYYMMDD-HHMMSS` 时间戳，写入 `Title`/`TitleUnicode`、`.osu` 文件名与 `.osz`/`.zip` 下载名（长标题仅截断前缀保留时间戳）；`static/js/core.js` 的 `downloadBlob` 解析 `Content-Disposition` 保留服务端时间戳文件名。
   - **三种出谱模式**：`v32_agent`（默认）、`v32_pure`（2.0 旗舰直出）、`ab_compare`（单次 GPU 推理同包产出直出 + 精修双难度 A/B 对比）。
   - **离线/无 GPU 回退**：无本地 V32 运行时（如 CI）自动走 `compiler/compiler.py` 动力学编舞器，保障测试快速稳定。

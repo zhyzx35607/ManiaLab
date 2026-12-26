@@ -96,9 +96,13 @@ def v32_skeleton_key(
     offset_ms: float,
     division: int,
     timing_source: str,
-    difficulty: float,
-    hold_note_ratio: float,
+    difficulty: float | None,
+    hold_note_ratio: float | None,
     vocal_boost_mode: str,
+    key_style: str = "auto",
+    descriptors: tuple[str, ...] | list[str] | None = None,
+    musical_grid: bool = False,
+    torosu_ln_mode: str = "keep",
 ) -> str:
     payload = {
         "schema_version": SCHEMA_VERSION,
@@ -108,10 +112,18 @@ def v32_skeleton_key(
         "offset_ms": round(float(offset_ms), 2),
         "division": int(division),
         "timing_source": str(timing_source),
-        "difficulty": round(float(difficulty), 2),
-        "hold_note_ratio": round(float(hold_note_ratio), 3),
+        "difficulty": None if difficulty is None else round(float(difficulty), 2),
+        "hold_note_ratio": None if hold_note_ratio is None else round(float(hold_note_ratio), 3),
         "vocal_boost_mode": str(vocal_boost_mode),
     }
+    if key_style and key_style != "auto":
+        payload["key_style"] = str(key_style)
+    if descriptors:
+        payload["descriptors"] = list(descriptors)
+    if musical_grid:
+        payload["musical_grid"] = True
+    if torosu_ln_mode and torosu_ln_mode != "keep":
+        payload["torosu_ln_mode"] = str(torosu_ln_mode)
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     return f"skel-{model_variant}-{int(model_keys)}k-{digest}"
 

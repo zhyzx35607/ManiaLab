@@ -182,10 +182,17 @@
           : '采音骨架：纯声学近似（未启用 V32）',
         cls: isV32Rhythm ? 'pill pill-ok' : 'pill pill-warn',
       });
+      if (prov.cpop_conditioning?.label) {
+        chips.push({
+          label: `华语档位：${prov.cpop_conditioning.label}`,
+          cls: 'pill pill-accent',
+        });
+      }
       if (rep.surgical_report) {
         const sr = rep.surgical_report;
+        const leakStr = sr.leaks_filled_count > 0 ? ` · 补漏音 ${sr.leaks_filled_count} 处` : '';
         chips.push({
-          label: `手术刀精修：保留原谱 ${Math.round((sr.retained_ratio || 0) * 100)}% · 应用 ${sr.applied_count || 0} / 拦截 ${sr.rejected_count || 0}`,
+          label: `手术刀精修：保留原谱 ${Math.round((sr.retained_ratio || 0) * 100)}% · 应用 ${sr.applied_count || 0} / 拦截 ${sr.rejected_count || 0}${leakStr}`,
           cls: 'pill pill-accent',
         });
       }
@@ -776,6 +783,20 @@
       });
     });
 
+    document.getElementById('bpmDoubleBtn')?.addEventListener('click', () => {
+      const bpmIn = document.getElementById('singleBpmInput');
+      const cur = Number(bpmIn?.value);
+      if (!bpmIn || !Number.isFinite(cur) || cur <= 0) return;
+      bpmIn.value = String(Math.min(1000, Math.round(cur * 2 * 100) / 100));
+      showToast(`已倍频至 ${bpmIn.value} BPM，点击「保存拍线」生效`, 'info');
+    });
+    document.getElementById('bpmHalfBtn')?.addEventListener('click', () => {
+      const bpmIn = document.getElementById('singleBpmInput');
+      const cur = Number(bpmIn?.value);
+      if (!bpmIn || !Number.isFinite(cur) || cur <= 0) return;
+      bpmIn.value = String(Math.max(10, Math.round((cur / 2) * 100) / 100));
+      showToast(`已折半至 ${bpmIn.value} BPM，点击「保存拍线」生效`, 'info');
+    });
     document.getElementById('saveTimingBtn')?.addEventListener('click', saveManualTiming);
     document.getElementById('resetTimingBtn')?.addEventListener('click', resetManualTiming);
     document.getElementById('singleGenerateBtn')?.addEventListener('click', () => runSingleGenerate(false));
