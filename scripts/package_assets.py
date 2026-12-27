@@ -49,7 +49,7 @@ PROFILES = {
         instruments=False,
         pattern_prior=False,
         mapperatorinator_install=True,
-        lora_support=True,
+        lora_support=False,
     ),
 }
 
@@ -280,22 +280,22 @@ def stage_assets(root, destination, profile, *, uv_path=None):
 
 
 def start_guide(version, enabled):
-    if enabled.get('lora_support'):
+    if enabled.get('mapperatorinator_install'):
         return (
-            f'ManiaLab {version} 工作台版\n'
+            f'ManiaLab {version} 工作台版（音游 LN 谱面生成 Agent · 6–10K）\n'
             '1. 完整解压文件夹，双击 ManiaLab.exe；无需另装 Python、Docker 或 CUDA。\n'
-            '2. 导入歌曲（批量最多 20 首）并检查采音与 BPM / Offset；批量 V32 会逐首串行保存进度，'
-            '刷新后可从最近批次继续未完成的歌曲。\n'
-            '3. 选择 6–10K 与切指偏米 rice_stream、叠键偏米 rice_jack、'
-            '综合随歌 hybrid_adaptive、精致 LN ln_focus 或已有谱 Torosu 改造 torosu_remap；'
-            '可在精致 LN 预设中选择已扫描到的 LoRA。\n'
-            '4. 检查竖屏下落预览与键型摘要，逐首导出 .osz 或下载整套谱包 ZIP。\n'
-            '首次使用 V32 时按提示准备运行环境；NVIDIA GPU 可自动启用 CUDA，'
-            '无 GPU 时使用 CPU。V32 模型权重按需下载，FFmpeg 与 Torosu CLI 已随包提供。\n'
-            '本机 LoRA 放在 assets/lora/<名称>/，目录需含 adapter_config.json 与 '
-            'adapter_model.safetensors；自定义 LoRA 可在界面选择。\n'
-            '项目及日志：%LOCALAPPDATA%\\ManiaLab\\。结构检查和自动指标不替代真实歌曲试听与 osu! 实打。\n'
-            '版本能力、组件与 LoRA 清单见 release-manifest.json。\n'
+            '2. 单曲制谱（Tab 1）：导入音频或 .osz 音源包（仅提取音频、封面与红线 BPM/Offset，不转键）；\n'
+            '   可选 6–10K 多选、出谱模式（V32 旗舰 + LLM 手术刀精修 / 纯 V32 旗舰直出 / 同包 A/B 双版对比）、\n'
+            '   风格方向（AI 自适应 / 华语放手（V32 原生）/ 赛图放手（2.0 长轨协调）/ 流行叙事 / 节奏踩鼓 / 综合平衡）。\n'
+            '3. 批量抽卡出包（Tab 2）：最多 20 首，支持全局默认 + 单曲独立覆盖（风格/星数/版数/提示词/键数/BPM），\n'
+            '   可导出合集 ZIP 或合并总包 .osz；已分析曲目按 audio_sha256 全局共享缓存，重复抽卡不重复推理。\n'
+            '4. 可选 LLM 导演：点右上角「设置」填写通用 OpenAI 兼容 API（Base URL / Model / API Key），\n'
+            '   API Key 仅存本机 %LOCALAPPDATA%\\ManiaLab\\user_settings.json，全链路脱敏且绝不写入 .osz。\n'
+            '   不配置 API Key 亦可离线使用纯 V32 或本地规则回退。\n'
+            '5. 首次使用 V32 时按提示准备运行环境（目标硬件 RTX 4050 6 GB VRAM 起，无 GPU 自动走回退路径）；\n'
+            '   FFmpeg 与 Torosu CLI 已随包提供。\n'
+            '6. 项目、缓存及日志位于 %LOCALAPPDATA%\\ManiaLab\\。自动指标不替代真实歌曲试听与 osu! 实打。\n'
+            '版本能力与组件清单见 release-manifest.json。\n'
         )
     components = ['混音／导入声轨通用采音']
     if enabled['separation_four']:

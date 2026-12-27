@@ -27,6 +27,7 @@ cli_args=parser.parse_args()
 profile=cli_args.profile
 enabled=capabilities(profile)
 from build_provenance import (
+    V32_VOCAL_WORKER_FILES,
     archive_payload_inventory,
     sha256,
     torosu_cli_binary,
@@ -135,7 +136,13 @@ uv_binary=None
 uv_identity=None
 if enabled['mapperatorinator_install']:
     uv_binary=build_root/'inputs'/'uv.exe'
-    uv_identity=download_uv_binary(uv_binary)
+    local_uv=os.environ.get('MANIALAB_UV_BINARY')
+    if local_uv and Path(local_uv).is_file():
+        uv_binary.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(local_uv,uv_binary)
+        uv_identity=verify_uv_binary(uv_binary,check_version=True)
+    else:
+        uv_identity=download_uv_binary(uv_binary)
 license_stage=build_root/'licenses'
 stage_license_inputs(ROOT/'licenses', license_stage, enabled)
 runtime_license_files, runtime_license_inventory = stage_runtime_licenses(
@@ -187,13 +194,13 @@ args=[sys.executable,'-m','PyInstaller','--noconfirm','--name','ManiaLab','--con
       '--add-binary',f'{torosu_cli};engines/torosu_cli',
       '--add-data',f'{ROOT / "vendor/mapperatorinator/template.osu"};vendor/mapperatorinator',
       '--copy-metadata','numpy','--copy-metadata','scipy','--copy-metadata','onnxruntime',
-      '--copy-metadata','pypinyin',
+      '--copy-metadata','pypinyin','--copy-metadata','rosu-pp-py',
+      '--collect-submodules','manialab','--collect-all','rosu_pp_py',
       '--collect-all','imageio_ffmpeg','--collect-binaries','onnxruntime','--exclude-module','pytest',
       '--workpath',str(workpath),'--distpath',str(distpath),'--specpath',str(specpath),
       str(ROOT / 'launcher.py')]
 if enabled['mapperatorinator_install']:
-    for worker_script in ('v32_separate_vocals.py', 'v32_section_worker.py',
-                          'separate_audio.py', 'worker_lifetime.py'):
+    for worker_script in V32_VOCAL_WORKER_FILES:
         args.extend((
             '--add-data',
             f'{ROOT / "scripts" / worker_script};scripts',

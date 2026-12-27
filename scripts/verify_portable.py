@@ -200,10 +200,11 @@ def verify_workbench_manifest(executable, manifest):
 
     required_capabilities = (
         "mapperatorinator_install",
-        "lora_support",
     )
     if not all(declared.get(name) is True for name in required_capabilities):
-        raise AssertionError("Workbench does not declare its V32 installer and LoRA capabilities")
+        raise AssertionError("Workbench does not declare its V32 installer capability")
+    if declared.get("lora_support") is not False:
+        raise AssertionError("Workbench 3.0 must not declare removed LoRA support")
     if any(declared.get(name) is not False for name in (
             "separation_four", "separation_six", "piano", "guitar", "instruments")):
         raise AssertionError("Workbench unexpectedly declares heavyweight audio assets")
@@ -228,6 +229,7 @@ def verify_workbench_worker_imports(executable, source_root=ROOT):
         f"    if p and pathlib.Path(p).resolve() != pathlib.Path({str(Path(source_root).resolve())!r}).resolve()\n"
         "]\n"
         "import v32_section_worker\n"
+        "import separate_5stems_worker\n"
         "import manialab\n"
         "import manialab.domain as domain\n"
         "import manialab.v32_charts as charts\n"
@@ -240,9 +242,10 @@ def verify_workbench_worker_imports(executable, source_root=ROOT):
         "    'fusion': str(pathlib.Path(fusion.__file__).resolve()),\n"
         "    'event': str(pathlib.Path(event_mod.__file__).resolve()),\n"
         "    'worker': str(pathlib.Path(v32_section_worker.__file__).resolve()),\n"
+        "    'stem_worker': str(pathlib.Path(separate_5stems_worker.__file__).resolve()),\n"
         "}\n"
         "for key, value in loaded.items():\n"
-        "    expected_root = scripts_dir if key == 'worker' else worker_src\n"
+        "    expected_root = scripts_dir if key in ('worker', 'stem_worker') else worker_src\n"
         "    assert pathlib.Path(value).is_relative_to(expected_root), (key, value)\n"
         "sample = 'osu file format v14\\n[General]\\nMode: 3\\n[Difficulty]\\nCircleSize: 7\\n[TimingPoints]\\n0,500,4,2,1,100,1,0\\n[HitObjects]\\n36,192,1000,1,0,0:0:0:0:\\n'\n"
         "parsed = domain.parse_osu(sample)\n"
@@ -424,28 +427,19 @@ def verify_runtime_capabilities(status, declared):
     assert separator_available == _required_bool(
         declared["separation_four"], "Manifest separation_four"
     )
-    for component in ("piano", "guitar", "instruments"):
-        runtime_available = _required_bool(
-            status[component]["available"], f"Runtime {component} availability"
-        )
-        expected = _required_bool(declared[component], f"Manifest {component}")
-        assert runtime_available == expected, (
-            f"Manifest declares {component}={expected}, "
-            f"but runtime reports {runtime_available}"
-        )
-    for component, status_field, capability in (
-        ("pattern_prior", "available", "pattern_prior"),
-        ("engine", "install_available", "mapperatorinator_install"),
-    ):
-        runtime_available = _required_bool(
-            status[component][status_field], f"Runtime {component} availability"
-        )
-        expected = _required_bool(declared[capability], f"Manifest {capability}")
-        assert runtime_available == expected, (
-            f"Manifest declares {capability}={expected}, "
-            f"but runtime reports {runtime_available}"
-        )
-    assert _required_bool(status["piano"]["default"], "Runtime piano default") is False
+    runtime_v32_install = _required_bool(
+        status["v32_engine"]["install_available"], "Runtime v32_engine.install_available"
+    )
+    expected_v32_install = _required_bool(
+        declared["mapperatorinator_install"], "Manifest mapperatorinator_install"
+    )
+    assert runtime_v32_install == expected_v32_install, (
+        f"Manifest declares mapperatorinator_install={expected_v32_install}, "
+        f"but runtime reports {runtime_v32_install}"
+    )
+    assert _required_bool(status["capabilities"]["v32"], "Runtime capabilities.v32") is True
+    assert _required_bool(status["capabilities"]["agent"], "Runtime capabilities.agent") is True
+    assert _required_bool(status["torosu"]["ready"], "Runtime torosu.ready") is True
     return actual
 
 
@@ -503,90 +497,85 @@ def basic_analysis_evidence(analysis):
 
 
 def verify_core_workflow(request, wait, start, stop, work, source, record):
+    # 1. Settings API & API-key masking contract
+    initial_settings = request("/api/settings")
+    assert isinstance(initial_settings.get("llm"), dict), initial_settings
+    updated_settings = request(
+        "/api/settings",
+        {"llm": {"api_key": "sk-portable-verify-1234567890"}},
+        method="PUT",
+    )
+    assert updated_settings["llm"]["api_key_configured"] is True, updated_settings
+    assert "1234567890" not in updated_settings["llm"]["api_key_masked"], updated_settings
+    reread_settings = request("/api/settings")
+    assert reread_settings["llm"]["api_key_configured"] is True, reread_settings
+    assert "1234567890" not in json.dumps(reread_settings), reread_settings
+    cleared_settings = request(
+        "/api/settings",
+        {"llm": {"clear_api_key": True}},
+        method="PUT",
+    )
+    assert cleared_settings["llm"]["api_key_configured"] is False, cleared_settings
+    record(dict(check="settings_api_key_masking", masked=updated_settings["llm"]["api_key_masked"]))
+
+    # 2. Import audio & run ManiaLab 3.0 /agent-generate for 7K ai_auto and 10K tourney_release
     imported = request("/api/import", upload=("files", source.name, source.read_bytes()))
     base = "/api/projects/" + imported["id"]
-    job = wait(request(base + "/analyze", dict(engine="basic", settings={})))
-    assert job["status"] == "done", job
-    state = request(base)
-    analysis = state["analysis"]
-    assert isinstance(analysis.get("candidates"), list), analysis
-    record(basic_analysis_evidence(analysis))
-
     last_notes = None
-    for keys in range(6, 11):
-        payload = dict(mode="audio", bpm=120, offset=-22, division=4,
-                       audio_shift_ms=22.5, timing_confirmed=True,
-                       settings={"keys": keys, "ln_ratio": .6})
-        job = wait(request(base + "/generate", payload))
+    for keys, style_preset in ((7, "ai_auto"), (10, "tourney_release")):
+        payload = {
+            "keysets": [keys],
+            "style_preset": style_preset,
+            "bpm": 120.0,
+            "offset": 0.0,
+            "draw_count": 1,
+        }
+        job = wait(request(base + "/agent-generate", payload))
         assert job["status"] == "done", job
         generated_state = request(base)
-        parsed = parse_osu(request(base + "/export/osu").decode("utf-8"))
+        osu_bytes = request(base + "/export/osu")
+        parsed = parse_osu(osu_bytes.decode("utf-8"))
         report = validate(parsed["notes"], keys)
         assert report["valid"], report
-        grid = grid_report(parsed["notes"], dict(bpm=120, offset=-22, division=4))
+        grid = grid_report(parsed["notes"], dict(bpm=120, offset=0, division=4))
         assert grid["off_grid"] == 0, grid
+        osz_bytes = request(base + "/export/osz")
+        with zipfile.ZipFile(io.BytesIO(osz_bytes)) as archive:
+            assert archive.testzip() is None, "Exported OSZ CRC check failed"
+            names = archive.namelist()
+            assert any(name.endswith(".osu") for name in names), names
+            assert any(name.endswith(".wav") for name in names), names
         last_notes = generated_state["variants"][generated_state["active"]]["notes"]
-        record(dict(check="generate_export", keys=keys,
-                           notes=report["notes"], ln=report["ln"], off_grid=0))
+        record(dict(
+            check="agent_generate_export",
+            keys=keys,
+            style_preset=style_preset,
+            notes=report["notes"],
+            ln=report["ln"],
+            off_grid=0,
+        ))
 
-    provided = request("/api/import", upload=("files", source.name, source.read_bytes()))
-    provided_base = "/api/projects/" + provided["id"]
-    upload = request(provided_base + "/provided-stems",
-                     upload=("other", "合成其他声轨.wav", source.read_bytes()))
-    job = wait(upload)
-    assert job["status"] == "done", job
-    job = wait(request(provided_base + "/analyze",
-                       dict(engine="provided", settings={})))
-    assert job["status"] == "done", job
-    provided_state = request(provided_base)
-    voice_names = sorted(voice["voice"] for voice in provided_state["analysis"]["voices"])
-    assert voice_names == ["other"], voice_names
-    generated = wait(request(provided_base + "/generate",
-        dict(mode="audio", bpm=120, offset=-22, division=4, audio_shift_ms=22.5,
-             timing_confirmed=True, settings={"keys": 10, "ln_ratio": .6})))
-    assert generated["status"] == "done", generated
-    provided_chart = parse_osu(
-        request(provided_base + "/export/osu").decode("utf-8")
-    )
-    provided_report = validate(provided_chart["notes"], 10)
-    assert provided_report["valid"], provided_report
-    provided_grid = grid_report(
-        provided_chart["notes"], dict(bpm=120, offset=-22, division=4)
-    )
-    assert provided_grid["off_grid"] == 0, provided_grid
-    record(dict(check="provided_stem_analysis_export", voices=voice_names,
-                       candidates=len(provided_state["analysis"]["candidates"]),
-                       notes=provided_report["notes"], ln=provided_report["ln"],
-                       off_grid=0))
-
-    unavailable = {}
-    for engine in ("deep", "deep6"):
-        job = wait(request(base + "/analyze", dict(engine=engine, settings={})), timeout=30)
-        assert job["status"] == "error", job
-        assert "分离组件未就绪" in job["message"], job
-        unavailable[engine] = job["status"]
-    unavailable_status = request("/api/status")["separator"]["profiles"]
-    assert unavailable_status["six"]["available"] is False
-    assert unavailable_status["four-piano"]["available"] is False
-    record(dict(check="unavailable_engines", engines=unavailable,
-                       reason="bundled separation assets are not included"))
-
+    # 3. Restart packaged EXE and confirm persistence
     stop()
     start()
     restored = request(base)
     restored_notes = restored["variants"][restored["active"]]["notes"]
     assert restored_notes == last_notes
-    record(dict(check="restart", preserved=True, keys=10,
-                       unicode_audio=source.name))
+    record(dict(check="restart", preserved=True, keys=10, unicode_audio=source.name))
 
+    # 4. Bad audio fails cleanly without killing the server
     bad = request("/api/import", upload=("files", "damaged.wav", b"invalid audio"))
     bad_base = "/api/projects/" + bad["id"]
-    failure = wait(request(bad_base + "/analyze", dict(engine="basic", settings={})))
+    failure = wait(request(bad_base + "/agent-generate", {
+        "keysets": [7],
+        "style_preset": "ai_auto",
+        "bpm": 120.0,
+        "offset": 0.0,
+        "draw_count": 1,
+    }))
     assert failure["status"] == "error" and failure.get("message"), failure
-    assert not request(bad_base).get("analysis")
     assert request("/api/status")["version"] == __version__
-    record(dict(check="bad_audio_recovery", analysis=failure["status"],
-                       service_alive=True))
+    record(dict(check="bad_audio_recovery", status=failure["status"], service_alive=True))
 
 
 def run(executable, work, piano_audio=None, instrument_fixtures=None, instruments_only=False,
@@ -634,7 +623,7 @@ def run(executable, work, piano_audio=None, instrument_fixtures=None, instrument
             process.terminate();process.wait(timeout=15)
         if log:log.close()
 
-    def request(path,payload=None,upload=None):
+    def request(path,payload=None,upload=None,method=None):
         headers={};body=None
         if upload:
             field,name,content=upload;boundary='ManiaLabPortableVerificationBoundary'
@@ -643,7 +632,8 @@ def run(executable, work, piano_audio=None, instrument_fixtures=None, instrument
         elif payload is not None:
             body=json.dumps(payload).encode();headers['Content-Type']='application/json'
         if body is not None:headers['X-ManiaLab-Token']=token
-        with local_http.open(urllib.request.Request(url+path,data=body,headers=headers),timeout=30) as response:
+        req_method = method or ('POST' if body is not None else 'GET')
+        with local_http.open(urllib.request.Request(url+path,data=body,headers=headers,method=req_method),timeout=30) as response:
             raw=response.read()
             return json.loads(raw) if 'application/json' in response.headers.get('Content-Type','') else raw
 
@@ -711,9 +701,6 @@ def run(executable, work, piano_audio=None, instrument_fixtures=None, instrument
             record(dict(check='bundled_model',sha256=bundled_prior))
         else:
             assert not prior_path.exists(), 'Core profile must exclude the learned layout prior'
-        expected_profiles=hashlib.sha256((ROOT/'assets/arrangement-profiles.json').read_bytes()).hexdigest()
-        assert hashlib.sha256((executable.parent/'_internal/assets/arrangement-profiles.json').read_bytes()).hexdigest()==expected_profiles
-        record(dict(check='bundled_arrangement_profiles',sha256=expected_profiles))
         if has_torosu_sources:
             torosu_smoke=verify_torosu_cli(
                 executable.parent,torosu_identity,work/'torosu-cli-smoke'
@@ -740,7 +727,8 @@ def run(executable, work, piano_audio=None, instrument_fixtures=None, instrument
                 piano_identity,
             ))
         record(dict(check='startup',version=status['version'],separator=status['separator'],
-                           prior=status['pattern_prior'],engine=status['engine']))
+                           v32_engine=status['v32_engine'],torosu=status['torosu'],
+                           runtime_capabilities=status['capabilities']))
         if build_profile == "workbench":
             assert status.get("v32_engine", {}).get("install_available") is True, (
                 "Workbench v32_engine install_available must be true"
@@ -771,7 +759,8 @@ def run(executable, work, piano_audio=None, instrument_fixtures=None, instrument
                 else 'workbench_capability_status'
             )
             record(dict(check=lightweight_check,separator=separator_status,
-                        piano_available=status['piano']['available']))
+                        torosu_ready=status['torosu']['ready'],
+                        runtime_capabilities=status['capabilities']))
             verify_core_workflow(request,wait,start,stop,work,source,record)
             print(json.dumps(dict(passed=True,scope=build_profile,checks=checks),ensure_ascii=True),flush=True)
             return

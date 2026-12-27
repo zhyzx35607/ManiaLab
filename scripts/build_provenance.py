@@ -14,6 +14,7 @@ V32_VOCAL_WORKER_FILES = (
     'v32_separate_vocals.py',
     'v32_section_worker.py',
     'separate_audio.py',
+    'separate_5stems_worker.py',
     'worker_lifetime.py',
 )
 V32_WORKER_VENDOR_FILES = (

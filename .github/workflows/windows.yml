@@ -44,6 +44,8 @@ jobs:
         run: |
           rustup run stable-x86_64-pc-windows-msvc cargo test --locked --manifest-path engines/torosu_cli/Cargo.toml
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup run stable-x86_64-pc-windows-msvc cargo build --release --locked --manifest-path engines/torosu_cli/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify release tag matches source version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -456,3 +458,55 @@ jobs:
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
+
+  publish-release:
+    needs: verify
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download verified artifact and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist_assets
+          gh run download "$RUN_ID" --repo "$REPO" --name ManiaLab-windows-x64 --dir dist_assets
+          ls -lh dist_assets
+          (cd dist_assets && tr -d '\r' < SHA256SUMS.txt | sha256sum -c -)
+          ZIP_NAME="$(tr -d '\r' < dist_assets/SHA256SUMS.txt | awk '{print $2}')"
+          python3 -c "import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None, 'ZIP CRC failed'; print('ZIP CRC OK:', sys.argv[1])" "dist_assets/$ZIP_NAME"
+          cat > release_notes.md <<'EOF'
+          # ManiaLab 3.0.0 — Windows 便携工作台版
+
+          面向 osu!mania 6–10K（重点 7K / 10K，聚焦华语歌曲）的本地**「音游 LN 谱面生成 Agent」**。
+
+          ## 主要更新
+          - **纯净 V32 旗舰基线 + 非破坏性手术刀 LLM Agent**：恢复 `20261226-141539` 黄金原生参数（慢中速默认 `4.8–5.2 / LN 0.58`，干净 `1/4` 主拍格），杜绝整谱重写破坏 V32 人类级键型；支持 `V32 旗舰 + LLM 手术刀精修`、`纯 V32 旗舰直出`、`同包 A/B 双版对比`。
+          - **正式接通 2.0 经典「赛图放手（v7 长轨协调）」**：单曲与批量均新增 `赛图放手（2.0 长轨协调）`（提示词含“赛图/赛图放手/长轨放手”自动路由），共享 V32 骨架缓存秒级切换。
+          - **极简双 Tab 工作台 & 全局共享缓存**：支持单曲制谱与批量抽卡出包（最多 20 首、全局默认 + 单曲独立覆盖、单首秒级重抽）、`.osz` 仅导入音频/封面/红线（零转键）、原生 `<audio>` 对照《谱师创作笔记》时间戳试听、带 `YYYYMMDD-HHMMSS` 时间戳防覆盖导出与 `.osu` Bookmarks 书签。
+          - **OpenAI 兼容 API（可选）**：支持 DeepSeek / SiliconFlow / OpenRouter / 本地 Ollama / 自定义端点（API Key 仅存本机 `user_settings.json`，全链路脱敏）。
+          - **移除旧版冗余能力**：彻底移除转键、测拍实验室、下落预览画布、逐音符编辑器、本机 LoRA 挂载及 `mapper_style`。
+
+          ## 使用方式
+          1. 下载下方 `ManiaLab-3.0.0-windows-x64-workbench.zip` 并完整解压。
+          2. 双击 `ManiaLab.exe` 启动（FFmpeg 与 Torosu CLI 已随包提供，无需另装 Python/Rust）。
+          3. 首次使用 V32 按界面提示准备运行环境；可先用 `SHA256SUMS.txt` 校验压缩包完整性。
+          EOF
+          PRERELEASE_FLAG="--prerelease=false"
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist_assets/$ZIP_NAME" "dist_assets/SHA256SUMS.txt" --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --draft=false "$PRERELEASE_FLAG" --title "ManiaLab $TAG" --notes-file release_notes.md
+          else
+            gh release create "$TAG" "dist_assets/$ZIP_NAME" "dist_assets/SHA256SUMS.txt" --repo "$REPO" --title "ManiaLab $TAG" --notes-file release_notes.md "$PRERELEASE_FLAG"
+          fi
+          gh release view "$TAG" --repo "$REPO" --json url,assets
