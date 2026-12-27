@@ -678,6 +678,15 @@
       document.getElementById('settingStemEngine').value = data.stem_engine || 'bs_roformer_sw';
       document.getElementById('settingCacheInfo').textContent =
         `已缓存 ${data.cache?.songs || 0} 首 · ${formatBytes(data.cache?.bytes || 0)}`;
+      const songsIn = document.getElementById('settingSongsDir');
+      if (songsIn) songsIn.value = data.osu_songs_dir || '';
+      const atlasEl = document.getElementById('settingAtlasInfo');
+      if (atlasEl) {
+        const ra = data.ranked_atlas || {};
+        atlasEl.textContent = ra.exists
+          ? `已索引 ${ra.maps_indexed || 0} 张 / ${ra.excerpt_count || 0} 段 4 小节范例`
+          : '尚未建立参考图谱';
+      }
       document.getElementById('settingsBackdrop')?.classList.remove('hidden');
       document.getElementById('settingsDrawer')?.classList.remove('hidden');
     } catch (err) {
@@ -703,10 +712,11 @@
       llm.api_key = keyVal;
     }
     const stemEngine = document.getElementById('settingStemEngine').value;
+    const osuSongsDir = (document.getElementById('settingSongsDir')?.value || '').trim();
     try {
       const updated = await apiJson('/api/settings', {
         method: 'PUT',
-        json: { llm, stem_engine: stemEngine },
+        json: { llm, stem_engine: stemEngine, osu_songs_dir: osuSongsDir },
       });
       state.clearApiKeyPending = false;
       document.getElementById('settingApiKey').value = '';
@@ -757,6 +767,28 @@
     }
   }
 
+  async function buildRankedAtlas() {
+    const btn = document.getElementById('buildAtlasBtn');
+    const info = document.getElementById('settingAtlasInfo');
+    if (btn) btn.disabled = true;
+    if (info) info.textContent = '正在只读扫描并建立参考图谱…';
+    try {
+      const songsDir = (document.getElementById('settingSongsDir')?.value || '').trim();
+      const res = await apiJson('/api/settings/ranked-atlas/build', {
+        method: 'POST',
+        json: songsDir ? { songs_dir: songsDir } : {},
+      });
+      const ra = res.ranked_atlas || {};
+      if (info) info.textContent = `已索引 ${ra.maps_indexed || 0} 张 / ${ra.excerpt_count || 0} 段 4 小节范例`;
+      showToast('本地 Ranked 参考图谱已更新', 'ok');
+    } catch (err) {
+      if (info) info.textContent = `构建失败：${err.message}`;
+      showToast(`参考图谱构建失败：${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function init() {
     document.getElementById('tabBtnSingle')?.addEventListener('click', () => setActiveTab('single'));
     document.getElementById('tabBtnBatch')?.addEventListener('click', () => setActiveTab('batch'));
@@ -767,6 +799,7 @@
     document.getElementById('saveSettingsBtn')?.addEventListener('click', saveSettings);
     document.getElementById('testLlmBtn')?.addEventListener('click', testLlmConnection);
     document.getElementById('clearCacheBtn')?.addEventListener('click', clearCache);
+    document.getElementById('buildAtlasBtn')?.addEventListener('click', buildRankedAtlas);
     document.getElementById('clearApiKeyBtn')?.addEventListener('click', () => {
       state.clearApiKeyPending = true;
       document.getElementById('settingApiKey').value = '';

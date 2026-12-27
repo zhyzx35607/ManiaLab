@@ -369,6 +369,16 @@
         <span id="settingCacheInfo" class="muted">已缓存 0 首 · 0 MB</span>
         <button id="clearCacheBtn" type="button" class="btn btn-ghost">清理缓存</button>
       </div>
+
+      <h3>本地 Ranked 谱面参考图谱（只读）</h3>
+      <div class="field">
+        <label for="settingSongsDir">osu! Songs 目录（留空自动检测，仅只读索引）</label>
+        <input id="settingSongsDir" type="text" placeholder="留空自动检测本机 osu!\Songs">
+      </div>
+      <div class="cache-row">
+        <span id="settingAtlasInfo" class="muted">尚未建立参考图谱</span>
+        <button id="buildAtlasBtn" type="button" class="btn btn-ghost btn-xs">建立 / 更新参考图谱</button>
+      </div>
     </div>
     <div class="drawer-foot">
       <button id="saveSettingsBtn" type="button" class="btn btn-primary">保存设置</button>

@@ -52,6 +52,7 @@ def _default_settings() -> dict:
             "api_key": "",
         },
         "stem_engine": "bs_roformer_sw",
+        "osu_songs_dir": "",
     }
 
 
@@ -95,6 +96,7 @@ def _load_raw_settings(data_root: Path) -> dict:
             "api_key": str(llm.get("api_key") or "")[:512],
         },
         "stem_engine": stem_engine,
+        "osu_songs_dir": str(loaded.get("osu_songs_dir") or "")[:512],
     }
 
 
@@ -111,6 +113,8 @@ def _save_raw_settings(data_root: Path, settings: dict) -> None:
 
 
 def public_settings(data_root: Path, media_cache=None) -> dict:
+    from .ranked_atlas import atlas_status
+
     raw = _load_raw_settings(data_root)
     llm = raw["llm"]
     api_key = llm.get("api_key", "")
@@ -124,6 +128,8 @@ def public_settings(data_root: Path, media_cache=None) -> dict:
             "api_key_masked": mask_api_key(api_key),
         },
         "stem_engine": raw["stem_engine"],
+        "osu_songs_dir": raw.get("osu_songs_dir", ""),
+        "ranked_atlas": atlas_status(data_root, songs_dir=raw.get("osu_songs_dir")),
         "cache": {"songs": cache_stats["songs"], "bytes": cache_stats["bytes"]},
         "provider_presets": PROVIDER_PRESETS,
         "stem_engines": list(STEM_ENGINES),
@@ -175,6 +181,11 @@ def register_settings_routes(app, *, data_root: Path, media_cache=None):
                 if stem_engine not in STEM_ENGINES:
                     raise ValueError("分轨引擎必须为 bs_roformer_sw 或 htdemucs_6s")
                 current["stem_engine"] = stem_engine
+            if "osu_songs_dir" in payload:
+                songs_dir = payload["osu_songs_dir"]
+                if not isinstance(songs_dir, str):
+                    raise ValueError("osu! Songs 目录必须为字符串")
+                current["osu_songs_dir"] = songs_dir.strip()[:512]
             llm_patch = payload.get("llm")
             if llm_patch is not None:
                 if not isinstance(llm_patch, dict):
@@ -245,3 +256,21 @@ def register_settings_routes(app, *, data_root: Path, media_cache=None):
             return jsonify(ok=True, cleared_songs=0, freed_bytes=0)
         result = media_cache.clear(sha)
         return jsonify(ok=True, **result)
+
+    @app.post("/api/settings/ranked-atlas/build")
+    def build_ranked_atlas_route():
+        from .ranked_atlas import ATLAS_FILENAME, build_ranked_atlas, default_osu_songs_dir
+
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            raise ValueError("图谱构建请求必须为 JSON 对象")
+        raw = _load_raw_settings(data_root)
+        songs_raw = str(payload.get("songs_dir") if payload.get("songs_dir") is not None else raw.get("osu_songs_dir") or "").strip()
+        target_dir = Path(songs_raw) if songs_raw else default_osu_songs_dir()
+        if target_dir is None or not target_dir.is_dir():
+            return jsonify(ok=False, error="未找到有效的 osu! Songs 目录，请手动填写路径"), 400
+        try:
+            summary = build_ranked_atlas(target_dir, data_root / ATLAS_FILENAME)
+        except Exception as err:
+            return jsonify(ok=False, error=f"构建参考图谱失败：{str(err)[:200]}"), 500
+        return jsonify(ok=True, ranked_atlas=summary)
