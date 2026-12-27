@@ -30,8 +30,6 @@ from ..compiler.ascii_render import render_key_moments_ascii
 from ..compiler.compiler import compile_chart
 from ..compiler.default_blueprint import build_adaptive_blueprint
 from ..compiler.guardrails import evaluate_compiled_chart
-from ..compiler.high_star_densifier import densify_to_target_stars
-from ..compiler.release_sculptor_cpop import sculpt_cpop_low_release
 from ..domain import Note, export_osu, parse_osu
 from ..fast_timing import analyze_fast_timing
 from ..mapper_metadata import effective_metadata
@@ -43,7 +41,7 @@ from ..stem_engine import TARGET_SR
 from ..v32_descriptors import KEY_STYLE_DESCRIPTORS
 from .analyst import analyze_song_concept
 from .choreographer import choreograph_blueprint
-from .cpop_profile import build_music_section_arc, resolve_cpop_v32_conditioning
+from .cpop_profile import resolve_cpop_v32_conditioning
 from .critic import critique_and_refine
 from .llm_client import OpenAICompatibleClient, load_llm_config, scrub_secret
 from .surgical_director import direct_surgical_polish, plan_v32_section_arc
@@ -259,14 +257,7 @@ def _run_flagship_v32_path(
             arc_overrides = []
 
     # Run FULL 2.0 V32 flagship pipeline ONCE in an isolated state clone!
-    music_arc = build_music_section_arc(
-        music_score,
-        base_ln_ratio=cpop_cond["v32_hold_note_ratio"],
-        bpm=float(tempo["bpm"]),
-        meter=int(tempo["meter"]),
-        offset_ms=float(tempo["offset"]),
-        star_tier=cpop_cond["star_tier"],
-    )
+    use_mgrid = bool(cpop_cond.get("musical_grid", False))
     v32_payload: dict[str, Any] = {
         "preset": style_id,
         "style_preset": style_id,
@@ -276,16 +267,17 @@ def _run_flagship_v32_path(
         "keysets": sorted_keysets,
         "difficulty": cpop_cond["v32_difficulty"],
         "hold_note_ratio": cpop_cond["v32_hold_note_ratio"],
-        "cfg_scale": cpop_cond.get("cfg_scale", 1.6),
-        "timeshift_bias": cpop_cond.get("timeshift_bias", 0.3),
+        "cfg_scale": cpop_cond.get("cfg_scale", 1.0),
+        "timeshift_bias": cpop_cond.get("timeshift_bias", 0.4),
         "v32_bpm_multiplier": cpop_cond.get("v32_bpm_multiplier", 1),
         "torosu_ln_mode": cpop_cond["torosu_ln_mode"],
-        "musical_grid": True,
+        "musical_grid": use_mgrid,
         "bpm": tempo["bpm"],
         "offset": tempo["offset"],
         "division": tempo["division"],
         "vocal_boost_mode": "demucs",
         "vocal_gap_fill": True,
+        "pattern_composer_mode": cpop_cond.get("pattern_composer_mode", "ranked_composer"),
         "ranked_polish_mode": cpop_cond.get("ranked_polish_mode", "balanced"),
         "timing_confirmed": True,
         "metadata": {"creator": creator_str, "version_suffix": base_suffix},
@@ -298,11 +290,9 @@ def _run_flagship_v32_path(
         v32_payload["negative_descriptors"] = neg_list
     if variation_seed > 0:
         v32_payload["variation_seed"] = variation_seed
-    # Keep ab_compare strictly isolated from LLM arc overrides; baseline music_arc applies cleanly to music-driven runs.
+    # Keep ab_compare strictly isolated from LLM arc overrides so V32-Pure stays 100% pure!
     if arc_overrides and generation_mode == "v32_agent":
         v32_payload["section_arc_overrides"] = arc_overrides
-    elif music_arc and generation_mode != "ab_compare":
-        v32_payload["section_arc_overrides"] = music_arc
 
     tmp_state = copy.deepcopy(state)
     tmp_state["variants"] = []
@@ -340,66 +330,8 @@ def _run_flagship_v32_path(
         base_offset = float(base_var.get("offset") or tempo["offset"])
         base_meter = int(base_var.get("meter") or tempo["meter"])
         base_div = int(base_var.get("division") or tempo["division"])
-        densifier_report: dict | None = None
-        low_release_report: dict | None = None
-        p_low = str(director_prompt or "").lower()
-        wants_rice = style_id == "rhythm_percussive" or any(
-            k in p_low for k in ("纯米", "纯点", "不要长条", "全米", "rice only")
-        )
-        if cpop_cond["star_tier"] == "low_release":
-            eff_low_sr = float(target_diff if target_diff is not None else 2.8)
-            base_notes, low_release_report = sculpt_cpop_low_release(
-                base_notes,
-                music_score,
-                keys=target_keys,
-                bpm=base_bpm,
-                offset_ms=base_offset,
-                meter=base_meter,
-                target_stars=eff_low_sr,
-                wants_rice=wants_rice,
-                template_path=tpl,
-            )
-            base_var = copy.deepcopy(base_var)
-            base_var["notes"] = [n.data() for n in base_notes]
-            base_var["event_count"] = len(base_notes)
-        elif (
-            cpop_cond["star_tier"] == "high_dense_ln"
-            or (
-                cpop_cond["star_tier"] == "mid_narrative"
-                and target_diff is not None
-                and float(target_diff) >= 4.3
-            )
-            or (cpop_cond["star_tier"] == "auto_natural" and not wants_rice)
-        ):
-            wants_inv = any(k in p_low for k in ("反键", "inverse", "全反"))
-            if cpop_cond["star_tier"] == "auto_natural":
-                eff_target_sr = 3.55
-                tier_cap: int | None = -2
-            elif cpop_cond["star_tier"] == "mid_narrative" and float(target_diff or 5.0) < 5.6:
-                eff_target_sr = float(target_diff if target_diff is not None else 4.6)
-                tier_cap = -1
-            else:
-                eff_target_sr = float(target_diff if target_diff is not None else 8.0)
-                tier_cap = None
-            base_notes, densifier_report = densify_to_target_stars(
-                base_notes,
-                music_score,
-                keys=target_keys,
-                bpm=base_bpm,
-                offset_ms=base_offset,
-                meter=base_meter,
-                target_stars=eff_target_sr,
-                wants_rice=wants_rice,
-                wants_inverse=wants_inv,
-                max_level=tier_cap,
-                template_path=tpl,
-            )
-            if densifier_report.get("applied"):
-                base_var = copy.deepcopy(base_var)
-                base_var["notes"] = [n.data() for n in base_notes]
-                base_var["event_count"] = len(base_notes)
 
-        # Measure real metrics of flagship V32 base chart.
+        # Measure real metrics of flagship V32 base chart (100% untouched!).
         base_osu = export_osu(
             base_notes,
             target_keys,
@@ -447,7 +379,7 @@ def _run_flagship_v32_path(
             pure_cand = copy.deepcopy(base_var)
             pure_cand["candidate_id"] = new_candidate_id()
             pure_cand["source_audio_sha256"] = audio_sha
-            pure_cand["musical_grid"] = True
+            pure_cand["musical_grid"] = bool(base_var.get("musical_grid", use_mgrid))
             pure_cand["agent_mode"] = "v32_pure"
             pure_cand["ascii_preview"] = base_ascii
             pure_meta = dict(pure_cand.get("metadata") or {})
@@ -457,10 +389,6 @@ def _run_flagship_v32_path(
             pure_rep = dict(pure_cand.get("report") or {})
             pure_rep["metrics"] = base_metrics
             pure_rep["provenance"] = _make_provenance("v32_pure", note_count=len(base_notes))
-            if densifier_report is not None:
-                pure_rep["high_star_densifier"] = densifier_report
-            if low_release_report is not None:
-                pure_rep["low_release_sculptor"] = low_release_report
             pure_rep["ascii_preview"] = base_ascii
             pure_rep["agent"] = {
                 "mode": "v32_pure",
@@ -492,7 +420,7 @@ def _run_flagship_v32_path(
         if generation_mode in ("v32_agent", "ab_compare"):
             effective_client = client if llm_error is None else None
             cb_progress(86, f"Stage 2/3 非破坏性手术刀精修 · {target_keys}K")
-            use_musical_grid = bool(base_var.get("native_timing_points") or base_var.get("musical_grid", True))
+            use_musical_grid = bool(base_var.get("musical_grid", use_mgrid))
             try:
                 polished = direct_surgical_polish(
                     base_notes,
@@ -550,7 +478,7 @@ def _run_flagship_v32_path(
             agent_cand = copy.deepcopy(base_var)
             agent_cand["candidate_id"] = new_candidate_id()
             agent_cand["source_audio_sha256"] = audio_sha
-            agent_cand["musical_grid"] = True
+            agent_cand["musical_grid"] = use_musical_grid
             agent_cand["notes"] = [n.data() for n in edited["notes"]]
             agent_cand["event_count"] = len(edited["notes"])
             agent_cand["agent_mode"] = "llm_agent" if effective_client is not None else "adaptive_fallback"
@@ -580,10 +508,6 @@ def _run_flagship_v32_path(
             agent_rep["guardrails"] = edited["guardrail_report"]
             agent_rep["compile_ms"] = edited["compile_ms"]
             agent_rep["surgical_report"] = edited["surgical_report"]
-            if densifier_report is not None:
-                agent_rep["high_star_densifier"] = densifier_report
-            if low_release_report is not None:
-                agent_rep["low_release_sculptor"] = low_release_report
             agent_rep["director_concept"] = concept
             agent_rep["provenance"] = _make_provenance(generation_mode, note_count=len(base_notes))
             agent_rep["ascii_preview"] = polished["ascii_preview"]

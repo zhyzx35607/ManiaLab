@@ -7,6 +7,7 @@
   const STYLE_LABELS = {
     ai_auto: 'AI 自适应',
     vocal_release: '华语放手',
+    tourney_release: '赛图放手',
     pop_narrative: '流行叙事',
     rhythm_percussive: '节奏踩鼓',
     balanced: '综合平衡',

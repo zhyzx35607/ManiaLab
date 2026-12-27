@@ -5,46 +5,39 @@
 
 ## 当前有效状态
 
-- **阶段**：ManiaLab 3.0 **工单 #06–#16 已全部完成**。Ticket #16 基于本地 9,734 份人类 6–10K 谱面（含 812 份华语谱及 7K LN 段位/Release 段位）与 RTX 4050 对照实验，彻底重构华语 LN 键型与人体工学管线：
-  1. **听歌自动摆脱 `hold_note_ratio=null` 纯米塌缩**：`cpop_profile.py` 改为由 5 轨 `music_score`（人声覆盖率、长句延续占比、钢琴凸显度、鼓点密度与 BPM）动态推导 `hold_note_ratio`（抒情华语 `0.58–0.72`）与分段起伏弧线，保持 `cfg_scale=1.0` + `timeshift_bias=0.4` + `ranked_polish_mode="balanced"`，守护 CUDA-Graph 推理速度与满血 V32 人类级键型。
-  2. **低星 100% 保音符真放手雕塑器**：新增 `manialab/compiler/release_sculptor_cpop.py`（V32 先以 `≥ 4.8` 完整采全人声字句，再在保留 100% 攻击时间点前提下按 `rosu-pp` 削薄和弦并雕塑 `H` ↔ `^` 左右手/手指按放接力链，零同手三连粘连）。
-  3. **高星人体工学束搜索升星器**：重写 `manialab/compiler/high_star_densifier.py`（`biomech_beam_v2`，8 束动态规划 + `-2..6` 连续阶梯），严控同指重按冷却 `≥ 142ms`、禁同手 `0-1-2`/`4-5-6` 三连砖块、限制中间拍并发手指 `pressed + held ≤ 4..5`、优先外侧锚条 + 开阔括号双押 + 方向滚键，配合慢歌内部 `v32_bpm_multiplier=2` 直达 7–10★ 顺手高星 LN。
-  4. **手术刀与导出拍格修复**：`surgical_editor.py` 新增 `release_cascade` / `anchor_counterpoint` 微雕并修复跨小节 `motif_link` 浮点偏移落拍；`domain.py` / `export_routes.py` 打通 `musical_grid` 落线校验；`v32_charts.py` 支持慢歌 `1/8` 最小放手间隔。
-- **验证状态（真机 RTX 4050 旗舰 `v32` + 本机 Magpie `workbuddy/deepseek-v4.1-flash`）**：
-  - `送你一朵小红花_满血LN回归_Pure_vs_DeepSeek_20261227-000838.osz`（104 BPM，`ab_compare`）：`V32-Pure 7K` **3.386★ / 1,655 物 / 58.5% LN / 放手同步 76.4% / 短纵 0% / 三连砖 0.0% / off_grid 0**；`V32+Agent 7K` **3.420★ / 1,660 物 / 59.1% LN / 放手同步 75.5% / 21 书签 / off_grid 0**。
-  - `第57次取消发送_2.8真放手_4.6叙事_8.5顺手高星LN_20261227-000838.osz`（86 BPM 三难度同包）：
-    - `2.8-TrueRelease 7K`：**3.183★ / 1,094 物（零漏音） / 81.6% LN / 放手同步 94.0% / 短纵 0% / 三连砖 0.8% / 13 书签 / off_grid 0**；
-    - `4.6-NarrativeLN 7K`：**4.125★ / 1,872 物 / 67.2% LN / 放手同步 77.6% / 短纵 0.05% / 三连砖 0.0% / 38 书签 / off_grid 0**；
-    - `8.5-BiomechLN 7K`：**9.113★ / 4,485 物 / 79.8% LN / AvgChord 2.09 / 短纵 0.09%（仅 4 处） / 三连砖 0.0% / 放手同步 82.8% / 26 书签 / off_grid 0**。
-  - 自动化回归：`compileall`、`node --check`、`pytest -q` **876 passed, 1 skipped**、Playwright Edge **3 passed**。
+- **阶段**：ManiaLab 3.0 **工单 #06–#17 已全部完成**。Ticket #17 依据用户 osu! 实打反馈与 `20261226-141539` vs `20261227-000838` 逐行取证比对，彻底清除篡改 V32 整谱键型的后置脚本并正式接通 2.0 经典「赛图放手」：
+  1. **彻底删除整谱洗键脚本（`先删后建`）**：物理删除 `manialab/compiler/high_star_densifier.py` 与 `manialab/compiler/release_sculptor_cpop.py`，`agent/pipeline.py` 不再对 V32 母谱做任何整谱重排或空气音灌水，100% 守护满血旗舰 `v32` 原生采音、单双押呼吸与长条时值（`V32-Pure` 零篡改，`V32+Agent` 仅做 ≥ 90–95% 保留率的局部微雕、补漏音与书签）。
+  2. **恢复 `20261226-141539` 黄金原生参数与干净 `1/4` 主拍格**：`cpop_profile.py` 默认回到 V32 最舒服的黄金甜点（`≤ 92 BPM → difficulty=4.8`、`93–116 BPM → difficulty=5.2`、`hold_note_ratio=0.58`、`cfg_scale=1.0`、`timeshift_bias=0.4`、`ranked_polish_mode="balanced"`），并默认关闭 `musical_grid` 混合乱吸，杜绝 V32 `±20ms` 神经时间抖动在四拍子华语歌上被误吸成假 `1/12` 碎拍。
+  3. **正式接通 ManiaLab 2.0 经典 `tourney_release`（赛图放手 v7）**：在 `presets.py`、`mapper_metadata.py`、`cpop_profile.py`、单曲与批量前端下拉框中新增 **`tourney_release`（赛图放手 · 2.0 长轨协调）**（提示词含“赛图/赛图放手/长轨放手”亦自动路由），直接驱动 `sculptural/tourney_release.py`（忠实 V32 采音与句间断条，`3.5–6` 拍长轨锁指搭配 `0.5–1` 拍短条齐放门，零假米音，6–10K 双手均衡，且与原生模式共享同一份 V32 骨架缓存秒级切换）。
+- **验证状态**：
+  - 全量 `compileall`、`node --check`、`pytest -q`（**876 passed, 1 skipped**）与 Playwright Edge（**3 passed**）全部通过。
+  - 听歌自动黄金参数哈希直接对齐已实打验证的 `20261226-141539`（《送你一朵小红花》`3.45★ / 1,402 物 / 70.0% LN / <110ms 碎音 0`，《第57次取消发送》`3.16★ / 1,155 物 / 68.0% LN / <110ms 碎音 0`）。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree，严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
-## 下一步建议（等待用户在 osu! 内实打验收）
+## 下一步建议（等待用户实打体验）
 
-1. 将 `workspace_exp/ticket16_cpop_verified_20261227-000838/` 下两份新 `.osz` 拖入 osu! 实打验收：
-   - `送你一朵小红花_满血LN回归_Pure_vs_DeepSeek_20261227-000838.osz`
-   - `第57次取消发送_2.8真放手_4.6叙事_8.5顺手高星LN_20261227-000838.osz`
-2. 根据实打手感反馈，进一步微调低星放手密度或高星 `1/8` 与 `1/12` 副歌爆发比例。
+1. 在工作台单曲或批量模式中可直接对比「华语放手（V32 原生）」与「赛图放手（2.0 长轨协调）」（同一首歌命中 V32 骨架缓存后无需重跑神经推理，几秒即可切出赛图放手版）。
+2. 如后续实打觉得 `tourney_release` 的长轨拍数（当前 `3.5–6b`）或齐放门密度想微调，可直接在 `manialab/sculptural/tourney_release.py` 中细调配比。
 
 ## 已锁定关键决策备忘（防后续模型跑偏）
 
-- **绝不传 `hold_note_ratio=None` 触发 V32 80% 纯米先验**，也绝不默认注入 `"style/clean"` 或无年份 `release_focus` 导致星数/LN 塌缩。
+- **铁律：绝不用规则/束搜索脚本整谱重写 V32 原生键型或给慢歌硬塞空气音撑高星**；默认保持 `musical_grid=False`（按歌曲真实 `division` 干净落拍）与 `hold_note_ratio ≈ 0.58` 黄金甜点。
 - **API Key 安全**：仅存本机 `data_root/user_settings.json`；接口/日志/异常/`.osz` 全链路脱敏。
 
 ## 最近 5 张已完成工单
 
-### 1. 工单 #16 — 华语人类级 LN 键型回归：音乐驱动 LN、100% 保音符真放手与人体工学束搜索高星 LN（当前）
-- 重写 `cpop_profile.py`（5 轨语义驱动 `hold_note_ratio` 与段落弧线）及 `high_star_densifier.py`（`biomech_beam_v2` 人体工学束搜索，消灭四押砖墙、短纵与同手三连砖块）。
-- 新增 `release_sculptor_cpop.py`（100% 保留攻击时间点的低星 `H` ↔ `^` 协调放手雕塑）；`v32/options.py`、`v32/pipeline.py`、`media_cache.py` 支持慢歌内部 `v32_bpm_multiplier=2`；`surgical_editor.py` 新增 `release_cascade` / `anchor_counterpoint` 并修复 `motif_link` 拍格对齐；`domain.py` / `export_routes.py` 打通 `musical_grid` 导出校验。
+### 1. 工单 #17 — 回归 `20261226-141539` 纯净 V32 黄金基线并接通 2.0 `tourney_release` 赛图放手（当前）
+- 删除 `high_star_densifier.py` 与 `release_sculptor_cpop.py`，恢复 `cpop_profile.py` 黄金 `4.8–5.2 / LN 0.58 / musical_grid=False` 原生映射。
+- 在 `presets.py`、`mapper_metadata.py`、`agent/pipeline.py`、`static/index.html`、`static/js/batch-ui.js` 一等公民接通 2.0 `tourney_release`（赛图放手 v7 长轨协调模式）。
 
-### 2. 工单 #15 — 纯华语生态：乐理拍格、漏音雷达补音、听歌自动与 2–10★ 双端打通（`1a4fd06`）
-- 新增 `{1/4, 1/8, 1/3, 1/6, 1/12}` 乐理拍格、声学漏音雷达 `detect_unmapped_onsets` / `leak_fills`、单小节 `bar_sculpt` 与前端 BPM `×2`/`÷2`。
+### 2. 工单 #16 — 手术刀微雕原语扩展、`motif_link` 拍格修复与导出落线校验（`fff988a`）
+- `surgical_editor.py` 新增 `release_cascade` / `anchor_counterpoint` 并修复跨小节 `motif_link` 浮点偏移落拍；`domain.py` / `export_routes.py` 完善 `musical_grid` 可选校验。
 
-### 3. 工单 #14 — 强化手术刀原语、`.osu` 书签与时间戳导出（`40ace54`）
-- 新增 `polarize_window`、`sustain_freeze`，接通 `Bookmarks:` 与全链路防覆盖 `YYYYMMDD-HHMMSS` 时间戳。
+### 3. 工单 #15 — 华语声学漏音雷达补音、分小节手绘隔离与前端倍频快捷按钮（`1a4fd06`）
+- `surgical_editor.py` 新增 `detect_unmapped_onsets` / `leak_fills`、单小节 `bar_sculpt` 与分小节 `beat_overrides`；前端新增 BPM `×2`/`÷2` 与华语档位胶囊。
 
-### 4. 工单 #13 — 恢复 2.0 满血 V32 旗舰基座 + 非破坏性手术刀 LLM Agent（`309ef2d`）
+### 4. 工单 #14 — 强化手术刀原语、`.osu` 书签与时间戳导出（`40ace54`）
+- 新增 `polarize_window`、`sustain_freeze`，接通 `Bookmarks:` 与全链路防覆盖 `YYYYMMDD-HHMMSS` 时间戳，实测产出了用户实打认可的 `20261226-141539` 黄金基准包。
+
+### 5. 工单 #13 — 恢复 2.0 满血 V32 旗舰基座 + 非破坏性手术刀 LLM Agent（`309ef2d`）
 - 新增 `surgical_editor.py` 与 `surgical_director.py`，接入 `v32_agent`/`v32_pure`/`ab_compare` 模式与 `launcher.py` Torosu 自动探测。
-
-### 5. 工单 #12 — CUDA HDemucs 4s、语义降噪与 Studio 诊断面板（`9b32737`）
-- 接通 `hdemucs_4s_cuda`、强制单段 ≤ 16 小节、修复批量轮询 `<details>` 塌缩。

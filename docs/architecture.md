@@ -1,19 +1,18 @@
 # ManiaLab 3.0 架构说明
 
-## 当前仓库代码现状（Ticket #16 旗舰 V32 基座 + 华语人类级 LN 编舞与人体工学管线）
+## 当前仓库代码现状（Ticket #17 纯净 V32 黄金基线 + 2.0 赛图放手 v7 + 手术刀 Agent）
 
-ManiaLab 3.0 **工单 #06–#16 已全部落地**：
-- **核心架构原则（Ticket #13–#16 夯实）**：下限锁死 **≥ ManiaLab 2.0 满血旗舰版 `v32`（`Mapperatorinator-v32-74f2258`）**，严禁传 `hold_note_ratio=None` 跌入 80% 纯米先验，也严禁用哈希取模硬塞四押砖墙。
+ManiaLab 3.0 **工单 #06–#17 已全部落地**：
+- **核心架构原则（Ticket #13 / #14 / #17 锁定）**：下限锁死 **≥ ManiaLab 2.0 满血旗舰版 `v32`（`Mapperatorinator-v32-74f2258`）**，**严禁用任何后置规则/束搜索脚本整谱重写 V32 原生键型或往慢歌里硬塞空气音撑星**，也严禁传 `hold_note_ratio=None` 跌入 80% 纯米先验。
 - **双轨生成管线**：
-  - **主路径（本地 GPU / V32 就绪）**：`agent/pipeline.py` 默认优先选用旗舰 `v32`（仅未装 `v32` 时回退 `v32-mini`），完整调用 2.0 `manialab/v32/pipeline.py`（Demucs 人声凸显、`generate_sections` 分段神经推理、双路人声补洞、漏音抢救、空气 LN 尾端裁切、最小放手间隔、Ranked 乐句精修、Torosu/Sculptural 6–10K 与 Layer 4 全局缓存），并在慢歌（`< 115 BPM`）中高星请求下支持内部 `v32_bpm_multiplier=2` 双倍拍神经时间上下文（导出红线严格保持真实 BPM）。
+  - **主路径（本地 GPU / V32 就绪）**：`agent/pipeline.py` 默认优先选用旗舰 `v32`（仅未装 `v32` 时回退 `v32-mini`），完整调用 2.0 `manialab/v32/pipeline.py`（Demucs 人声凸显、`generate_sections` 分段神经推理、双路人声补洞、漏音抢救、空气 LN 尾端裁切、最小放手间隔、Ranked 乐句精修、Torosu/Sculptural 6–10K 与 Layer 4 全局缓存）。
   - **LLM 手术刀精修**：
     1. 前置（可选）：`surgical_director.plan_v32_section_arc` 生成限幅 `section_arc_overrides` 注入 `v32/pipeline.py`（`ab_compare` 模式严格隔离）。
-    2. 后置：`compiler/surgical_editor.py` 执行非破坏性局部微雕（`motif_links` / `leak_fills` 声学漏音补齐 / `phrase_tail_extensions` / `bar_sculpts`（含 `horizontal_mirror`、`accent_downbeats`、`breath_cutout`、`polarize_window`、`sustain_freeze`、`release_cascade`、`anchor_counterpoint`）/ ≤ 12 小节分小节 `beat_overrides`），所有新改端点严格吸附 `{1/4, 1/8, 1/3, 1/6, 1/12}` 乐理拍格，经 `validate_surgical_floor` 安全下限校验后将 `edit_timestamps_ms` 写入 `surgical_bookmarks` 并透传至 `.osu` `[Editor] Bookmarks:`。
-  - **纯华语音乐驱动条件与 2–10★ 人体工学双端（Ticket #15–#16）**：
-    - `agent/cpop_profile.py` 由 5 轨 `music_score`（人声覆盖率、长句延续占比、钢琴凸显度、鼓点密度与 BPM）自动推导 `hold_note_ratio` 与段落起伏弧线。
-    - `compiler/release_sculptor_cpop.py`（`low_release` ≤ 3.8★）：在 V32 `≥ 4.8` 采全人声旋律基础上 **100% 保留攻击时间点**，按 `rosu-pp` 削薄和弦并雕塑 `H` ↔ `^` 左右手/手指交替按放接力链，零同手三连粘连。
-    - `compiler/high_star_densifier.py`（`biomech_beam_v2`，中高星补偿与 ≥ 6.8★ 高星 LN）：8 束人体工学动态规划（同指重按冷却 `≥ 142ms`、禁 `0-1-2`/`4-5-6` 同手三连砖块、中间拍并发手指 `pressed + held ≤ 4..5`、外侧长按锚点 + 开阔括号双押 + 方向滚键 + 放手对位按压），让 80–90 BPM 华语慢歌顺手直上 7–10★。
-  - **乐理拍格与导出落线校验**：`timing.py` / `v32_charts.py` / `domain.py` / `export_routes.py` 全链路支持 `{1/4, 1/8, 1/3, 1/6, 1/12}` 拍格（拒 `1/9`）、慢歌 `1/8` 最小放手间隔与 `musical_grid` 导出校验。
+    2. 后置：`compiler/surgical_editor.py` 执行非破坏性局部微雕（`motif_links` / `leak_fills` 声学漏音补齐 / `phrase_tail_extensions` / `bar_sculpts`（含 `horizontal_mirror`、`accent_downbeats`、`breath_cutout`、`polarize_window`、`sustain_freeze`、`release_cascade`、`anchor_counterpoint`）/ ≤ 12 小节分小节 `beat_overrides`），所有新改端点严格吸附歌曲主拍格，经 `validate_surgical_floor` 安全下限校验后将 `edit_timestamps_ms` 写入 `surgical_bookmarks` 并透传至 `.osu` `[Editor] Bookmarks:`。
+  - **华语黄金原生条件与 2.0 经典「赛图放手 v7」（Ticket #17）**：
+    - `agent/cpop_profile.py` 默认对齐经实打验证的 `20261226-141539` 黄金参数（慢中速华语 `difficulty = 4.8..5.2`、`hold_note_ratio = 0.58`、`cfg_scale = 1.0`、`timeshift_bias = 0.4`、`musical_grid = False` 干净 `division=4` 落拍，零假 `1/12` 碎拍）。
+    - 单曲与批量风格方向一等公民提供 **`tourney_release`（赛图放手 · 2.0 长轨协调）**（提示词写“赛图/赛图放手”亦自动触发），直通 `sculptural/tourney_release.py`（忠实 V32 采音与句间断条，`3.5–6` 拍长轨锁指搭配 `0.5–1` 拍短条齐放门，零假米音，6–10K 双手均衡，且与原生模式共享同一份 V32 骨架缓存）。
+  - **主拍格与可选乐理拍格校验**：默认按歌曲 `division`（四拍子 `division=4`）严丝合缝落拍；`timing.py` / `domain.py` / `export_routes.py` 同时保留显式 `musical_grid` 可选校验能力。
   - **防覆盖时间戳导出**：`export_routes.py` 每次单曲/多难度/批量导出统一生成 `YYYYMMDD-HHMMSS` 时间戳，写入 `Title`/`TitleUnicode`、`.osu` 文件名与 `.osz`/`.zip` 下载名（长标题仅截断前缀保留时间戳）；`static/js/core.js` 的 `downloadBlob` 解析 `Content-Disposition` 保留服务端时间戳文件名。
   - **三种出谱模式**：`v32_agent`（默认）、`v32_pure`（2.0 旗舰直出）、`ab_compare`（单次 GPU 推理同包产出直出 + 精修双难度 A/B 对比）。
   - **离线/无 GPU 回退**：无本地 V32 运行时（如 CI）自动走 `compiler/compiler.py` 动力学编舞器，保障测试快速稳定。

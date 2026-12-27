@@ -28,7 +28,7 @@ def build_adaptive_blueprint(
     bar_ms = beat_ms * meter
 
     # Derive musical defaults strictly from the song's own profile & user intent.
-    if style_preset == "vocal_release":
+    if style_preset in ("vocal_release", "tourney_release"):
         base_ln = 0.72
         base_tail = "phrase_hold"
         density_base = 0.85

@@ -449,18 +449,22 @@ def test_agent_uses_full_v32_flagship_base_and_ab_compare(tmp_path):
     assert len(v32_calls) == 1
     assert v32_calls[0]["model_variant"] == "v32"  # MUST default to flagship, NOT mini!
     assert v32_calls[0]["vocal_boost_mode"] == "demucs"
-    assert 5.0 <= v32_calls[0]["difficulty"] <= 7.6  # mid-high C-Pop anchor prevents low-star collapse
-    assert 0.24 <= v32_calls[0]["hold_note_ratio"] <= 0.72  # music-driven LN ratio (never 0/unk rice collapse!)
+    assert 4.8 <= v32_calls[0]["difficulty"] <= 5.8  # golden 20261226-141539 V32 native comfort zone!
+    assert 0.24 <= v32_calls[0]["hold_note_ratio"] <= 0.62  # golden 0.58 C-Pop sweet spot
     assert v32_calls[0]["cfg_scale"] == 1.0  # preserves O(1) CUDA-Graph speed & flagship prior!
-    assert v32_calls[0]["musical_grid"] is True
+    assert v32_calls[0]["musical_grid"] is False  # clean division=4 grid without fake 1/12 mis-snapping!
+    assert v32_calls[0]["pattern_composer_mode"] == "ranked_composer"
     assert "section_arc_overrides" not in v32_calls[0]  # ab_compare keeps V32-Pure isolated!
     assert res["model_variant"] == "v32"
     assert len(res["candidate_ids"]) == 2
 
     proj = client.get(f"/api/projects/{pid}", headers=headers).get_json()
-    assert proj["variants"][-2]["agent_mode"] == "v32_pure"
+    pure_var = proj["variants"][-2]
+    assert pure_var["agent_mode"] == "v32_pure"
+    # V32-Pure MUST preserve 100% of V32's native notes without post-V32 Python rewriting!
+    assert len(pure_var["notes"]) == 16
     surg_var = proj["variants"][-1]
-    assert surg_var["report"]["surgical_report"]["retained_ratio"] >= 0.70
+    assert surg_var["report"]["surgical_report"]["retained_ratio"] >= 0.75
     assert isinstance(surg_var.get("surgical_bookmarks"), list) and surg_var["surgical_bookmarks"]
 
     # Export .osz and verify Bookmarks line includes surgical bookmarks!
@@ -471,8 +475,20 @@ def test_agent_uses_full_v32_flagship_base_and_ab_compare(tmp_path):
         osu_text = zf.read(osu_name).decode("utf-8")
         assert "Bookmarks:" in osu_text
 
+    # Verify 2.0 tourney_release (赛图放手 v7) preset routes directly to pattern_composer_mode="tourney_release"!
+    resp_tr = client.post(
+        f"/api/projects/{pid}/agent-generate",
+        json={"keysets": [7], "generation_mode": "v32_pure", "style_preset": "tourney_release"},
+        headers=headers,
+    )
+    assert resp_tr.status_code == 200
+    snap_tr = _wait_job(client, token, resp_tr.get_json()["id"])
+    assert snap_tr["status"] == "done", snap_tr
+    assert v32_calls[-1]["pattern_composer_mode"] == "tourney_release"
+    assert v32_calls[-1]["ranked_polish_mode"] == "release_focus"
 
-def test_cpop_v32_conditioning_tiers_cover_auto_low_release_and_high_dense():
+
+def test_cpop_v32_conditioning_tiers_cover_golden_pure_v32_and_tourney_release():
     from manialab.agent.cpop_profile import resolve_cpop_v32_conditioning
 
     ballad_score = {
@@ -485,29 +501,25 @@ def test_cpop_v32_conditioning_tiers_cover_auto_low_release_and_high_dense():
         "drum_summary": {"total_drum_nps": 7.5},
         "vocal_phrases": [],
     }
-    auto_c = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=None, bpm=86.0, music_score=ballad_score)
+    # Golden 20261226-141539 exact baseline: 86 BPM -> diff=4.8, ln=0.58; 104 BPM -> diff=5.2, ln=0.58; musical_grid=False!
+    auto_86 = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=None, bpm=86.0, music_score=ballad_score)
+    auto_104 = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=None, bpm=104.0, music_score=ballad_score)
     auto_fast = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=None, bpm=155.0, music_score=fast_drum_score)
-    assert auto_c["star_tier"] == "auto_natural"
-    assert 5.8 <= auto_c["v32_difficulty"] <= 7.6
-    assert 0.50 <= auto_c["v32_hold_note_ratio"] <= 0.72
-    assert auto_c["v32_hold_note_ratio"] >= auto_fast["v32_hold_note_ratio"]
-    assert auto_c["cfg_scale"] == 1.0
-    assert auto_c["descriptors"] is None
+    assert auto_86["star_tier"] == "auto_natural"
+    assert auto_86["v32_difficulty"] == 4.8
+    assert auto_86["v32_hold_note_ratio"] == 0.58
+    assert auto_86["musical_grid"] is False
+    assert auto_86["pattern_composer_mode"] == "ranked_composer"
+    assert auto_104["v32_difficulty"] == 5.2
+    assert auto_104["v32_hold_note_ratio"] == 0.58
+    assert auto_86["v32_hold_note_ratio"] > auto_fast["v32_hold_note_ratio"]
 
-    low_c = resolve_cpop_v32_conditioning(style_preset="vocal_release", target_stars=2.8, bpm=86.0, music_score=ballad_score)
-    assert low_c["star_tier"] == "low_release"
-    assert low_c["key_style"] == "ln_release"
-    assert low_c["v32_hold_note_ratio"] >= 0.62
-    assert low_c["v32_difficulty"] >= 4.4  # melody-complete floor so vocal syllables are never dropped!
-    assert low_c["ranked_polish_mode"] == "balanced"
+    # 2.0 tourney_release (via preset or prompt keyword) routes to pattern_composer_mode="tourney_release"
+    tr_preset = resolve_cpop_v32_conditioning(style_preset="tourney_release", target_stars=None, bpm=86.0, music_score=ballad_score)
+    tr_prompt = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=None, bpm=104.0, director_prompt="用2.0赛图放手风格")
+    assert tr_preset["pattern_composer_mode"] == "tourney_release"
+    assert tr_preset["ranked_polish_mode"] == "release_focus"
+    assert tr_prompt["pattern_composer_mode"] == "tourney_release"
 
-    mid_c = resolve_cpop_v32_conditioning(style_preset="rhythm_percussive", target_stars=5.0, bpm=120.0)
-    assert mid_c["star_tier"] == "mid_narrative"
-    assert mid_c["v32_hold_note_ratio"] <= 0.20
-
-    high_c = resolve_cpop_v32_conditioning(style_preset="ai_auto", target_stars=8.5, bpm=86.0)
-    assert high_c["star_tier"] == "high_dense_ln"
-    assert high_c["key_style"] == "ln_density"
-    assert high_c["v32_bpm_multiplier"] == 2
-    assert 9.5 <= high_c["v32_difficulty"] <= 12.0
-    assert high_c["v32_hold_note_ratio"] >= 0.70
+    mid_rice = resolve_cpop_v32_conditioning(style_preset="rhythm_percussive", target_stars=5.0, bpm=120.0)
+    assert mid_rice["v32_hold_note_ratio"] <= 0.20

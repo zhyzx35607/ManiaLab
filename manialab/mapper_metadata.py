@@ -7,6 +7,7 @@ import unicodedata
 PRESETS = {
     "ai_auto": ("AI Auto", "AI adaptive LN"),
     "vocal_release": ("Vocal Release", "LN long note release coordination 华语 放手"),
+    "tourney_release": ("Tourney Release", "LN tourney release coordination 赛图 放手"),
     "pop_narrative": ("Pop Narrative", "hybrid pop melodic 流行 叙事"),
     "rhythm_percussive": ("Rhythm", "rice drum percussive 节奏 踩鼓"),
     "balanced": ("Balanced", "hybrid rice LN 综合"),

@@ -477,12 +477,9 @@ def test_leak_radar_fills_single_bar_sculpt_and_per_bar_override_isolation():
     assert int(round(4 * bar_ms + 500.0)) in res["bookmarks"]
 
 
-def test_high_star_densifier_escalates_slow_ballad_ergonomically_and_low_release_preserves_attacks():
-    from collections import defaultdict
-    from manialab.compiler.high_star_densifier import densify_to_target_stars
-    from manialab.compiler.release_sculptor_cpop import sculpt_cpop_low_release
+def test_tourney_release_v7_and_surgical_primitives_preserve_clean_grid():
     from manialab.compiler.surgical_editor import apply_surgical_edits
-    from manialab.timing import grid_report
+    from manialab.sculptural_composer import rearrange_v32_notes_sculptural
 
     bpm = 86.0
     beat_ms = 60000.0 / bpm
@@ -495,43 +492,27 @@ def test_high_star_densifier_escalates_slow_ballad_ergonomically_and_low_release
     ]
     base_notes = []
     for b in range(12):
-        for step in range(8):  # 1/2-beat (1/4 of 172 BPM) base events
-            t = int(round(b * bar_ms + step * (beat_ms * 0.5)))
+        for step in range(4):
+            t = int(round(b * bar_ms + step * beat_ms))
             l1 = (b + step * 2) % 7
-            l2 = (l1 + 3) % 7
-            base_notes.append(Note(start=t, end=t + int(round(beat_ms * 0.25)), lane=l1))
-            if step % 2 == 0:
-                base_notes.append(Note(start=t, end=t, lane=l2))
+            base_notes.append(Note(start=t, end=t + int(round(beat_ms * 0.5)), lane=l1))
 
-    # 1. Biomechanical high-star escalator: >= 7.0*, 0% 3-adjacent hand bricks, <1.5% minijacks, AvgChord <= 2.45
-    dense_notes, rep = densify_to_target_stars(
-        base_notes, score, keys=7, bpm=bpm, offset_ms=0.0, meter=4, target_stars=8.2,
+    # 1. ManiaLab 2.0 tourney_release v7 produces valid long-rail balanced 7K LN chart
+    tr_notes, tr_rep = rearrange_v32_notes_sculptural(
+        base_notes,
+        keys=7,
+        bpm=bpm,
+        offset_ms=0.0,
+        division=4,
+        style="tourney_release",
+        target_ln_ratio=0.58,
     )
-    assert rep["applied"] is True, rep
-    assert rep["algorithm"] == "biomech_beam_v2"
-    assert rep["final_stars"] >= 7.0, rep
-    assert validate(dense_notes, 7)["valid"] is True
-    assert grid_report(dense_notes, {"bpm": bpm, "offset": 0.0, "division": 4}, musical_grid=True)["off_grid"] == 0
-    by_t = defaultdict(list)
-    for n in dense_notes:
-        by_t[n.start].append(n.lane)
-    avg_chord = len(dense_notes) / max(1, len(by_t))
-    adj3_rows = sum(1 for ls in by_t.values() if (0 in ls and 1 in ls and 2 in ls) or (4 in ls and 5 in ls and 6 in ls))
-    assert avg_chord <= 2.48, avg_chord
-    assert adj3_rows / max(1, len(by_t)) <= 0.03, adj3_rows
+    assert validate(tr_notes, 7)["valid"] is True
+    assert tr_rep["mode"] == "tourney_release"
+    assert tr_rep["choreography_version"] == "tourney_release_v7"
+    assert sum(1 for n in tr_notes if n.end > n.start) > len(tr_notes) * 0.4
 
-    # 2. Low-star Release sculptor: preserves 100% of unique timestamps + >= 55% LN + simultaneous release-on-press
-    rel_notes, rel_rep = sculpt_cpop_low_release(
-        base_notes, score, keys=7, bpm=bpm, offset_ms=0.0, meter=4, target_stars=2.6,
-    )
-    assert rel_rep["applied"] is True, rel_rep
-    assert rel_rep["timestamp_retention_ratio"] == 1.0
-    assert validate(rel_notes, 7)["valid"] is True
-    assert grid_report(rel_notes, {"bpm": bpm, "offset": 0.0, "division": 4}, musical_grid=True)["off_grid"] == 0
-    ln_ratio = sum(1 for n in rel_notes if n.end > n.start) / max(1, len(rel_notes))
-    assert 0.50 <= ln_ratio <= 0.85, ln_ratio
-
-    # 3. Surgical primitives: release_cascade & anchor_counterpoint
+    # 2. Surgical primitives: release_cascade & anchor_counterpoint
     surg = apply_surgical_edits(
         base_notes,
         score,
@@ -545,7 +526,6 @@ def test_high_star_densifier_escalates_slow_ballad_ergonomically_and_low_release
         bpm=bpm,
         offset_ms=0.0,
         meter=4,
-        musical_grid=True,
     )
     assert validate(surg["notes"], 7)["valid"] is True
     assert surg["surgical_report"]["applied_count"] == 2
