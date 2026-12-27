@@ -574,14 +574,14 @@ def test_phrase_resculpt_ascii_parsing_symmetry_and_ergonomic_rejection():
     zeros = np.zeros_like(voc)
     stems = {"vocals": voc, "drums": zeros, "piano": zeros, "guitar": zeros, "other": zeros, "bass": zeros}
 
-    # Valid 4-bar progressive symmetrical shift + release-on-press gate on bars 2..6 (4..12s, active audio!)
+    # Valid 4-bar asymmetric interlocking shift + release-on-press gate on bars 2..6 (4..12s, active audio!)
     good_rows = []
     for b in range(2, 6):
         good_rows.extend([
-            {"bar": b, "beat": 0.0, "pattern": ".H...H."},
-            {"bar": b, "beat": 1.0, "pattern": ".^.H.^."},
-            {"bar": b, "beat": 2.0, "pattern": "..H^H.."},
-            {"bar": b, "beat": 3.0, "pattern": "..^.^.."},
+            {"bar": b, "beat": 0.0, "pattern": ".H..H.."},
+            {"bar": b, "beat": 1.0, "pattern": ".^..^H."},
+            {"bar": b, "beat": 2.0, "pattern": "..H..^."},
+            {"bar": b, "beat": 3.0, "pattern": "..^..o."},
         ])
     # Wait: bar b beat 2.0 has lane 3 '^' closing lane 3 'H' from beat 1.0; lane 2 & 4 start 'H'.
     # Bad resculpt 1: rapid 3-jack flood on lane 0 (< 155ms gap -> 0.25 beat = 125ms)

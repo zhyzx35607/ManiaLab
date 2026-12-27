@@ -431,7 +431,7 @@ def _apply_motif_link(
     if not src_notes or not tgt_notes:
         return None, "empty_window"
     ratio = len(src_notes) / float(max(1, len(tgt_notes)))
-    if not (0.65 <= ratio <= 1.55):
+    if not (0.55 <= ratio <= 1.85):
         return None, f"density_mismatch ({ratio:.2f})"
 
     shift = tgt_start - src_start
@@ -941,13 +941,14 @@ def _validate_resculpt_window(
     *,
     keys: int,
     allow_dump: bool,
+    allow_pitch_jack: bool = False,
     stems=None,
     sample_rate: int = 22050,
 ) -> tuple[bool, str]:
     if not new_window:
         return False, "empty_resculpt"
     min_notes = max(2, int(len(base_window) * 0.62)) if base_window else 2
-    max_notes = int(max(len(base_window) * (2.0 if allow_dump else 1.55), len(base_window) + 12)) if base_window else 64
+    max_notes = int(max(len(base_window) * (2.2 if allow_dump else 1.75), len(base_window) + 12)) if base_window else 64
     if len(new_window) < min_notes:
         return False, f"resculpt_too_sparse ({len(new_window)}<{min_notes})"
     if len(new_window) > max_notes:
@@ -963,7 +964,7 @@ def _validate_resculpt_window(
                 if i1 > i0 and float(mix_env[i0:i1].max()) < silence_thr:
                     return False, f"resculpt_dead_air@{n.start}ms"
 
-    # Ergonomic checks: single-lane hoarding, rapid 3-jacks, single-hand overload.
+    # Ergonomic checks: single-lane hoarding, anti-symmetry, pitch-faithful jacks, single-hand overload.
     if len(new_window) >= 12:
         lane_counts: dict[int, int] = defaultdict(int)
         for n in new_window:
@@ -977,16 +978,38 @@ def _validate_resculpt_window(
     for n in new_window:
         by_lane[n.lane].append(n.start)
         by_time[n.start].append(n.lane)
+
+    row_times = sorted(by_time)
+    if len(row_times) >= 6:
+        palindromic_rows = 0
+        for rt in row_times:
+            lanes = set(by_time[rt])
+            if len(lanes) >= 2 and all((keys - 1 - l) in lanes for l in lanes):
+                palindromic_rows += 1
+        pal_ratio = palindromic_rows / float(len(row_times))
+        if pal_ratio >= 0.55:
+            return False, f"resculpt_robotic_symmetry ({pal_ratio:.2f})"
+
     for times in by_lane.values():
         times.sort()
-        run = 1
+        run_unplayable = 1
+        run_jack = 1
         for a, b in zip(times, times[1:]):
-            if b - a < 155:
-                run += 1
-                if run >= 3:
+            dt = b - a
+            if dt < 105:
+                run_unplayable += 1
+                if run_unplayable >= 3:
                     return False, "resculpt_rapid_jack_flood"
             else:
-                run = 1
+                run_unplayable = 1
+            if dt < 200:
+                run_jack += 1
+                if run_jack >= 5:
+                    return False, "resculpt_jack_flood_5plus"
+                if not allow_pitch_jack and run_jack >= 3 and dt < 155:
+                    return False, "resculpt_rapid_jack_flood"
+            else:
+                run_jack = 1
 
     left, right, _center = hand_partition(keys)
     hand_cap = 3 if keys <= 7 else 4
@@ -1129,6 +1152,7 @@ def _parse_ascii_phrase_resculpt(
         base_window,
         keys=keys,
         allow_dump=bool(resculpt.get("allow_dump", False)),
+        allow_pitch_jack=bool(resculpt.get("allow_pitch_jack", False)),
         stems=stems,
         sample_rate=sample_rate,
     )

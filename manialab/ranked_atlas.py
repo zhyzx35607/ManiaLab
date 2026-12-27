@@ -292,17 +292,23 @@ def _score_and_tag_window(
     if rapid_jacks >= 4:
         return None
 
-    # Geometric descriptors.
+    # Geometric descriptors: reward asymmetric polyphonic interlock, reject palindromic Christmas trees.
     rows: dict[int, list[int]] = defaultdict(list)
     for ns, nl, _ in window_notes:
         rows[round(ns / 20) * 20].append(nl)
     row_times = sorted(rows)
-    sym_rows = 0
+    palindromic_rows = 0
+    interlock_rows = 0
     for rt in row_times:
         lanes = set(rows[rt])
         if len(lanes) >= 2 and all((keys - 1 - l) in lanes for l in lanes):
-            sym_rows += 1
-    sym_ratio = sym_rows / float(max(1, len(row_times)))
+            palindromic_rows += 1
+        elif len(lanes) >= 2 and any((keys - 1 - l) not in lanes for l in lanes):
+            interlock_rows += 1
+    palindromic_ratio = palindromic_rows / float(max(1, len(row_times)))
+    if len(row_times) >= 6 and palindromic_ratio >= 0.55:
+        return None
+    asymmetric_interlock_ratio = interlock_rows / float(max(1, len(row_times)))
 
     centroids = [sum(rows[rt]) / len(rows[rt]) for rt in row_times]
     shifts = sum(1 for a, b in zip(centroids, centroids[1:]) if 0.35 <= abs(b - a) <= 2.5)
@@ -316,7 +322,9 @@ def _score_and_tag_window(
     tags: list[str] = []
     if rop_ratio >= 0.35 and len(lns) >= 4:
         tags.append("release_gate")
-    if sym_ratio >= 0.25:
+    if asymmetric_interlock_ratio >= 0.35:
+        tags.append("asymmetric_flow")
+    if palindromic_ratio >= 0.30:
         tags.append("symmetrical_frame")
     if shift_ratio >= 0.45:
         tags.append("progressive_shift")
@@ -326,17 +334,20 @@ def _score_and_tag_window(
         tags.append("high_density_dump")
     if nps <= 5.5:
         tags.append("sparse_breath")
+    if avg_chord <= 1.6 and nps <= 7.0:
+        tags.append("sparse_palette")
     if ln_ratio >= 0.72:
         tags.append("full_ln")
     elif ln_ratio >= 0.22:
         tags.append("hybrid_ln")
 
-    geom_bonus = min(1.0, sym_ratio * 0.9 + shift_ratio * 0.5 + (0.25 if outer_long >= 2 else 0.0))
+    geom_bonus = min(1.0, asymmetric_interlock_ratio * 0.95 + shift_ratio * 0.55 + (0.20 if outer_long >= 2 else 0.0))
     score = (
-        hand_balance * 0.32
+        hand_balance * 0.30
         + rop_ratio * 0.34
-        + geom_bonus * 0.28
+        + geom_bonus * 0.32
         + (0.12 if 0.25 <= ln_ratio <= 0.85 else 0.0)
+        - palindromic_ratio * 0.45
         - rapid_jacks * 0.15
     )
     del t0, onset_times, long_holds, meter
@@ -576,11 +587,11 @@ def retrieve_ranked_exemplars(
     hint_l = str(style_hint or "").lower()
     preferred_tags: set[str] = set()
     if "chorus" in role_l and "pre" not in role_l:
-        preferred_tags.update({"release_gate", "symmetrical_frame", "anchor_flow"})
+        preferred_tags.update({"release_gate", "asymmetric_flow", "anchor_flow"})
     elif "pre" in role_l:
-        preferred_tags.update({"progressive_shift", "hybrid_ln"})
+        preferred_tags.update({"progressive_shift", "hybrid_ln", "asymmetric_flow"})
     elif role_l in ("verse", "intro", "outro"):
-        preferred_tags.update({"sparse_breath", "hybrid_ln"})
+        preferred_tags.update({"sparse_breath", "sparse_palette", "hybrid_ln"})
     if any(k in hint_l for k in ("赛图", "tourney", "放手", "release")):
         preferred_tags.update({"release_gate", "full_ln"})
     if any(k in hint_l for k in ("dump", "塞", "爆发", "高能")):

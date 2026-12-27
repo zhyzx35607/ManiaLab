@@ -5,19 +5,20 @@
 
 ## 当前有效状态
 
-- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#22）已全部完成并推送 `main`**。
-  - **工单 #22 — 保采音时间轴 + 分段全可见 Ranked 级重构 Agent**：
-    - `surgical_editor.py` 新增 rhythm-locked 2D ASCII `phrase_resculpts`（`2–8` 小节）与窗口级声学/人体工学护栏（防静音幻觉、防 rapid 3-jack、防单手过载与单轨垄断；允许有声高潮处的 `allow_dump`），`validate_surgical_floor` 支持 `allow_outro_cliff` 与 `0.28` 总量漂移容差。
-    - `ascii_render.py` 新增 `zero_based_beats=True` 输出精确 `bar +0.00..+3.75` 坐标；`surgical_director.py` 实现 Stage 0 边界修补 → Stage 2 全可见分段重塑（含逐拍 5 轨能量侧栏 + 本地 Ranked 4 小节范例 RAG + 单段失败容错隔离）→ Stage 3 Before/After 视觉审谱与 `revert_window_bars` 只进不退精准回退兜底。
-    - 本机只读建立 `data_root/ranked_atlas.json`（扫描 12,728 张 `.osu`，索引 515 张 / 651 段 4 小节范例，738 KB，未入 Git），并通过 RTX 4050 + 本机 Magpie DeepSeek 完成《一路生花》真实 A/B `.osz` 验收（`outro_dead_air` 5→0、`seam_dropout` 1→0、`02:29.22` 漏音 0→1、6 处 `phrase_resculpt` 通过护栏并由 Critic 保留 2 处高光/回退 4 处，0 泄密）。
+- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#23）已全部完成并推送 `main`**。
+  - **工单 #23 — 招牌手型动机引擎 + 反圣诞树对称护栏 + 音高轮廓与重复段雷达**：
+    - `acoustic_audit.py` 新增 `compute_tick_pitch_contour`（FFT 自相关 F0 `P0..P9 ↑/↓/=` 音高轮廓，人声优先/伴奏兜底）与 `detect_phrase_repeats`（14 维色度+能量特征扫描 4 小节/相邻 2 小节重复乐句），并将 `auto_fill_high_conf_entries` 阈值下调至 `gap>=1.2s, voc>=0.22`。
+    - `ascii_render.py` 新增可选 `pitch_contour_map` 侧栏；`ranked_atlas.py` 剔除 `palindromic_ratio >= 0.55` 圣诞树对称切片，改为奖励非对称多声部交错（`asymmetric_flow`/`sparse_palette`），移除 `symmetrical_frame` 加权并已在本地重建图谱（扫描 `12,732` 张，索引 `515` 张 / `651` 条 4 小节范例）。
+    - `surgical_editor.py` 新增 `resculpt_robotic_symmetry` 拦截护栏、音高忠实舒适 3–4 连纵连策略（`allow_pitch_jack`），放宽非 dump `max_notes` 至 `1.75×`（`allow_dump` `2.2×`）与 `_apply_motif_link` 密度容差 `0.55..1.85`。
+    - `surgical_director.py` 聚焦 3–4 处高价值 Signature Hooks（`_select_signature_hooks` + 1 小节前导上下文），支持 `echo_transform`/`lock_v32_echo` 自动向重复孪生段传播招牌手型，并修复 Stage 3 Critic 的 `stars_before`/`stars_after` 为真实 `rosu-pp` 星数。
 - **验证状态**：
-  - 全量 `compileall`、`node --check`、**`pytest -q`**（携带 `MANIALAB_TOROSU_CLI`：**887 passed, 1 skipped**）、Playwright Edge（**3 passed**）。
+  - 全量 `compileall`、**`pytest -q`**（携带 `MANIALAB_TOROSU_CLI`：**887 passed, 1 skipped in 76.51s**）。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree；既有 `v3.0.0` 标签已推送；严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
 ## 下一步建议
 
-1. 在 osu! 内实打验收 `workspace_exp/ab-v31-playtest/` 中的 A/B `.osz`（`V32-Pure` vs `V32+Agent`）。
-2. 按实打手感决定是否微调 Stage 2 Prompt 中“严格左右对称 vs 非对称流动感”的审美引导与 Critic 回退阈值。
+1. 在 osu! 内实打验收新版 Signature Hooks 生成的真实中文歌 A/B `.osz`（`V32-Pure` vs `V32+Agent`）。
+2. 根据实打手感持续调优音高轮廓与动机传播（`echo_transform`）策略。
 
 ## 已锁定关键决策备忘（防后续模型跑偏）
 

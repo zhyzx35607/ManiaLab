@@ -14,7 +14,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ..acoustic_audit import apply_acoustic_boundary_fixes, audit_chart_acoustics, compute_tick_energy_profile
+from ..acoustic_audit import (
+    apply_acoustic_boundary_fixes,
+    audit_chart_acoustics,
+    compute_tick_energy_profile,
+    compute_tick_pitch_contour,
+    detect_phrase_repeats,
+)
+from ..domain import export_osu
 from ..compiler.ascii_render import render_bars_ascii, render_key_moments_ascii
 from ..compiler.surgical_editor import apply_surgical_edits, density_profile_10, detect_unmapped_onsets
 from ..compiler.guardrails import evaluate_compiled_chart
@@ -76,7 +83,11 @@ _SECTION_COMAPPER_SYSTEM_PROMPT = """你是 ManiaLab 3.1 的**华语歌曲 Ranke
 3. **大胆做 1–2 处 2–6 小节的 Ranked 级乐句重塑（`phrase_resculpts`）**：
    - V32 原谱通常局部顺滑但连看 4 小节像“散沙”。请在副歌/预副歌/桥段/记忆点处，**锁住原有发声密度与节奏拍点**，重写其空间列几何与 LN 压放关系！
    - 你可自由组合任何人类高分谱的语言：渐进平移音块、左右对称展开、外侧长按锚点+内侧旋律对位、折扇递进锁指、统一压放门（前一根长条 `^` 正好对齐下一拍新音 `o`/`H`）、句首留白呼吸、高潮情绪爆发处的 `allow_dump: true` 细腻滚键/细分造型、以及**副歌 2 对副歌 1 的动机镜像进化**（参考 `previous_section_motifs`）。
-   - 已经很爽的段落或小节不必硬改！保持 60–85% 整体流畅度或聚焦重塑高光句。
+   - **彻底禁止圣诞树死板对称**（严禁连续多行写 `H.o.o.H` / `.|o|o|.` 这种无灵魂镜像对称，编译器会以 `resculpt_robotic_symmetry` 拦截！）；
+   - **依据音高轮廓 `P0..P9 ↑/↓/=` 设计有记忆点的非对称手型**：同音连续重复（如 `P5= P5= P5=`）允许写舒适的 3–4 连纵连（设为 `"allow_pitch_jack": true`），上行/下行做斜坡/折扇平移，高能长音配外侧锚点+内侧错落对位；
+   - **留白与克制同样高级**：句首/段间留出干净呼吸空间，不要填满每列；
+   - 如果该窗口在 `repeating_twins` 里有重复乐句，可填写 `"echo_transform": "exact" | "horizontal_mirror" | "plane_shift" | "none"` 与 `"lock_v32_echo": true`，编译器会自动把你写好的招牌手型呼应到整首的重复段！
+   - 已经很爽的段落或小节不必硬改！保持整体流畅度或聚焦重塑高光句。
    - **严格 ASCII 格式**：`grid_rows` 中每个 `pattern` 去掉空格后长度必须严格等于 `target_keys`，只能含 `.` `o` `H` `|` `^`（`H` 开长条，`|` 延续，`^` 收尾，`o` 米点，`.` 空）。**不要跳过正在延续长条的行**，确保每根长条起止清晰！
    - **严格坐标约定**：每行前缀 `60 +0.00` .. `60 +3.75` 直接给出 0-based `bar` 和 0-based `beat`（即 `beat` 必须是 `0.00..3.75`，直接照抄 `+` 号后的数字！）；窗口 `[start_bar, end_bar)` 是左闭右开（如改第 60–63 小节则写 `"start_bar": 60, "end_bar": 64`，窗口长度 2–8 小节）。
 
@@ -86,8 +97,11 @@ _SECTION_COMAPPER_SYSTEM_PROMPT = """你是 ManiaLab 3.1 的**华语歌曲 Ranke
     {
       "start_bar": int,
       "end_bar": int,
-      "design_intent": "一句中文创作意图（如：副歌折扇锁指转对称压放门）",
+      "design_intent": "一句中文创作意图（如：同音四连纵连+非对称折扇收束）",
       "allow_dump": false,
+      "allow_pitch_jack": false,
+      "echo_transform": "exact",
+      "lock_v32_echo": true,
       "grid_rows": [
         {"bar": int, "beat": float, "pattern": "长度严格等于target_keys的串如 .H..o.."}
       ]
@@ -319,6 +333,59 @@ def _build_section_chunks(
     return [c for _, c in sorted(indexed, key=lambda item: item[0])]
 
 
+def _select_signature_hooks(
+    music_score: dict,
+    *,
+    max_bars: int = 10,
+    min_bars: int = 4,
+    max_hooks: int = 4,
+) -> list[dict[str, Any]]:
+    """Select 3–4 highest-impact Signature Hook windows (intro/verse, pre-chorus, chorus, bridge/climax)."""
+    all_chunks = _build_section_chunks(music_score, max_bars=max_bars, min_bars=min_bars, max_chunks=12)
+    if len(all_chunks) <= max_hooks:
+        return all_chunks
+    role_priority = ("chorus", "pre_chorus", "bridge", "interlude", "verse", "intro", "outro")
+    chosen: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    # Pick one representative per distinct musical role first.
+    for role in role_priority:
+        if len(chosen) >= max_hooks:
+            break
+        cand = next((c for c in all_chunks if c["role"] == role and c["section_id"] not in used_ids), None)
+        if cand is not None:
+            chosen.append(cand)
+            used_ids.add(cand["section_id"])
+    # Fill remaining slots in chronological order if needed.
+    for c in all_chunks:
+        if len(chosen) >= max_hooks:
+            break
+        if c["section_id"] not in used_ids:
+            chosen.append(c)
+            used_ids.add(c["section_id"])
+    chosen.sort(key=lambda c: int(c["start_bar"]))
+    return chosen
+
+
+def _eval_with_real_stars(notes: list, *, template_path: str | Path | None, keys: int, bpm: float, offset_ms: float, meter: int) -> dict:
+    tpl = Path(template_path) if template_path is not None else (
+        Path(__file__).resolve().parents[2] / "vendor" / "mapperatorinator" / "template.osu"
+    )
+    osu_txt = export_osu(
+        notes,
+        keys,
+        tpl if tpl.is_file() else None,
+        title="eval",
+        artist="eval",
+        creator="ManiaLab",
+        version="eval",
+        audio="audio.ogg",
+        bpm=bpm,
+        offset=offset_ms,
+        meter=meter,
+    )
+    return evaluate_compiled_chart(notes, osu_text=osu_txt, keys=keys, bpm=bpm, offset_ms=offset_ms)
+
+
 def _revert_windows(current_notes: list, baseline_notes: list, windows: list[tuple[int, int]], *, bar_ms: float, offset_ms: float) -> tuple[list, int]:
     """Roll back specified [start_bar, end_bar) windows cleanly to baseline V32 notes."""
     if not windows:
@@ -397,7 +464,7 @@ def direct_surgical_polish(
     allow_outro_cliff = bool(acoustic_fixes.get("removed_dead_air", 0) > 0)
     merged_bookmarks = sorted({*bookmarks_extra, *(acoustic_fixes.get("timestamps_ms") or [])})
 
-    base_metrics = evaluate_compiled_chart(working_notes, osu_text="", keys=keys, bpm=bpm, offset_ms=offset_ms)
+    base_metrics = _eval_with_real_stars(working_notes, template_path=template_path, keys=keys, bpm=bpm, offset_ms=offset_ms, meter=meter)
     suspected_leaks = detect_unmapped_onsets(
         working_notes,
         music_score,
@@ -465,8 +532,13 @@ def direct_surgical_polish(
             "acoustic_audit": audit_payload,
         }
 
-    # Stage 2: Full-visibility section-by-section Ranked Co-Mapper passes!
-    chunks = _build_section_chunks(music_score, max_bars=12, min_bars=4, max_chunks=8)
+    # Stage 2: Focused Signature Hook Co-Mapper passes (3–4 high-impact windows + automatic echo propagation)
+    bar_count_total = max(1, int((music_score.get("song_profile") or {}).get("bar_count") or 8))
+    chunks = _select_signature_hooks(music_score, max_bars=10, min_bars=4, max_hooks=4)
+    phrase_repeats = detect_phrase_repeats(
+        stems, int(sample_rate or 22050),
+        bpm=bpm, offset_ms=offset_ms, meter=meter, bar_count=bar_count_total,
+    )
     current_notes = list(working_notes)
     all_applied_ops: list[dict] = []
     all_rejected_ops: list[dict] = []
@@ -476,6 +548,7 @@ def direct_surgical_polish(
     previous_motifs: list[dict[str, Any]] = []
     total_leaks_filled = 0
     total_resculpts = 0
+    total_echoes = 0
     ranked_exemplars_used = 0
     last_plan: dict[str, Any] = {}
 
@@ -489,7 +562,7 @@ def direct_surgical_polish(
         role = str(chunk.get("role") or "verse")
         if callable(progress):
             pct = 86 + int(10 * c_idx / max(1, len(chunks)))
-            progress(pct, f"Stage 2 全可见分段重塑 {c_idx + 1}/{len(chunks)} · {chunk['section_id']} ({role})")
+            progress(pct, f"Stage 2 招牌手型重塑 {c_idx + 1}/{len(chunks)} · {chunk['section_id']} ({role})")
 
         w0 = offset_ms + sb * bar_ms
         w1 = offset_ms + eb * bar_ms
@@ -501,7 +574,12 @@ def direct_surgical_polish(
         emap = compute_tick_energy_profile(
             stems, int(sample_rate or 22050),
             bpm=bpm, offset_ms=offset_ms, meter=meter, division=division,
-            start_bar=sb, end_bar=eb,
+            start_bar=max(0, sb - 1), end_bar=eb,
+        )
+        pmap = compute_tick_pitch_contour(
+            stems, int(sample_rate or 22050),
+            bpm=bpm, offset_ms=offset_ms, meter=meter, division=division,
+            start_bar=max(0, sb - 1), end_bar=eb,
         )
         markers: dict[tuple[int, int], str] = {}
         sec_entries = []
@@ -517,6 +595,10 @@ def direct_surgical_polish(
                 markers[(int(sn["bar"]), step)] = f"[TRUE_SILENCE_NOTE lane={sn['lane']}]"
                 sec_sil.append(sn)
         sec_suspected = [lk for lk in suspected_leaks if sb <= int(lk["bar"]) < eb]
+        sec_twins = [
+            rep for rep in phrase_repeats
+            if sb <= int(rep["source_start_bar"]) < eb and int(rep["source_end_bar"]) <= eb + 1
+        ]
 
         section_ascii = render_bars_ascii(
             current_notes,
@@ -524,10 +606,11 @@ def direct_surgical_polish(
             bpm=bpm,
             offset_ms=offset_ms,
             meter=meter,
-            start_bar=sb,
+            start_bar=max(0, sb - 1),
             end_bar=eb,
             division=division,
             stem_energy_map=emap,
+            pitch_contour_map=pmap,
             audit_markers=markers,
             zero_based_beats=True,
         )
@@ -560,6 +643,7 @@ def direct_surgical_polish(
             "concept_title": concept.get("title", ""),
             "concept_direction": concept.get("overall_direction", ""),
             "previous_section_motifs": previous_motifs[-4:],
+            "repeating_twins": sec_twins[:4],
             "phrase_entry_leaks": sec_entries,
             "true_silence_notes": sec_sil,
             "suspected_leaks": sec_suspected,
@@ -620,6 +704,7 @@ def direct_surgical_polish(
         total_resculpts += int(sr_step.get("phrase_resculpts_count") or 0)
 
         # Track sculpted highlight windows for Stage 3 Before/After review & Chorus 2 memory.
+        echo_links: list[dict[str, Any]] = []
         for rs in (sec_plan.get("phrase_resculpts") or [])[:4]:
             if isinstance(rs, dict) and isinstance(rs.get("start_bar"), int) and isinstance(rs.get("end_bar"), int):
                 rs_sb, rs_eb = int(rs["start_bar"]), int(rs["end_bar"])
@@ -637,6 +722,45 @@ def direct_surgical_polish(
                         "end_bar": rs_eb,
                         "intent": str(rs.get("design_intent") or "")[:80],
                     })
+                    echo_xform = str(rs.get("echo_transform") or "exact")
+                    if echo_xform != "none" and bool(rs.get("lock_v32_echo", True)):
+                        for rep in sec_twins:
+                            if int(rep["source_start_bar"]) >= rs_sb and int(rep["source_end_bar"]) <= rs_eb:
+                                echo_links.append({
+                                    "source_start_bar": int(rep["source_start_bar"]),
+                                    "source_end_bar": int(rep["source_end_bar"]),
+                                    "target_start_bar": int(rep["target_start_bar"]),
+                                    "transform": echo_xform if echo_xform in ("exact", "horizontal_mirror", "plane_shift") else "exact",
+                                })
+        if echo_links:
+            echo_edited = apply_surgical_edits(
+                current_notes,
+                music_score,
+                {"motif_links": echo_links[:4]},
+                keys=keys,
+                bpm=bpm,
+                offset_ms=offset_ms,
+                meter=meter,
+                division=division,
+                title=title,
+                artist=artist,
+                creator=creator,
+                version=version,
+                audio=audio,
+                template_path=template_path,
+                bookmarks_extra=merged_bookmarks,
+                musical_grid=musical_grid,
+                star_tier=star_tier,
+                stems=stems,
+                sample_rate=int(sample_rate or 22050),
+                allow_outro_cliff=allow_outro_cliff,
+            )
+            current_notes = echo_edited["notes"]
+            echo_sr = echo_edited["surgical_report"]
+            all_applied_ops.extend(echo_sr["applied_ops"])
+            all_rejected_ops.extend(echo_sr["rejected_ops"])
+            all_edit_ts.extend(echo_sr["edit_timestamps_ms"])
+            total_echoes += int(echo_sr["applied_count"])
 
     if chunks and succeeded_chunks == 0 and last_chunk_err is not None:
         raise last_chunk_err
@@ -668,7 +792,7 @@ def direct_surgical_polish(
                 "after_agent_ascii": after_ascii,
             })
 
-        cur_metrics = evaluate_compiled_chart(current_notes, osu_text="", keys=keys, bpm=bpm, offset_ms=offset_ms)
+        cur_metrics = _eval_with_real_stars(current_notes, template_path=template_path, keys=keys, bpm=bpm, offset_ms=offset_ms, meter=meter)
         crit_payload = {
             "round": round_idx,
             "base_metrics": base_metrics,
@@ -707,7 +831,7 @@ def direct_surgical_polish(
             reverted_windows_count += reverted_now
             sculpted_windows = [w for w in sculpted_windows if (int(w["start_bar"]), int(w["end_bar"])) not in set(valid_reverts)]
 
-        after_metrics = evaluate_compiled_chart(current_notes, osu_text="", keys=keys, bpm=bpm, offset_ms=offset_ms)
+        after_metrics = _eval_with_real_stars(current_notes, template_path=template_path, keys=keys, bpm=bpm, offset_ms=offset_ms, meter=meter)
         critic_rounds.append({
             "round": round_idx,
             "approved": r_ok,
@@ -761,6 +885,7 @@ def direct_surgical_polish(
         "leaks_filled_count": total_leaks_filled,
         "leaks_detected_count": len(suspected_leaks),
         "phrase_resculpts_count": total_resculpts,
+        "echo_links_applied": total_echoes,
         "section_passes": len(chunks),
         "reverted_windows_count": reverted_windows_count,
         "ranked_exemplars_used": ranked_exemplars_used,

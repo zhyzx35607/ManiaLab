@@ -53,9 +53,9 @@ def _write_osu(
     for b in range(bars):
         for s in range(4):
             t = int(round(b * bar_ms + s * beat_ms))
-            # Symmetrical pair + progressive shift for strong geometric score
+            # Asymmetric interlocking pair + progressive shift (avoid palindromic Christmas tree)
             l1 = (b + s) % (keys // 2)
-            l2 = (keys - 1) - l1
+            l2 = (keys - 1) - ((b + s + 1) % (keys // 2))
             x1 = int(round((l1 + 0.5) * 512 / keys))
             x2 = int(round((l2 + 0.5) * 512 / keys))
             if (b + s) % 5 < int(ln_ratio * 5):

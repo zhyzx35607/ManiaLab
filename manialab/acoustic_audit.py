@@ -405,6 +405,247 @@ def compute_tick_energy_profile(
     return out
 
 
+def _estimate_f0_hz(frame: np.ndarray, sample_rate: int, fmin: float = 80.0, fmax: float = 1100.0) -> float | None:
+    """Estimate dominant fundamental frequency via FFT autocorrelation."""
+    n = len(frame)
+    if n < 64:
+        return None
+    rms = float(np.sqrt(np.mean(frame * frame) + 1e-12))
+    if rms < 0.008:
+        return None
+    x = frame - float(np.mean(frame))
+    windowed = x * np.hanning(n)
+    nfft = 1 << (n * 2 - 1).bit_length()
+    spec = np.fft.rfft(windowed, n=nfft)
+    ac = np.fft.irfft(spec * np.conj(spec), n=nfft)[:n]
+    if ac[0] <= 1e-9:
+        return None
+    lag_min = max(1, int(sample_rate / fmax))
+    lag_max = min(n - 1, int(sample_rate / fmin))
+    if lag_max <= lag_min:
+        return None
+    seg = ac[lag_min:lag_max]
+    peak_i = int(np.argmax(seg))
+    peak_val = float(seg[peak_i]) / float(ac[0])
+    if peak_val < 0.28:
+        return None
+    lag = lag_min + peak_i
+    return float(sample_rate) / float(lag)
+
+
+def compute_tick_pitch_contour(
+    stems: dict[str, Any] | None,
+    sample_rate: int,
+    *,
+    bpm: float,
+    offset_ms: float = 0.0,
+    meter: int = 4,
+    division: int = 4,
+    start_bar: int = 0,
+    end_bar: int = 4,
+) -> dict[tuple[int, int], str]:
+    """Compute relative pitch contour tokens (e.g. 'P5 ↑', 'P5 =', 'P3 ↓') per grid tick.
+
+    Uses vocals primarily and falls back to piano+guitar+other when vocals are quiet.
+    """
+    if not stems or not isinstance(stems, dict) or sample_rate <= 0:
+        return {}
+    voc = _to_mono_f32(stems.get("vocals"))
+    acc_parts = [
+        _to_mono_f32(stems.get(k))
+        for k in ("piano", "guitar", "other")
+    ]
+    acc_parts = [p for p in acc_parts if p is not None and p.size > 0]
+    acc: np.ndarray | None = None
+    if acc_parts:
+        min_n = min(len(p) for p in acc_parts)
+        acc = np.zeros(min_n, dtype=np.float32)
+        for p in acc_parts:
+            acc += p[:min_n]
+    if voc is None and acc is None:
+        return {}
+
+    sr = int(sample_rate)
+    beat_ms = 60000.0 / max(10.0, float(bpm))
+    step_ms = beat_ms / max(1, int(division))
+    bar_steps = max(1, int(meter) * int(division))
+    win_samples = max(256, int(round(sr * max(0.06, min(0.14, step_ms / 1000.0 * 0.9)))))
+
+    raw_midi: dict[tuple[int, int], float] = {}
+    for bar in range(start_bar, end_bar):
+        b_start = offset_ms + bar * meter * beat_ms
+        for s in range(bar_steps):
+            t_ms = b_start + s * step_ms
+            i0 = max(0, int(round(t_ms * sr / 1000.0)))
+            f0 = None
+            if voc is not None and i0 + win_samples <= len(voc):
+                f0 = _estimate_f0_hz(voc[i0 : i0 + win_samples], sr)
+            if f0 is None and acc is not None and i0 + win_samples <= len(acc):
+                f0 = _estimate_f0_hz(acc[i0 : i0 + win_samples], sr)
+            if f0 is not None and f0 > 0:
+                midi = 69.0 + 12.0 * math.log2(f0 / 440.0)
+                raw_midi[(bar, s)] = midi
+
+    if not raw_midi:
+        return {}
+    vals = sorted(raw_midi.values())
+    lo = vals[max(0, int(len(vals) * 0.05))]
+    hi = vals[min(len(vals) - 1, int(len(vals) * 0.95))]
+    span = max(6.0, hi - lo)
+
+    out: dict[tuple[int, int], str] = {}
+    prev_m: float | None = None
+    for bar in range(start_bar, end_bar):
+        for s in range(bar_steps):
+            key = (bar, s)
+            if key not in raw_midi:
+                continue
+            m = raw_midi[key]
+            bucket = max(0, min(9, int(round(((m - lo) / span) * 9.0))))
+            if prev_m is None:
+                arrow = "="
+            elif m - prev_m >= 1.2:
+                arrow = "↑"
+            elif prev_m - m >= 1.2:
+                arrow = "↓"
+            else:
+                arrow = "="
+            out[key] = f"P{bucket}{arrow}"
+            prev_m = m
+    return out
+
+
+def detect_phrase_repeats(
+    stems: dict[str, Any] | None,
+    sample_rate: int,
+    *,
+    bpm: float,
+    offset_ms: float = 0.0,
+    meter: int = 4,
+    bar_count: int = 0,
+) -> list[dict[str, Any]]:
+    """Detect repeating 4-bar and adjacent 2-bar musical twins via chroma+energy cosine similarity."""
+    if not stems or not isinstance(stems, dict) or sample_rate <= 0:
+        return []
+    parts = [
+        _to_mono_f32(stems.get(k))
+        for k in ("vocals", "piano", "guitar", "other")
+    ]
+    parts = [p for p in parts if p is not None and p.size > 0]
+    if not parts:
+        return []
+    min_n = min(len(p) for p in parts)
+    mix = np.zeros(min_n, dtype=np.float32)
+    for p in parts:
+        mix += p[:min_n]
+    sr = int(sample_rate)
+    beat_ms = 60000.0 / max(10.0, float(bpm))
+    bar_ms = beat_ms * max(1, int(meter))
+    total_bars = int(bar_count) if bar_count > 0 else int((min_n * 1000.0 / sr - offset_ms) / max(1.0, bar_ms))
+    if total_bars < 4:
+        return []
+
+    half_beat_ms = beat_ms * 0.5
+    win_len = max(256, int(round(sr * half_beat_ms / 1000.0)))
+    # Precompute 14-dim feature (12 chroma + log-rms + spectral centroid proxy) per half-beat.
+    feats: list[np.ndarray] = []
+    steps_per_bar = max(1, int(meter) * 2)
+    freqs = np.fft.rfftfreq(win_len, d=1.0 / sr)
+    valid_mask = (freqs >= 80.0) & (freqs <= 2000.0)
+    valid_freqs = freqs[valid_mask]
+    chroma_bins = np.mod(np.round(69.0 + 12.0 * np.log2(np.maximum(valid_freqs, 1.0) / 440.0)).astype(np.int32), 12)
+    window_fn = np.hanning(win_len).astype(np.float32)
+
+    for b in range(total_bars):
+        b_start = offset_ms + b * bar_ms
+        bar_vec: list[np.ndarray] = []
+        for s in range(steps_per_bar):
+            t_ms = b_start + s * half_beat_ms
+            i0 = max(0, int(round(t_ms * sr / 1000.0)))
+            if i0 + win_len > min_n:
+                bar_vec.append(np.zeros(14, dtype=np.float32))
+                continue
+            seg = mix[i0 : i0 + win_len]
+            rms = float(np.sqrt(np.mean(seg * seg) + 1e-12))
+            mag = np.abs(np.fft.rfft(seg * window_fn))
+            mag_v = mag[valid_mask]
+            chroma = np.zeros(12, dtype=np.float32)
+            np.add.at(chroma, chroma_bins, mag_v)
+            c_norm = float(np.linalg.norm(chroma))
+            if c_norm > 1e-6:
+                chroma /= c_norm
+            log_e = float(math.log1p(rms * 10.0))
+            centroid = float(np.sum(valid_freqs * mag_v) / max(1e-6, float(np.sum(mag_v)))) / 2000.0
+            vec = np.concatenate([chroma, np.array([log_e, centroid], dtype=np.float32)])
+            bar_vec.append(vec)
+        feats.append(np.concatenate(bar_vec))
+
+    def _cos(a: np.ndarray, b: np.ndarray) -> float:
+        na = float(np.linalg.norm(a))
+        nb = float(np.linalg.norm(b))
+        if na < 1e-5 or nb < 1e-5:
+            return 0.0
+        return float(np.dot(a, b) / (na * nb))
+
+    repeats: list[dict[str, Any]] = []
+    used_targets: set[int] = set()
+    # Scan 4-bar repeating twins first.
+    for i in range(0, max(0, total_bars - 7)):
+        va = np.concatenate(feats[i : i + 4])
+        if float(np.linalg.norm(va)) < 0.5:
+            continue
+        best_j = -1
+        best_sim = 0.0
+        for j in range(i + 4, total_bars - 3):
+            if j in used_targets:
+                continue
+            vb = np.concatenate(feats[j : j + 4])
+            sim = _cos(va, vb)
+            if sim > best_sim:
+                best_sim = sim
+                best_j = j
+        if best_j >= 0 and best_sim >= 0.86:
+            repeats.append({
+                "source_start_bar": i,
+                "source_end_bar": i + 4,
+                "target_start_bar": best_j,
+                "target_end_bar": best_j + 4,
+                "length_bars": 4,
+                "similarity": round(best_sim, 3),
+            })
+            for k in range(best_j, best_j + 4):
+                used_targets.add(k)
+            if len(repeats) >= 12:
+                break
+
+    # Scan adjacent 2-bar immediate echoes.
+    for i in range(0, max(0, total_bars - 3)):
+        j = i + 2
+        if j in used_targets:
+            continue
+        va = np.concatenate(feats[i : i + 2])
+        vb = np.concatenate(feats[j : j + 2])
+        if float(np.linalg.norm(va)) < 0.4:
+            continue
+        sim = _cos(va, vb)
+        if sim >= 0.88:
+            repeats.append({
+                "source_start_bar": i,
+                "source_end_bar": i + 2,
+                "target_start_bar": j,
+                "target_end_bar": j + 2,
+                "length_bars": 2,
+                "similarity": round(sim, 3),
+            })
+            used_targets.add(j)
+            used_targets.add(j + 1)
+            if len(repeats) >= 20:
+                break
+
+    repeats.sort(key=lambda r: (r["source_start_bar"], -r["length_bars"]))
+    return repeats
+
+
 def _pick_balanced_lanes(notes: list[Note], free_lanes: list[int], time_ms: int, count: int, keys: int) -> list[int]:
     """Select balanced lane(s) avoiding rapid ±140ms same-lane jacks."""
     if not free_lanes or count <= 0:
@@ -563,7 +804,7 @@ def apply_acoustic_boundary_fixes(
 
     if auto_fill_high_conf_entries:
         for entry in (audit.get("phrase_entry_leaks") or []):
-            if float(entry.get("gap_before_s") or 0.0) < 1.5 or float(entry.get("voc_energy") or 0.0) < 0.28:
+            if float(entry.get("gap_before_s") or 0.0) < 1.2 or float(entry.get("voc_energy") or 0.0) < 0.22:
                 continue
             ok = _insert_repair(
                 entry,

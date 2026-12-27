@@ -632,7 +632,7 @@ def test_full_visibility_section_comapper_with_ranked_rag_and_before_after_criti
         for s in range(4):
             t = int(b * 2000 + s * 500)
             l1 = (b + s) % 3
-            l2 = 6 - l1
+            l2 = 6 - ((b + s + 1) % 3)
             x1 = int(round((l1 + 0.5) * 512 / 7))
             x2 = int(round((l2 + 0.5) * 512 / 7))
             lines.append(f"{x1},192,{t},128,0,{t + 500}:0:0:0:0:")
@@ -686,10 +686,10 @@ def test_full_visibility_section_comapper_with_ranked_rag_and_before_after_criti
             rows = []
             for b in (1, 2):
                 rows.extend([
-                    {"bar": b, "beat": 0.0, "pattern": ".H...H."},
-                    {"bar": b, "beat": 1.0, "pattern": ".^.H.^."},
-                    {"bar": b, "beat": 2.0, "pattern": "..H^H.."},
-                    {"bar": b, "beat": 3.0, "pattern": "..^.^.."},
+                    {"bar": b, "beat": 0.0, "pattern": ".H..H.."},
+                    {"bar": b, "beat": 1.0, "pattern": ".^..^H."},
+                    {"bar": b, "beat": 2.0, "pattern": "..H..^."},
+                    {"bar": b, "beat": 3.0, "pattern": "..^..o."},
                 ])
             reply = {
                 "phrase_resculpts": [{

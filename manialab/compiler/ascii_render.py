@@ -24,6 +24,7 @@ def render_bars_ascii(
     end_bar: int = 4,
     division: int = 4,
     stem_energy_map: dict[tuple[int, int], dict[str, int]] | None = None,
+    pitch_contour_map: dict[tuple[int, int], str] | None = None,
     audit_markers: dict[tuple[int, int], str] | None = None,
     zero_based_beats: bool = False,
 ) -> str:
@@ -92,6 +93,8 @@ def render_bars_ascii(
             if show_keys and stem_energy_map is not None:
                 en = stem_energy_map.get((bar, s)) or {}
                 row += " " + " ".join(f"{k.upper()}{int(en.get(k, 0))}" for k in show_keys)
+            if pitch_contour_map and (bar, s) in pitch_contour_map:
+                row += f" {pitch_contour_map[(bar, s)]}"
             if audit_markers and (bar, s) in audit_markers:
                 row += f" <-- {audit_markers[(bar, s)]}"
             lines.append(row)
