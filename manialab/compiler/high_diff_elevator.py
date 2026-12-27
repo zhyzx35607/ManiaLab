@@ -47,16 +47,16 @@ def _build_onset_radar(
     sample_rate: int,
     hop_ms: float = 5.0,
 ) -> dict[str, Any] | None:
-    """Build exact-hop (~5ms) RMS + multi-stem onset flux radar."""
+    """Build exact-hop (~5ms) per-stem independently normalized onset flux radar."""
     if not stems or not isinstance(stems, dict) or sample_rate <= 0:
         return None
     hop = max(1, int(round(sample_rate * hop_ms / 1000.0)))
     actual_hop_ms = hop * 1000.0 / float(sample_rate)
-    weights = (("drums", 1.45), ("vocals", 1.05), ("piano", 1.0), ("guitar", 1.0), ("other", 0.75))
+    stem_names = ("drums", "vocals", "piano", "guitar", "other")
     rms_sq = None
-    flux_mix = None
+    norm_fluxes: list[np.ndarray] = []
     min_len = None
-    for name, w in weights:
+    for name in stem_names:
         arr = stems.get(name)
         if arr is None:
             continue
@@ -71,34 +71,45 @@ def _build_onset_radar(
             continue
         rms = np.sqrt(np.mean(data[: n_f * hop].reshape(n_f, hop) ** 2, axis=1) + 1e-12).astype(np.float32, copy=False)
         flux = np.maximum(0.0, np.diff(rms, prepend=rms[0])).astype(np.float32, copy=False)
+        p99_f = float(np.percentile(flux, 99))
         min_len = n_f if min_len is None else min(min_len, n_f)
         rms_sq = (rms[:min_len] ** 2) if rms_sq is None else (rms_sq[:min_len] + rms[:min_len] ** 2)
-        flux_mix = (flux[:min_len] * w) if flux_mix is None else (flux_mix[:min_len] + flux[:min_len] * w)
-    if rms_sq is None or flux_mix is None or not min_len:
+        if p99_f > 1e-5:
+            norm_fluxes.append(np.clip(flux[:min_len] / p99_f, 0.0, 2.5))
+        # High-frequency transient flux for hi-hats & crisp acoustic guitar picks.
+        if name in ("drums", "guitar") and len(data) > hop * 4:
+            hf = np.diff(data, prepend=data[0])
+            hf_rms = np.sqrt(np.mean(hf[: n_f * hop].reshape(n_f, hop) ** 2, axis=1) + 1e-12).astype(np.float32, copy=False)
+            hf_flux = np.maximum(0.0, np.diff(hf_rms, prepend=hf_rms[0])).astype(np.float32, copy=False)
+            p99_hf = float(np.percentile(hf_flux, 99))
+            if p99_hf > 1e-5:
+                norm_fluxes.append(np.clip(hf_flux[:min_len] / p99_hf, 0.0, 2.5))
+    if rms_sq is None or not norm_fluxes or not min_len:
         return None
 
+    trimmed = [f[:min_len] for f in norm_fluxes]
+    onset_norm = np.maximum.reduce(trimmed).astype(np.float32, copy=False)
     mix_env = np.sqrt(rms_sq + 1e-12).astype(np.float32, copy=False)
     peak_rms = float(np.percentile(mix_env, 99))
     silence_thr = max(0.0025, peak_rms * 0.015)
     p70 = float(np.percentile(mix_env[mix_env > silence_thr], 70)) if np.any(mix_env > silence_thr) else peak_rms * 0.7
 
-    active_flux = flux_mix[mix_env > silence_thr]
+    active_flux = onset_norm[mix_env > silence_thr]
     if active_flux.size < 10:
         return None
     med_f = float(np.median(active_flux))
     mad_f = float(np.median(np.abs(active_flux - med_f)))
-    peak_f = float(np.percentile(active_flux, 99))
-    onset_thr = max(peak_f * 0.09, med_f + 2.0 * mad_f)
-    strict_thr = max(peak_f * 0.16, med_f + 3.0 * mad_f)
+    onset_thr = max(0.08, med_f + 1.4 * mad_f)
+    strict_thr = max(0.16, med_f + 2.2 * mad_f)
     return {
         "hop_ms": actual_hop_ms,
         "mix_env": mix_env,
-        "flux": flux_mix,
+        "flux": onset_norm,
         "silence_thr": silence_thr,
         "p70": p70,
         "onset_thr": onset_thr,
         "strict_thr": strict_thr,
-        "peak_f": max(1e-5, peak_f),
+        "peak_f": 1.0,
     }
 
 
@@ -262,14 +273,17 @@ def _apply_elevation_pass(
 
     first_ms = base_notes[0].start
     last_ms = max(n.end for n in base_notes)
-    min_same_lane_gap = max(115, int(round(beat_ms * 0.30))) if minimize_inverse_shields else max(65, int(round(beat_ms * 0.18)))
-    min_jack_gap = max(145, int(round(beat_ms * 0.42))) if minimize_inverse_shields else max(110, int(round(beat_ms * 0.30)))
+    min_same_lane_gap = max(85, int(round(step_ms * 0.85))) if minimize_inverse_shields else max(55, int(round(step_ms * 0.55)))
+    min_jack_gap = max(112, int(round(step_ms * 1.12))) if minimize_inverse_shields else max(85, int(round(step_ms * 0.85)))
 
     left_set, right_set, _center = hand_partition(keys)
     left_lanes = sorted(left_set)
     right_lanes = sorted(right_set)
     hand_cap = 3 if keys <= 7 else 4
-    total_cap = (4 if intensity < 0.55 else 5) if keys <= 8 else 6
+    if keys <= 8:
+        total_cap = 4 if intensity < 0.45 else (5 if intensity < 0.82 else 6)
+    else:
+        total_cap = 6 if intensity < 0.82 else 7
 
     working = [
         Note(start=n.start, end=n.end, lane=n.lane, strength=n.strength, source=n.source, id=n.id, raw="", voice=n.voice)
@@ -380,7 +394,7 @@ def _apply_elevation_pass(
 
     # Layer A: Strictly onset-locked 1/4-beat interlocking bridges on exact beat grid.
     for t_a, t_b in zip(row_times, row_times[1:]):
-        if t_b - t_a < 1.5 * step_ms or t_b - t_a > 3.6 * step_ms:
+        if t_b - t_a < 1.5 * step_ms or t_b - t_a > 4.6 * step_ms:
             continue
         k_start = int(math.ceil((t_a + step_ms * 0.7 - offset_ms) / step_ms))
         k_end = int(math.floor((t_b - step_ms * 0.7 - offset_ms) / step_ms))
@@ -390,12 +404,12 @@ def _apply_elevation_pass(
                 continue
             bar_idx = max(0, int((t_grid - offset_ms) // bar_ms))
             w = _bar_weight(bar_idx, bar_ms=bar_ms, offset_ms=offset_ms, role_by_bar=role_by_bar, radar=radar)
-            if w < 0.55 or not _is_active_audio(radar, t_grid):
+            if w < 0.50 or not _is_active_audio(radar, t_grid):
                 continue
-            strength = _onset_strength(radar, t_grid, tol_ms=22.0, strict=False)
+            strength = _onset_strength(radar, t_grid, tol_ms=25.0, strict=False)
             if strength <= 0.0:
                 continue  # ZERO off-beat stuffing!
-            if rng.random() > min(0.95, intensity * w * 1.15):
+            if rng.random() > min(1.0, intensity * w * 1.25):
                 continue
             phrase_idx = bar_idx // 2
             macro_half = (bar_idx % 4) >= 2
@@ -514,40 +528,50 @@ def _apply_elevation_pass(
             holds_now += 1
             converted_rop += 1
 
-    # Layer D: Strictly onset-locked 1/8-beat alternating micro-bursts on verified sharp peaks ONLY.
-    if intensity >= 0.35 and beat_ms >= 320.0:
+    # Layer D: Sculpted connected 1/8-beat alternating climax rolls on verified onset peaks ONLY.
+    if intensity >= 0.35 and beat_ms >= 300.0:
         half_step = step_ms * 0.5
-        bursts_per_bar: dict[int, int] = defaultdict(int)
-        max_bursts_bar = 1 if intensity < 0.72 else 2
+        rolls_per_bar: dict[int, int] = defaultdict(int)
+        max_rolls_bar = 2 if intensity < 0.75 else 4
         for rt in row_times:
             bar_idx = max(0, int((rt - offset_ms) // bar_ms))
-            if bursts_per_bar[bar_idx] >= max_bursts_bar:
+            if rolls_per_bar[bar_idx] >= max_rolls_bar:
                 continue
             w = _bar_weight(bar_idx, bar_ms=bar_ms, offset_ms=offset_ms, role_by_bar=role_by_bar, radar=radar)
-            if w < 0.85:
+            if w < 0.78:
                 continue
-            # Snap strictly to exact 1/8 grid tick!
             k_eighth = int(round((rt + half_step - offset_ms) / half_step))
             if k_eighth % 2 == 0:
                 continue
-            t_b = int(round(offset_ms + k_eighth * half_step))
-            if not (first_ms <= t_b <= last_ms):
+            t_b0 = int(round(offset_ms + k_eighth * half_step))
+            if not (first_ms <= t_b0 <= last_ms) or not _is_active_audio(radar, t_b0):
                 continue
-            if not _is_active_audio(radar, t_b):
-                continue
-            strength = _onset_strength(radar, t_b, tol_ms=18.0, strict=True)
-            if strength <= 0.0:
+            if _onset_strength(radar, t_b0, tol_ms=20.0, strict=True) <= 0.0:
                 continue  # ZERO blind 1/8 stuffing!
-            pref = list(right_lanes if (bar_idx % 2 == 0) else left_lanes)
-            lanes = _pick_sculpted_lanes(t_b, 1, preferred_lanes=pref, target_centroid=prev_centroid)
-            if not lanes:
-                continue
-            added_new_ts += 1
-            verified_new_ts += 1
-            for lane in lanes:
-                _register(Note(start=t_b, end=t_b, lane=lane, strength=0.88, source="high_diff_burst"))
-                added_burst += 1
-            bursts_per_bar[bar_idx] += 1
+            roll_len = 2 if intensity < 0.75 else (3 if intensity < 1.05 else 4)
+            step_notes = 2 if (intensity >= 0.90 and w >= 0.90) else 1
+            used_in_roll: set[int] = set()
+            placed_any = False
+            for r_step in range(roll_len):
+                t_b = int(round(offset_ms + (k_eighth + r_step) * half_step))
+                if not (first_ms <= t_b <= last_ms) or not _is_active_audio(radar, t_b):
+                    break
+                # Alternate hands L -> R -> L -> R across the roll for clean connected readability.
+                hand_pool = right_lanes if ((bar_idx + r_step) % 2 == 0) else left_lanes
+                pref = [l for l in hand_pool if l not in used_in_roll] or hand_pool
+                lanes = _pick_sculpted_lanes(t_b, step_notes, preferred_lanes=pref, target_centroid=prev_centroid)
+                if not lanes:
+                    break
+                placed_any = True
+                added_new_ts += 1
+                verified_new_ts += 1
+                for lane in lanes:
+                    used_in_roll.add(lane)
+                    _register(Note(start=t_b, end=t_b, lane=lane, strength=0.90, source="high_diff_burst"))
+                    added_burst += 1
+                prev_centroid = sum(lanes) / len(lanes)
+            if placed_any:
+                rolls_per_bar[bar_idx] += 1
 
     onset_aligned_ratio = (verified_new_ts / float(added_new_ts)) if added_new_ts > 0 else 1.0
     cleaned = _sanitize_high_diff_notes(working, keys, min_gap_ms=max(35, int(round(beat_ms * 0.08))))
@@ -665,13 +689,13 @@ def elevate_to_high_diff_release(
         best_notes, best_counts, best_sr = _run_at(est_intensity)
         best_intensity = est_intensity
     else:
-        lo, hi = 0.10, 1.00
+        lo, hi = 0.10, 1.25
         best_notes, best_counts, best_sr, best_intensity = clean_base, {
             "added_bridge_notes": 0, "added_chord_notes": 0, "added_burst_notes": 0,
             "converted_rop_lns": 0, "onset_aligned_ratio": 1.0,
         }, base_stars, 0.0
         best_err = abs(base_stars - goal)
-        for _ in range(6):
+        for _ in range(7):
             mid = round((lo + hi) * 0.5, 4)
             cand, counts, sr = _run_at(mid)
             if sr is None:
@@ -685,10 +709,10 @@ def elevate_to_high_diff_release(
                 lo = mid
             else:
                 hi = mid
-        if best_sr is not None and best_sr < goal - 0.30 and best_intensity < 0.99:
-            cand, counts, sr = _run_at(1.0)
+        if best_sr is not None and best_sr < goal - 0.30 and best_intensity < 1.24:
+            cand, counts, sr = _run_at(1.25)
             if sr is not None and abs(sr - goal) < best_err:
-                best_notes, best_counts, best_sr, best_intensity = cand, counts, sr, 1.0
+                best_notes, best_counts, best_sr, best_intensity = cand, counts, sr, 1.25
 
     diag = _compute_diagnostics(best_notes, keys)
     creation_notes = [{
