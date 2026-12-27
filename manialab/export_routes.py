@@ -193,6 +193,66 @@ def _verify_osz_audio(archive, base, folder, audio_name, expected_sha256,
         raise ValueError("OSZ 中的原始音频与候选分析时的音频不一致；请恢复原音频或重新分析并生成候选")
 
 
+def sync_single_redline_timing_points(
+    native_timing_points: list[str],
+    bpm: float,
+    offset: float,
+    meter: int = 4,
+) -> list[str]:
+    """Sync a stale single uninherited redline to match variant bpm/offset.
+
+    Multi-redline (variable-BPM) charts are left completely untouched.
+    All inherited green lines (Kiai, SV, etc.) are preserved verbatim.
+    """
+    if not isinstance(native_timing_points, list):
+        return native_timing_points
+    target_bpm = float(bpm)
+    target_offset = float(offset)
+    if not (math.isfinite(target_bpm) and target_bpm > 0 and math.isfinite(target_offset)):
+        return list(native_timing_points)
+
+    redline_indices: list[int] = []
+    redline_meta: list[tuple[float, float]] = []
+    for idx, line in enumerate(native_timing_points):
+        if not isinstance(line, str) or not line.strip():
+            continue
+        fields = [f.strip() for f in line.split(",")]
+        if len(fields) < 2:
+            continue
+        try:
+            tp_off = float(fields[0])
+            beat_len = float(fields[1])
+        except ValueError:
+            continue
+        if not (math.isfinite(tp_off) and math.isfinite(beat_len) and beat_len > 0):
+            continue
+        if len(fields) >= 7 and fields[6] != "1":
+            continue
+        redline_indices.append(idx)
+        redline_meta.append((tp_off, beat_len))
+
+    if len(redline_indices) != 1:
+        return list(native_timing_points)
+
+    red_off, red_bl = redline_meta[0]
+    red_bpm = 60000.0 / red_bl
+    if abs(red_bpm - target_bpm) <= 0.05 and abs(red_off - target_offset) <= 2.0:
+        return list(native_timing_points)
+
+    idx = redline_indices[0]
+    fields = [f.strip() for f in native_timing_points[idx].split(",")]
+    while len(fields) < 8:
+        defaults = ("0", "500", "4", "2", "0", "70", "1", "0")
+        fields.append(defaults[len(fields)])
+    fields[0] = f"{target_offset:.3f}"
+    fields[1] = f"{60000.0 / target_bpm:.8f}"
+    fields[2] = str(int(meter or 4))
+    fields[6] = "1"
+    updated = list(native_timing_points)
+    updated[idx] = ",".join(fields)
+    return updated
+
+
 def _candidate_osu_content(projects, resources, project_id, state, variant, *, export_stamp=None):
     if not isinstance(variant, dict):
         raise ValueError("请先为歌曲生成候选谱面")
@@ -203,12 +263,19 @@ def _candidate_osu_content(projects, resources, project_id, state, variant, *, e
     original = None
     folder = Path()
     native_timing_points = variant.get("native_timing_points")
+    effective_timing_points = None
     if variant["mode"] == "audio" and native_timing_points is not None:
         if (not isinstance(native_timing_points, list)
                 or any(not isinstance(line, str) for line in native_timing_points)):
             raise ValueError("候选原生 TimingPoints 数据无效")
+        effective_timing_points = sync_single_redline_timing_points(
+            native_timing_points,
+            variant.get("bpm", 120),
+            variant.get("offset", 0),
+            variant.get("meter", 4),
+        )
         valid_redlines = 0
-        for line in native_timing_points:
+        for line in effective_timing_points:
             fields = line.split(",")
             if len(fields) < 2:
                 continue
@@ -233,7 +300,7 @@ def _candidate_osu_content(projects, resources, project_id, state, variant, *, e
             meter=variant.get("meter", 4),
         )
         timing_context = sections(timing_context_text)
-        timing_context["TimingPoints"] = list(native_timing_points)
+        timing_context["TimingPoints"] = list(effective_timing_points)
         general = timing_context.setdefault("General", [])
         timing_context["General"] = [
             line for line in general
@@ -298,11 +365,11 @@ def _candidate_osu_content(projects, resources, project_id, state, variant, *, e
             if isinstance(time, (int, float)) and math.isfinite(time)
         }),
     )
-    if native_timing_points is not None:
+    if effective_timing_points is not None:
         exported_timing = [
             line for line in sections(content).get("TimingPoints", []) if line.strip()
         ]
-        expected_timing = [line for line in native_timing_points if line.strip()]
+        expected_timing = [line for line in effective_timing_points if line.strip()]
         if exported_timing != expected_timing:
             raise ValueError("导出谱面没有完整保留 V32 原生 TimingPoints")
     elif variant.get("provided_timing"):

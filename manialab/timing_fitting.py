@@ -255,6 +255,44 @@ def _phase_lock_score_and_max_err(
     return score, max_err
 
 
+def _walk_back_to_attack_foot(
+    flux: np.ndarray,
+    *,
+    bpm: float,
+    peak_offset_ms: float,
+    first_ms: float,
+    last_ms: float,
+    hop_ms: float,
+) -> float:
+    """Walk back from folded drum-flux peak to its attack foot (max 28ms)."""
+    bms = 60000.0 / max(10.0, float(bpm))
+    k0 = int(math.ceil(first_ms / bms))
+    k1 = int(math.floor((last_ms - bms) / bms))
+    if k1 <= k0 + 8:
+        return round(peak_offset_ms % bms, 1)
+    base_ts = np.arange(k0, k1, dtype=np.float64) * bms
+    step_ms = 2.0
+    phases = np.arange(0.0, bms, step_ms, dtype=np.float64)
+    full_prof = np.empty(len(phases), dtype=np.float64)
+    n_flux = len(flux)
+    for i, ph in enumerate(phases):
+        idx = np.clip(((base_ts + ph) / hop_ms).astype(np.int64), 0, n_flux - 1)
+        full_prof[i] = float(np.mean(flux[idx]))
+    baseline = float(np.median(full_prof))
+    pk_idx = int(round((peak_offset_ms % bms) / step_ms)) % len(phases)
+    peak_val = float(full_prof[pk_idx])
+    if peak_val <= max(1e-6, baseline * 2.5):
+        return round(peak_offset_ms % bms, 1)
+    thr = baseline + 0.16 * (peak_val - baseline)
+    foot_idx = pk_idx
+    for back in range(1, 15):  # up to 28ms back
+        cand_idx = (pk_idx - back) % len(phases)
+        foot_idx = cand_idx
+        if full_prof[cand_idx] <= thr:
+            break
+    return round(float(phases[foot_idx]) % bms, 1)
+
+
 def refine_bpm_phase_lock(
     audio_or_stems,
     sample_rate: int,
@@ -364,10 +402,24 @@ def refine_bpm_phase_lock(
         and (max_err_before - max_err_after) >= 25.0
         and score_after >= base_score * 1.05
     )
+    peak_off = ref_off
+    foot_off = (
+        _walk_back_to_attack_foot(
+            flux,
+            bpm=ref_bpm,
+            peak_offset_ms=ref_off,
+            first_ms=first_ms,
+            last_ms=last_ms,
+            hop_ms=actual_hop_ms,
+        )
+        if adopted
+        else c_off
+    )
     return {
         "refined": bool(adopted),
         "bpm": ref_bpm if adopted else c_bpm,
-        "offset": ref_off if adopted else c_off,
+        "offset": foot_off if adopted else c_off,
+        "peak_offset": peak_off if adopted else c_off,
         "max_err_before_ms": round(max_err_before, 1),
         "max_err_after_ms": round(max_err_after if adopted else max_err_before, 1),
         "score_before": round(base_score, 5),

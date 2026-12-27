@@ -521,6 +521,12 @@ def _dynamic_v32_sections(
         if (pattern_composer_mode == "release_composer"
                 and (row["role"] == "chorus" or vocal_share >= 0.25)):
             ln_delta = max(ln_delta, 0.10)
+        is_high_diff = difficulty is not None and float(difficulty) >= 9.0
+        if is_high_diff and row["role"] in ("intro", "interlude", "outro"):
+            delta = min(delta, -0.8)
+        elif is_high_diff and row["role"] == "verse":
+            delta = min(delta, -0.3)
+        sec_diff_cap = 10.3 if is_high_diff else 15.0
         section = {
             "start_ms": row["start_ms"],
             "end_ms": row["end_ms"],
@@ -530,7 +536,7 @@ def _dynamic_v32_sections(
                 if difficulty is None
                 else round(max(
                     1.0 if row["role"] in ("intro", "interlude", "outro") else 0.0,
-                    min(15.0, difficulty + delta),
+                    min(sec_diff_cap, difficulty + delta),
                 ), 3)
             ),
             "hold_note_ratio": (

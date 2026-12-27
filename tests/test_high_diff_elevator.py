@@ -166,3 +166,92 @@ def test_measure_osu_strain_triggers_matches_class659_and_class824():
     assert r_stag["staggered_overlap_ratio"] > 0.0
     assert r_stag["double_bonus_ratio"] > 0.0
 
+
+def test_elevate_preserves_original_notes_non_destructively():
+    bpm = 150.0
+    beat_ms = 60000.0 / bpm
+    step_ms = beat_ms / 4.0
+    bar_ms = beat_ms * 4.0
+    notes: list[Note] = []
+    # Dense 12-row/bar chorus simulating realistic 7K V32 output
+    for b in range(16):
+        for s in range(0, 16, 1):
+            if b < 4 and s % 4 != 0:
+                continue
+            if b >= 4 and s % 2 == 1 and (b + s) % 3 != 0:
+                continue
+            t0 = int(round(b * bar_ms + s * step_ms))
+            l1 = (b * 2 + s) % 7
+            l2 = (l1 + 3) % 7
+            if s % 4 == 0:
+                notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=l1))
+                notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=l2))
+            else:
+                notes.append(Note(start=t0, end=t0, lane=l1))
+    music_score = {
+        "sections": [
+            {"role": "verse", "start_bar": 0, "end_bar": 4},
+            {"role": "chorus", "start_bar": 4, "end_bar": 16},
+        ],
+    }
+    res = elevate_to_high_diff_release(
+        notes, keys=7, bpm=bpm, offset_ms=0.0, target_stars=8.8, music_score=music_score, stems=None, seed=42,
+    )
+    rep = res["report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert rep["retained_original_ratio"] >= 0.98
+    assert rep["elevated_stars"] > rep["base_stars"] + 0.5
+    assert rep["tight_shield_ratio"] <= 0.45
+    assert rep["palindromic_ratio"] < 0.25
+
+
+def test_refine_bpm_phase_lock_walks_back_to_attack_foot():
+    from manialab.timing_fitting import refine_bpm_phase_lock
+
+    sr = 22050
+    dur_s = 120.0
+    n = int(sr * dur_s)
+    drums = np.zeros(n, dtype=np.float32)
+    beat_ms = 60000.0 / 150.0  # 400.0ms exact
+    off_ms = 376.0
+    rise_samples = int(sr * 0.024)
+    fall_samples = int(sr * 0.045)
+    env = np.concatenate([
+        np.linspace(0.0, 0.85, rise_samples, dtype=np.float32) ** 1.5,
+        0.85 * np.exp(-np.linspace(0, 4.5, fall_samples, dtype=np.float32)),
+    ])
+    k = 0
+    while True:
+        t_ms = off_ms + k * beat_ms
+        if t_ms >= dur_s * 1000.0 - 200.0:
+            break
+        i0 = int(round(t_ms * sr / 1000.0))
+        i1 = min(n, i0 + len(env))
+        drums[i0:i1] = env[: i1 - i0]
+        k += 1
+    res = refine_bpm_phase_lock({"drums": drums}, sr, coarse_bpm=149.5, coarse_offset=316.0)
+    assert res["refined"] is True
+    assert res["bpm"] == 150.0, res
+    assert abs(res["offset"] - 376.0) <= 12.0, res
+
+
+def test_export_syncs_stale_single_redline_native_timing_points():
+    from manialab.export_routes import sync_single_redline_timing_points
+
+    stale = [
+        "316.000,401.33779264,4,2,0,70,1,0",
+        "70951,-100,4,2,0,100,0,1",
+        "109480,-100,4,2,0,100,0,0",
+    ]
+    synced = sync_single_redline_timing_points(stale, bpm=150.0, offset=380.0, meter=4)
+    assert synced[0].startswith("380.000,400.00000000,4,2,0,70,1,0")
+    assert synced[1:] == stale[1:]
+
+    # Multi-redline variable-BPM chart must remain untouched.
+    multi = [
+        "316.000,401.33779264,4,2,0,70,1,0",
+        "60000.000,375.00000000,4,2,0,70,1,0",
+        "70951,-100,4,2,0,100,0,1",
+    ]
+    assert sync_single_redline_timing_points(multi, bpm=150.0, offset=380.0, meter=4) == multi
+

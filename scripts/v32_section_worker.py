@@ -388,12 +388,15 @@ def _run_anti_inversion_rerolls(
         "sections": [],
         "rerolls": [],
     }
-    if len(sections) < 2:
+    min_chorus_stars = anti_inversion.get("min_chorus_stars")
+    min_chorus_strain = anti_inversion.get("min_chorus_strain")
+    has_floor = min_chorus_stars is not None or min_chorus_strain is not None
+    if len(sections) < 2 and not has_floor:
         report["reason"] = "fewer_than_two_sections"
         return current_chart, report
 
     keys = int(anti_inversion.get("keycount") or getattr(args, "keycount", 7))
-    max_rerolls = max(0, min(3, int(anti_inversion.get("max_rerolls", 2))))
+    max_rerolls = max(0, min(5, int(anti_inversion.get("max_rerolls", 2))))
     chart_text = current_chart.read_text(encoding="utf-8-sig")
     chart_text, _ = sanitize_zero_length_model_holds(chart_text, error_context="anti-inversion audit")
     parsed = parse_osu(chart_text)
@@ -434,7 +437,7 @@ def _run_anti_inversion_rerolls(
 
     valid_rows = [row for row in measured if row["valid"]]
     report["measured_sections"] = len(valid_rows)
-    if len(valid_rows) < 2:
+    if len(valid_rows) < 2 and not has_floor:
         report["reason"] = "insufficient_measurable_sections"
         report["sections"] = measured
         return current_chart, report
@@ -500,14 +503,30 @@ def _run_anti_inversion_rerolls(
                 desired_delta = max(-1.6, min(-0.50, rel_target - sr))
                 priority = 1.0 + abs(desired_delta)
         elif role in ("chorus", "final_chorus"):
-            if max_early_sr is not None and sr < max_early_sr + 0.05:
-                reason = "chorus_easier_than_early_section"
-                desired_delta = min(1.6, max(0.50, rel_target - sr))
-                priority = (2.5 if role == "final_chorus" else 2.0) + abs(desired_delta)
-            elif sr < rel_target - 0.65:
-                reason = "chorus_undershot_target"
-                desired_delta = min(1.6, max(0.50, rel_target - sr))
-                priority = (1.5 if role == "final_chorus" else 1.0) + abs(desired_delta)
+            floor_hit = False
+            if use_rosu and min_chorus_stars is not None and row["rosu_sr"] is not None:
+                deficit = float(min_chorus_stars) - float(row["rosu_sr"])
+                if deficit > 0.0:
+                    reason = "chorus_below_high_diff_floor"
+                    desired_delta = min(0.8, max(0.25, deficit * 0.35))
+                    priority = 3.5 + deficit
+                    floor_hit = True
+            elif (not use_rosu) and min_chorus_strain is not None:
+                deficit = float(min_chorus_strain) - float(row["strain"])
+                if deficit > 0.0:
+                    reason = "chorus_below_high_diff_floor"
+                    desired_delta = min(0.8, max(0.25, deficit * 0.08))
+                    priority = 3.5 + deficit * 0.1
+                    floor_hit = True
+            if not floor_hit:
+                if max_early_sr is not None and sr < max_early_sr + 0.05:
+                    reason = "chorus_easier_than_early_section"
+                    desired_delta = min(1.6, max(0.50, rel_target - sr))
+                    priority = (2.5 if role == "final_chorus" else 2.0) + abs(desired_delta)
+                elif sr < rel_target - 0.65:
+                    reason = "chorus_undershot_target"
+                    desired_delta = min(1.6, max(0.50, rel_target - sr))
+                    priority = (1.5 if role == "final_chorus" else 1.0) + abs(desired_delta)
         elif role == "outro":
             if sr > rel_target + 0.65 or (max_chorus_sr is not None and sr > max_chorus_sr * 0.90):
                 reason = "outro_spiked"
@@ -530,9 +549,12 @@ def _run_anti_inversion_rerolls(
         if raw_old_diff is None:
             raw_old_diff = getattr(args, "difficulty", None)
         old_diff = float(raw_old_diff) if raw_old_diff is not None else float(row["measured_sr"])
-        new_diff = round(max(1.0, min(15.0, old_diff + 0.85 * desired_delta)), 3)
-        if abs(new_diff - old_diff) < 0.15:
-            continue
+        if reason == "chorus_below_high_diff_floor":
+            new_diff = round(max(9.2, min(10.3, old_diff + 0.35)), 3)
+        else:
+            new_diff = round(max(1.0, min(15.0, old_diff + 0.85 * desired_delta)), 3)
+            if abs(new_diff - old_diff) < 0.15:
+                continue
 
         report["rerolls_attempted"] += 1
         cur_text = current_chart.read_text(encoding="utf-8-sig")
@@ -589,12 +611,18 @@ def _run_anti_inversion_rerolls(
 
         before_sr = row["measured_sr"]
         rel_target = row["relative_target"]
-        accepted = (
-            after_sr is not None
-            and cand_count >= 4
-            and (after_sr - before_sr) * desired_delta > 0
-            and abs(after_sr - rel_target) + 0.08 < abs(before_sr - rel_target)
-        )
+        if reason == "chorus_below_high_diff_floor":
+            if use_rosu and cand_rosu is not None and row["rosu_sr"] is not None:
+                accepted = cand_count >= 4 and float(cand_rosu) > float(row["rosu_sr"]) + 0.10
+            else:
+                accepted = cand_count >= 4 and float(cand_strain) > float(row["strain"]) + 0.8
+        else:
+            accepted = (
+                after_sr is not None
+                and cand_count >= 4
+                and (after_sr - before_sr) * desired_delta > 0
+                and abs(after_sr - rel_target) + 0.08 < abs(before_sr - rel_target)
+            )
         reroll_entry = {
             "section_index": idx + 1,
             "role": row["role"],
@@ -615,6 +643,8 @@ def _run_anti_inversion_rerolls(
             current_chart = cand_path
             report["rerolls_accepted"] += 1
             row["measured_sr"] = round(after_sr, 3)
+            row["rosu_sr"] = round(float(cand_rosu), 3) if cand_rosu is not None else row["rosu_sr"]
+            row["strain"] = round(float(cand_strain), 4)
             row["nps"] = cand_nps
             if idx < len(section_results):
                 section_results[idx]["difficulty"] = new_diff

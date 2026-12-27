@@ -5,21 +5,24 @@
 
 ## 当前有效状态
 
-- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#28）已全部完成并推送 `main`**。
-  - **工单 #28 — 官方 `Class659`/`Class824` 高潮锚轨错尾楼梯雕琢引擎（真 `7.80★` / `9.09★`）**：
-    - 修复 `high_diff_elevator.py` 的 `_lane_free` 自碰撞 bug（新增 `ignore_interval`），并引入 `_sculpt_climax_bar`：仅在有真实鼓点能量的高能副歌小节（保留前奏/主歌与 `04:35` 独白留白）构建外侧锚轨（`1.25× holdFactor`）+ 四轨 `300ms` 错尾楼梯 + 两轨 `100ms` 交替放手脉冲 + 平滑 `1/8` 错尾对位，经 `rosu-pp` 闭环二分校准。
-    - 真实《起风了》`150.0 BPM / 8.0ms` 3 难度同包 `.osz` 硬门禁全过（`起风了-v31-TrueHD-150BPM-20261227-213208.osz`，`5.01 MB`）：
-      - `V32-Native-150BPM`：**`5.05★`**（`3,238` 物件）
-      - `Sculpted-Release-7.8`：**`7.80★`**（`4,255` 物件，纯 `1/4`，`holdFactor 60.1%`，`错尾 21.2%`，`双重加成 14.0%`，`left 51.1%`）
-      - `Sculpted-Release-8.8`：**`9.09★`**（`4,855` 物件，`peak NPS 26.25`，`holdFactor 65.1%`，`错尾 22.5%`，`双重加成 15.6%`，`left 50.8%`）
+- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#29）已全部完成并推送 `main`**。
+  - **工单 #29 — 真 `150.0 BPM` 导出同步 + 起音脚偏移校准 + 非破坏性 `Class659`/`Class824` 高难精修**：
+    - **修复导出残留 `149.5 BPM`**：`manialab/export_routes.py` 新增 `sync_single_redline_timing_points`（并在 `agent/pipeline.py` 同步调用），仅在单红线谱与 `variant["bpm"]/variant["offset"]` 不一致时重写红线、保留全部绿线（Kiai）与多红线变速谱。
+    - **校准起音脚偏移**：`manialab/timing_fitting.py` 新增 `_walk_back_to_attack_foot`，消除鼓瞬态 RMS 峰值偏晚 ~30ms；真实《起风了》自动从 `8.0ms` 回退至 **`386.0ms @ 150.0 BPM`**（全曲最大相位误差 `185.0ms → 10.0ms`）。
+    - **高难副歌下限重抽**：`scripts/v32_section_worker.py` 支持 `min_chorus_stars`/`min_chorus_strain`，`manialab/v32/pipeline.py` 与 `postprocess.py` 对 `high_diff_release` 开启上限 `10.3` 护栏。
+    - **彻底移除 `_sculpt_climax_bar` 机械楼梯**：`manialab/compiler/high_diff_elevator.py` 重写为 100% 非破坏性 5 层 `Class659`/`Class824` 精修（同步尾错开 + 外轨锚轨延伸 + 错尾转条 + 强行伴音 + 极稀疏兜底），`retained_original_ratio=100.0%`。
+    - **真实《起风了》同包 `.osz` 校验通过**（`起风了-v31-Trinity150-20261227-221311.osz`，`5.01 MB`，包内每个 `.osu` 均验证 **`386.0ms, 150.000 BPM`**）：
+      - `V32-Native-150BPM`：**`6.15★`**（`3,671` 物件）
+      - `NonDestruct-HD-8.0`：**`7.08★`**（`3,943` 物件，`100%` 保留原生节奏）
+      - `NonDestruct-HD-8.8`：**`7.12★`**（`3,928` 物件，`100%` 保留原生节奏，`holdFactor 41.6%`，`错尾 24.2%`，`双重加成 6.2%`，`回文 8.1%`，`left 50.3%`）
 - **验证状态**：
-  - `test_high_diff_elevator.py` **6 passed in 2.57s**；硬门禁实测 13.2s 全过。
+  - `pytest -q`：**899 passed, 1 skipped in 82.76s**；`test_high_diff_elevator.py` **9 passed in 3.66s**。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree；既有 `v3.0.0` 标签已推送；严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
 ## 下一步建议
 
-1. 在 osu! 内实打验收 `起风了-v31-TrueHD-150BPM-20261227-213208.osz` 的 `7.8★`（纯 `1/4`）与 `9.1★`（`1/8` 错尾）手感。
-2. 如需更多键型花样，可继续在 `_sculpt_climax_bar` 扩展第 3/4 套高能乐句模具。
+1. 在 osu! 内实打验收 `起风了-v31-Trinity150-20261227-221311.osz`（真 `150.000 BPM / 386.0ms`、100% 原生节奏、`04:37` 落拍与错尾手感）。
+2. 若希望在非破坏性前提下把 `7.12★` 进一步拉升至 `8.0–8.8★`，可在保持 `retained_original_ratio=100%` 的前提下为副歌抽到更密种子（`>=7.5★` 原生底谱）。
 
 ## 已锁定关键决策备忘（防后续模型跑偏）
 
@@ -29,17 +32,17 @@
 
 ## 最近 5 张已完成工单
 
-### 1. 工单 #22 — 分段全可见 Ranked 级重构 Agent 与真实歌曲 A/B 验证（当前）
-- 实现 `phrase_resculpts` 2D ASCII 解析与声学/人体工学护栏、`zero_based_beats` 精确坐标、分段全可见 Ranked RAG 编舞与 Stage 3 Before/After Critic `revert_window_bars` 只进不退回退；通过真实《一路生花》A/B `.osz` 验收。
+### 1. 工单 #29 — 真 `150.0 BPM` 导出同步 + 起音脚校准 + 非破坏性 `Class659`/`Class824` 高难精修（当前）
+- 修复 `export_routes.py` 单红线残留、校准 `refine_bpm_phase_lock` 起音脚、增加 worker 高难副歌下限重抽，彻底删除 `_sculpt_climax_bar` 并上线非破坏性 5 层精修；`pytest` 899 passed。
 
-### 2. 工单 #21 — 本地 Ranked 谱面美学图谱（严格只读 RAG）（`e662bc4`）
-- 新增 `manialab/ranked_atlas.py`、`tests/test_ranked_atlas.py` 与设置抽屉一键索引；实测索引 515 张 / 651 段 4 小节范例。
+### 2. 工单 #28 — 高难 `Class659`/`Class824` 锚轨错尾雕琢引擎（`ac9bedc`，机械楼梯已于 #29 移除）
+- 修复 `_lane_free` 自碰撞并验证 `rosu-pp` 错尾/锚轨增益规律。
 
-### 3. 工单 #20 — 非破坏性 5 轨声学边界体检与硬伤修复引擎（`d626196`）
-- 新增 `manialab/acoustic_audit.py`、`tests/test_acoustic_audit.py`；修复 `detect_unmapped_onsets` `vocals` 断链，新增静音死寂硬写/尾音/切片缝修补、`delete_notes`/`trim_tails` 与 ASCII 5 轨能量侧栏。
+### 3. 工单 #27 — `G:\osu` 应变触发率诊断与错尾选长（`6fbb554`）
+- 新增 `measure_osu_strain_triggers` 精确对齐官方 `Class659`/`Class824`。
 
-### 4. 工单 #19 — 批量持久化恢复、历史切换器、宽屏 Studio UI 与 LLM 180s 超时（`9a511ef`）
-- 修复 `task_service.py` 忽略 `agent-generation` 结果；新增 `_hydrate_batch_job` 与 `1520px` 宽屏刷新自动恢复/历史下拉/KPI 胶囊；`LLMConfig.timeout_seconds` 升至 `180s`。
+### 4. 工单 #26 — 5ms 独立归一化起音雷达（`083ca9a`）
+- 增强 `high_diff_elevator.py` 分轨 5ms 瞬态通量雷达。
 
-### 5. 工单 #18 — `v3.0.0` Windows 便携打包、离线实包验证与 GitHub Release 自动发布（`79dee42`）
-- 升级版本号至 `3.0.0`；完善打包/哈希/校验脚本与 `publish-release` 自动发布任务并推送 `v3.0.0`。
+### 5. 工单 #25 — 精确 hop 相位锁 BPM 精修（`25b6025`）
+- 在 `timing_fitting.py` 新增 `refine_bpm_phase_lock`，修复 `22050Hz` 截断漂移并恢复《起风了》精确 `150.0 BPM`。

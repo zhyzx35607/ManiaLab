@@ -358,6 +358,11 @@ def _run_flagship_v32_path(
         base_offset = float(base_var.get("offset") or tempo["offset"])
         base_meter = int(base_var.get("meter") or tempo["meter"])
         base_div = int(base_var.get("division") or tempo["division"])
+        if isinstance(base_var.get("native_timing_points"), list):
+            from ..export_routes import sync_single_redline_timing_points
+            base_var["native_timing_points"] = sync_single_redline_timing_points(
+                base_var["native_timing_points"], base_bpm, base_offset, base_meter,
+            )
 
         # High-Difficulty Release/Hybrid elevation (rosu-pp closed loop on top of V32 skeleton)
         high_diff_report: dict | None = None

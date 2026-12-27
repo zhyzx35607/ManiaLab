@@ -373,11 +373,25 @@ def _run_v32_inference(
                 "keycount": model_keys,
                 "musical_grid": bool(options["musical_grid"]),
             },
-            anti_inversion={
-                "enabled": True,
-                "max_rerolls": 2,
-                "keycount": model_keys,
-            },
+            anti_inversion=(
+                {
+                    "enabled": True,
+                    "max_rerolls": 4,
+                    "keycount": model_keys,
+                    "min_chorus_stars": 6.6,
+                    "min_chorus_strain": 22.5,
+                }
+                if (
+                    options.get("preset") == "high_diff_release"
+                    or options.get("style_preset") == "high_diff_release"
+                    or (options.get("difficulty") is not None and float(options["difficulty"]) >= 9.0)
+                )
+                else {
+                    "enabled": True,
+                    "max_rerolls": 2,
+                    "keycount": model_keys,
+                }
+            ),
             difficulty=options["difficulty"],
             hold_note_ratio=options["hold_note_ratio"],
             cfg_scale=options["cfg_scale"],
