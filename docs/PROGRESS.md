@@ -5,21 +5,19 @@
 
 ## 当前有效状态
 
-- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#23）已全部完成并推送 `main`**。
-  - **工单 #23 — 招牌手型动机引擎 + 反圣诞树对称护栏 + 音高轮廓与重复段雷达**：
-    - `acoustic_audit.py` 新增 `compute_tick_pitch_contour`（FFT 自相关 F0 `P0..P9 ↑/↓/=` 音高轮廓，人声优先/伴奏兜底）与 `detect_phrase_repeats`（14 维色度+能量特征扫描 4 小节/相邻 2 小节重复乐句），并将 `auto_fill_high_conf_entries` 阈值下调至 `gap>=1.2s, voc>=0.22`。
-    - `ascii_render.py` 新增可选 `pitch_contour_map` 侧栏；`ranked_atlas.py` 剔除 `palindromic_ratio >= 0.55` 圣诞树对称切片，改为奖励非对称多声部交错（`asymmetric_flow`/`sparse_palette`），移除 `symmetrical_frame` 加权并已在本地重建图谱（扫描 `12,732` 张，索引 `515` 张 / `651` 条 4 小节范例）。
-    - `surgical_editor.py` 新增 `resculpt_robotic_symmetry` 拦截护栏、音高忠实舒适 3–4 连纵连策略（`allow_pitch_jack`），放宽非 dump `max_notes` 至 `1.75×`（`allow_dump` `2.2×`）与 `_apply_motif_link` 密度容差 `0.55..1.85`。
-    - `surgical_director.py` 聚焦 3–4 处高价值 Signature Hooks（`_select_signature_hooks` + 1 小节前导上下文），支持重叠容错 `echo_transform`/`lock_v32_echo` 自动向重复孪生段传播、Stage 2 后全局高置信 `phrase_entry_leaks` 兜底修复，以及 Stage 3 Critic 的 `revise_windows`（1 轮返工）与真实 `rosu-pp` 星数。
-    - 真实《一路生花》A/B `.osz` 验收通过（`一路生花-v31-SignatureHooks-20261227-164817.osz`，`3.92 MB`，`valid=True`，含 Bookmarks，0 泄密）：`outro_dead_air` 5→0、`seam_dropout` 1→0、`phrase_entry_leak` 3→0（`02:29.22` 0→2），`3.68★→3.70★`，`retained_ratio=83.96%`，3 处 `phrase_resculpt` 全部通过反对称护栏（`palindromic_ratio` 0.085 / 0.167 / 0.129）并经 Critic 全部保留，自动传播 `4` 处 `echo_links`（135,894 tokens）。
+- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#24）已全部完成并推送 `main`**。
+  - **工单 #24 — 高难压放混条模式（`high_diff_release`, 7–10★）+ 真实 `rosu-pp` 版本标星**：
+    - 注册 `high_diff_release` 预设（`presets.py`/`mapper_metadata.py`/`static/index.html`/`static/js/batch-ui.js`），解锁 V32 高难条件（`difficulty=9.5, hold_note_ratio=0.62, descriptors=("style/LN release", "style/LN density"), negative_descriptors=("gimmick/LN inverse",), year=2024`），并修复 `_v32_version` 优先使用 `rosu-pp` 真实实测星数（杜绝 `9.2sr` vs `4.03★` 穿帮）。
+    - 新增 `manialab/compiler/high_diff_elevator.py`（`elevate_to_high_diff_release`）：分段落权重 + 非对称 3–4 押加厚 + 高 RoP 压放接力 + 1/4 桥接 + 高潮 1/8 爆发 + 少反键紧盾 + `rosu-pp` 闭环二分校准，接入 `agent/pipeline.py` 与 `surgical_editor.py`。
+    - 真实《起风了》3 难度同包 `.osz` 验收通过（`起风了-v31-HighDiffRelease-20261227-200138.osz`，`5.02 MB`）：**纯 V32 原生解锁至 `7.79★`**（`3,919` 物件、`LN 60%`、`RoP 86.7%`、`tight_shield 17.8%`、`left 50.0%`），升维版达 **`8.14★`**（`4,830` 物件、`LN 69%`、`RoP 91.9%`、`tight_shield 12.6%`、`peak NPS 25.75`）。
 - **验证状态**：
-  - 全量 `compileall`、`node --check`、**`pytest -q`**（携带 `MANIALAB_TOROSU_CLI`：**890 passed, 1 skipped in 88.89s**）、Playwright Edge（**1 passed in 14.2s**）。
+  - 全量 `compileall`、`node --check`、**`pytest -q`**（携带 `MANIALAB_TOROSU_CLI`：**893 passed, 1 skipped in 81.10s**）、Playwright Edge（**1 passed in 13.7s**）。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree；既有 `v3.0.0` 标签已推送；严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
 ## 下一步建议
 
-1. 在 osu! 内实打验收新版 Signature Hooks 生成的真实中文歌 A/B `.osz`（`V32-Pure` vs `V32+Agent`）。
-2. 根据实打手感持续调优音高轮廓与动机传播（`echo_transform`）策略。
+1. 在 osu! 内实打验收 `起风了-v31-HighDiffRelease-20261227-200138.osz`（`7.8★` 原生 vs `8.1★` 升维）。
+2. 如需冲刺 `9.0★–10.0★`，可按实打手感微调 `high_diff_elevator.py` 的 `total_cap` 与 `ln_cap`。
 
 ## 已锁定关键决策备忘（防后续模型跑偏）
 

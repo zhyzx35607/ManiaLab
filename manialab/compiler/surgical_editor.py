@@ -104,7 +104,7 @@ def validate_surgical_floor(
     cand_jacks = int(candidate_metrics.get("short_jack_count") or 0)
     allowed_jack_delta = (
         max(18, int(base_total * 0.025))
-        if star_tier == "high_dense_ln"
+        if star_tier in ("high_dense_ln", "high_diff_release")
         else max(6, int(base_total * 0.008))
     )
     if cand_jacks > base_jacks + allowed_jack_delta:

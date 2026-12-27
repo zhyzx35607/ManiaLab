@@ -15,7 +15,7 @@ from manialab.presets import (
 def test_default_preset_is_ai_auto():
     assert DEFAULT_PRESET == "ai_auto"
     assert set(STYLE_PRESET_IDS) == {
-        "ai_auto", "vocal_release", "tourney_release", "pop_narrative", "rhythm_percussive", "balanced",
+        "ai_auto", "vocal_release", "tourney_release", "high_diff_release", "pop_narrative", "rhythm_percussive", "balanced",
     }
     assert PRESET_IDS == STYLE_PRESET_IDS
 

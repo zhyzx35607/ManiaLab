@@ -8,6 +8,7 @@ PRESETS = {
     "ai_auto": ("AI Auto", "AI adaptive LN"),
     "vocal_release": ("Vocal Release", "LN long note release coordination 华语 放手"),
     "tourney_release": ("Tourney Release", "LN tourney release coordination 赛图 放手"),
+    "high_diff_release": ("High Diff Release", "LN release hybrid high diff 高难 压放 混条"),
     "pop_narrative": ("Pop Narrative", "hybrid pop melodic 流行 叙事"),
     "rhythm_percussive": ("Rhythm", "rice drum percussive 节奏 踩鼓"),
     "balanced": ("Balanced", "hybrid rice LN 综合"),
@@ -168,7 +169,10 @@ def _v32_version(variant, notes, preset, suffix):
     preset_name = PRESETS.get(preset, PRESETS['ai_auto'])[0]
     keys = details.get('target_keys') or (variant.get('settings') or {}).get('keys', 7)
     ratio = sum(bool(note.hold) for note in notes) / max(1, len(notes))
-    sr = details.get('difficulty')
+    real_sr = (report.get('metrics') or {}).get('stars')
+    if isinstance(real_sr, bool) or not isinstance(real_sr, (int, float)) or real_sr <= 0:
+        real_sr = (details.get('star_measurement') or {}).get('stars')
+    sr = real_sr if (not isinstance(real_sr, bool) and isinstance(real_sr, (int, float)) and real_sr > 0) else details.get('difficulty')
     if isinstance(sr, bool) or not isinstance(sr, (int, float)):
         sr_label = 'AutoSR'
     else:

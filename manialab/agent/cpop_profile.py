@@ -79,6 +79,15 @@ def resolve_cpop_v32_conditioning(
             or any(k in p for k in ("赛图放手", "赛图", "长轨放手", "tourney_release", "tourney release"))
         )
     )
+    wants_high_diff_release = (
+        not wants_rice
+        and not wants_tourney
+        and (
+            style_preset == "high_diff_release"
+            or any(k in p for k in ("高难压放", "高难混条", "高难模式", "high_diff_release", "high diff release"))
+            or (target_stars is not None and float(target_stars) >= 6.8)
+        )
+    )
 
     ln_ratio = (
         float(explicit_hold_note_ratio)
@@ -116,6 +125,31 @@ def resolve_cpop_v32_conditioning(
             "negative_descriptors": None,
             "torosu_ln_mode": "keep",
             "label": "赛图放手(v7)",
+        }
+
+    # 1b. High-Difficulty Release/Hybrid Mode (7–10★): proven p1_cfg20_rel V32 skeleton + rosu-pp elevator
+    if wants_high_diff_release:
+        goal_sr = round(max(6.5, min(10.5, float(target_stars) if target_stars is not None else 7.8)), 2)
+        hd_ln = round(
+            0.72 if wants_fln else max(0.58, min(0.68, float(explicit_hold_note_ratio) if explicit_hold_note_ratio is not None else 0.62)),
+            3,
+        )
+        return {
+            "star_tier": "high_diff_release",
+            "v32_difficulty": 9.5,
+            "v32_hold_note_ratio": hd_ln,
+            "cfg_scale": 1.0,
+            "timeshift_bias": 0.4,
+            "v32_bpm_multiplier": 1,
+            "musical_grid": False,
+            "pattern_composer_mode": "ranked_composer",
+            "ranked_polish_mode": "balanced",
+            "key_style": "auto",
+            "descriptors": ("style/LN release", "style/LN density"),
+            "negative_descriptors": None if wants_fln else ("gimmick/LN inverse",),
+            "torosu_ln_mode": "fln" if wants_fln else "keep",
+            "high_diff_target_stars": goal_sr,
+            "label": f"高难压放混条 ({goal_sr:.1f}★目标)",
         }
 
     # 2. Default AI Free-Play / Pure Golden V32 (matches 20261226-141539 verbatim!)

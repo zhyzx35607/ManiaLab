@@ -30,6 +30,7 @@ from ..compiler.ascii_render import render_key_moments_ascii
 from ..compiler.compiler import compile_chart
 from ..compiler.default_blueprint import build_adaptive_blueprint
 from ..compiler.guardrails import evaluate_compiled_chart
+from ..compiler.high_diff_elevator import elevate_to_high_diff_release
 from ..domain import Note, export_osu, parse_osu
 from ..fast_timing import analyze_fast_timing
 from ..mapper_metadata import effective_metadata
@@ -294,6 +295,11 @@ def _run_flagship_v32_path(
         v32_payload["variation_seed"] = variation_seed
     # Keep ab_compare strictly isolated from LLM arc overrides so V32-Pure stays 100% pure!
     if arc_overrides and generation_mode == "v32_agent":
+        if cpop_cond.get("star_tier") == "high_diff_release":
+            arc_overrides = [
+                {**ov, "difficulty_delta": round(max(-0.3, min(0.5, float(ov.get("difficulty_delta", 0.0)))), 3)}
+                for ov in arc_overrides
+            ]
         v32_payload["section_arc_overrides"] = arc_overrides
 
     tmp_state = copy.deepcopy(state)
@@ -332,6 +338,30 @@ def _run_flagship_v32_path(
         base_offset = float(base_var.get("offset") or tempo["offset"])
         base_meter = int(base_var.get("meter") or tempo["meter"])
         base_div = int(base_var.get("division") or tempo["division"])
+
+        # High-Difficulty Release/Hybrid elevation (rosu-pp closed loop on top of V32 skeleton)
+        high_diff_report: dict | None = None
+        if cpop_cond.get("star_tier") == "high_diff_release":
+            cb_progress(82, f"高难压放混条升维 · rosu-pp 闭环逼近 {cpop_cond.get('high_diff_target_stars', 7.8):.1f}★")
+            elev = elevate_to_high_diff_release(
+                base_notes,
+                keys=target_keys,
+                bpm=base_bpm,
+                offset_ms=base_offset,
+                meter=base_meter,
+                division=base_div,
+                target_stars=float(cpop_cond.get("high_diff_target_stars") or target_diff or 7.8),
+                music_score=music_score,
+                stems=stems,
+                sample_rate=int(stem_manifest.get("sample_rate") or TARGET_SR),
+                template_path=tpl,
+                seed=variation_seed,
+            )
+            base_notes = elev["notes"]
+            base_var["notes"] = [n.data() for n in base_notes]
+            high_diff_report = elev["report"]
+            base_var["creation_notes"] = list(elev.get("creation_notes") or []) + list(base_var.get("creation_notes") or [])
+            base_var.setdefault("report", {})["high_diff_elevation"] = high_diff_report
 
         # Measure real metrics of flagship V32 base chart (100% untouched!).
         base_osu = export_osu(
