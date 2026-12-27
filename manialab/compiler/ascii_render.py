@@ -25,6 +25,7 @@ def render_bars_ascii(
     division: int = 4,
     stem_energy_map: dict[tuple[int, int], dict[str, int]] | None = None,
     audit_markers: dict[tuple[int, int], str] | None = None,
+    zero_based_beats: bool = False,
 ) -> str:
     """Render bars [start_bar, end_bar) as a readable top-to-down column grid."""
     beat_ms = 60000.0 / max(10.0, float(bpm))
@@ -61,7 +62,10 @@ def render_bars_ascii(
             t_ms = b_start_ms + s * step_ms
             beat_idx = s // division
             sub_idx = s % division
-            label = f"{bar:02d}.{beat_idx + 1}" if sub_idx == 0 else f"  .{sub_idx}"
+            if zero_based_beats:
+                label = f"{bar:02d} +{s / division:0.2f}"
+            else:
+                label = f"{bar:02d}.{beat_idx + 1}" if sub_idx == 0 else f"  .{sub_idx}"
             cells = []
             for lane in range(keys):
                 ch = "."

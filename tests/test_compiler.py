@@ -552,3 +552,74 @@ def test_align_ln_tails_to_musical_grid_fixes_fln_29ms_gap():
     parsed = parse_osu(fixed)
     assert validate(parsed["notes"], 7)["valid"] is True
     assert grid_report(parsed["notes"], {"bpm": bpm, "offset": offset, "division": 4}, musical_grid=True)["off_grid"] == 0
+
+
+def test_phrase_resculpt_ascii_parsing_symmetry_and_ergonomic_rejection():
+    import numpy as np
+    from manialab.compiler.surgical_editor import apply_surgical_edits
+
+    score = _synthetic_score(bpm=120.0, bar_count=12)
+    beat_ms = 500.0
+    bar_ms = 2000.0
+    # 12 bars @ 120 BPM = 24s; populate bars 0..11 with 4 notes/bar.
+    base_notes = [
+        Note(start=int(b * bar_ms + step * beat_ms), end=int(b * bar_ms + step * beat_ms), lane=(b + step) % 7)
+        for b in range(12)
+        for step in range(4)
+    ]
+    # Audio active 0..16s, complete dead air 16..24s.
+    sr = 8000
+    t = np.arange(sr * 24, dtype=np.float32) / sr
+    voc = np.where(t < 16.0, 0.35 * np.sin(2 * np.pi * 330.0 * t), 0.0).astype(np.float32)
+    zeros = np.zeros_like(voc)
+    stems = {"vocals": voc, "drums": zeros, "piano": zeros, "guitar": zeros, "other": zeros, "bass": zeros}
+
+    # Valid 4-bar progressive symmetrical shift + release-on-press gate on bars 2..6 (4..12s, active audio!)
+    good_rows = []
+    for b in range(2, 6):
+        good_rows.extend([
+            {"bar": b, "beat": 0.0, "pattern": ".H...H."},
+            {"bar": b, "beat": 1.0, "pattern": ".^.H.^."},
+            {"bar": b, "beat": 2.0, "pattern": "..H^H.."},
+            {"bar": b, "beat": 3.0, "pattern": "..^.^.."},
+        ])
+    # Wait: bar b beat 2.0 has lane 3 '^' closing lane 3 'H' from beat 1.0; lane 2 & 4 start 'H'.
+    # Bad resculpt 1: rapid 3-jack flood on lane 0 (< 155ms gap -> 0.25 beat = 125ms)
+    jack_rows = [
+        {"bar": 6, "beat": 0.0, "pattern": "o......"},
+        {"bar": 6, "beat": 0.25, "pattern": "o......"},
+        {"bar": 6, "beat": 0.5, "pattern": "o......"},
+        {"bar": 7, "beat": 0.0, "pattern": "...o..."},
+    ]
+    # Bad resculpt 2: dead-air hallucination on bars 9..11 (18..22s, total silence!)
+    dead_rows = [
+        {"bar": 9, "beat": 0.0, "pattern": "o.....o"},
+        {"bar": 9, "beat": 1.0, "pattern": ".o...o."},
+        {"bar": 10, "beat": 0.0, "pattern": "..o.o.."},
+        {"bar": 10, "beat": 1.0, "pattern": "...o..."},
+    ]
+
+    res = apply_surgical_edits(
+        base_notes,
+        score,
+        {
+            "phrase_resculpts": [
+                {"start_bar": 2, "end_bar": 6, "design_intent": "对称压放门", "allow_dump": False, "grid_rows": good_rows},
+                {"start_bar": 6, "end_bar": 8, "design_intent": "连打测试", "allow_dump": False, "grid_rows": jack_rows},
+                {"start_bar": 9, "end_bar": 11, "design_intent": "静音鬼音", "allow_dump": False, "grid_rows": dead_rows},
+            ],
+        },
+        keys=7,
+        bpm=120.0,
+        offset_ms=0.0,
+        meter=4,
+        stems=stems,
+        sample_rate=sr,
+    )
+    sr_rep = res["surgical_report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert sr_rep["phrase_resculpts_count"] == 1
+    assert any("jack_flood" in op.get("reason", "") for op in sr_rep["rejected_ops"]), sr_rep["rejected_ops"]
+    assert any("dead_air" in op.get("reason", "") for op in sr_rep["rejected_ops"]), sr_rep["rejected_ops"]
+    # Verify LN head/tail parsed cleanly inside bar 2 (lane 1: 4000 -> 4500).
+    assert any(n.lane == 1 and n.start == 4000 and n.end == 4500 for n in res["notes"])

@@ -14,10 +14,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ..acoustic_audit import apply_acoustic_boundary_fixes, audit_chart_acoustics
-from ..compiler.ascii_render import render_key_moments_ascii
+from ..acoustic_audit import apply_acoustic_boundary_fixes, audit_chart_acoustics, compute_tick_energy_profile
+from ..compiler.ascii_render import render_bars_ascii, render_key_moments_ascii
 from ..compiler.surgical_editor import apply_surgical_edits, density_profile_10, detect_unmapped_onsets
 from ..compiler.guardrails import evaluate_compiled_chart
+from ..ranked_atlas import retrieve_ranked_exemplars
 
 
 _ARC_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的**华语歌曲专属** V32 旗舰模型前置导演（只做中文歌）。
@@ -64,18 +65,56 @@ _SURGICAL_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的**华语歌曲专属**后置
 }"""
 
 
-_CRITIC_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的手术刀审谱总监。
-对比 V32 旗舰基座谱面 vs 手术刀精修后的指标、10 等分密度曲线、被安全下限拦截的补丁，以及关键段 ASCII 列网格图。
-如果精修（含真漏音补全与小设计）自然、保留了流畅键型且没有断崖/纵连恶化，返回 `approved: true`。
-否则返回 `approved: false` 并提供收敛后的精修补丁（空数组表示回退不改）。只返回合法 JSON：
+_SECTION_COMAPPER_SYSTEM_PROMPT = """你是 ManiaLab 3.1 的**华语歌曲 Ranked 级总谱师**（osu!mania 6–10K，只做中文歌）。
+你面前是这首中文歌**某一整段（100% 完整可见，绝非碎片）**的逐 1/4 拍 ASCII 谱面俯视图、逐拍 5 轨声学能量侧栏（V=人声 D=鼓 P=钢琴 G=吉他，0-9 相对强度），以及 2 段来自人类 Ranked 谱面的同键数 4 小节高光 ASCII 范例（**只学空间几何秩序与压放手感，严禁照抄！**）。
+
+【核心审美目标 — 从“局部合规的散沙”跃迁到“令人惊艳的 Ranked 成品”】
+1. **彻底尊重音乐表达**：绝不因为某个音缺少尖锐瞬态就删掉乐句内部有声处的 Dump/细分/弱音伴奏！
+2. **先修客观硬伤**：
+   - 若行尾标记 `<-- [PHRASE_ENTRY_LEAK]`（间奏/气口后开嗓第一字漏拍），必须用 `leak_fills` 补齐（选空闲列，长音可给 0.5–1.5 拍）；
+   - 若标记 `<-- [TRUE_SILENCE_NOTE]`（全 5 轨绝对死寂处的孤立鬼音），确认无表现意义后用 `delete_notes` 删除。
+3. **大胆做 1–2 处 2–6 小节的 Ranked 级乐句重塑（`phrase_resculpts`）**：
+   - V32 原谱通常局部顺滑但连看 4 小节像“散沙”。请在副歌/预副歌/桥段/记忆点处，**锁住原有发声密度与节奏拍点**，重写其空间列几何与 LN 压放关系！
+   - 你可自由组合任何人类高分谱的语言：渐进平移音块、左右对称展开、外侧长按锚点+内侧旋律对位、折扇递进锁指、统一压放门（前一根长条 `^` 正好对齐下一拍新音 `o`/`H`）、句首留白呼吸、高潮情绪爆发处的 `allow_dump: true` 细腻滚键/细分造型、以及**副歌 2 对副歌 1 的动机镜像进化**（参考 `previous_section_motifs`）。
+   - 已经很爽的段落或小节不必硬改！保持 60–85% 整体流畅度或聚焦重塑高光句。
+   - **严格 ASCII 格式**：`grid_rows` 中每个 `pattern` 去掉空格后长度必须严格等于 `target_keys`，只能含 `.` `o` `H` `|` `^`（`H` 开长条，`|` 延续，`^` 收尾，`o` 米点，`.` 空）。**不要跳过正在延续长条的行**，确保每根长条起止清晰！
+   - **严格坐标约定**：每行前缀 `60 +0.00` .. `60 +3.75` 直接给出 0-based `bar` 和 0-based `beat`（即 `beat` 必须是 `0.00..3.75`，直接照抄 `+` 号后的数字！）；窗口 `[start_bar, end_bar)` 是左闭右开（如改第 60–63 小节则写 `"start_bar": 60, "end_bar": 64`，窗口长度 2–8 小节）。
+
+只返回合法 JSON 对象：
+{
+  "phrase_resculpts": [
+    {
+      "start_bar": int,
+      "end_bar": int,
+      "design_intent": "一句中文创作意图（如：副歌折扇锁指转对称压放门）",
+      "allow_dump": false,
+      "grid_rows": [
+        {"bar": int, "beat": float, "pattern": "长度严格等于target_keys的串如 .H..o.."}
+      ]
+    }
+  ],
+  "leak_fills": [{"time_ms": int, "lane": int, "duration_beats": float, "reason": "为何是真漏音"}],
+  "delete_notes": [{"time_ms": int, "lane": int, "reason": "为何删静音鬼音"}],
+  "trim_tails": [{"start_ms": int, "lane": int, "new_end_ms": int}],
+  "motif_links": [{"source_start_bar": int, "source_end_bar": int, "target_start_bar": int, "transform": "exact"|"horizontal_mirror"|"plane_shift"}],
+  "phrase_tail_extensions": [{"time_ms": float, "breath_gap_ms": float}],
+  "bar_sculpts": [],
+  "creation_notes": [{"time_ms": int, "section": "S2", "title": "简短标题", "detail": "中文创作说明（写入 .osu 书签）"}]
+}"""
+
+
+_CRITIC_SYSTEM_PROMPT = """你是 ManiaLab 3.1 的 Ranked 审谱总监（Beatmap Nominator 视角）。
+请逐个对比 **BEFORE（V32 纯净原谱）** 与 **AFTER（Agent 精修重塑后）** 的高光窗口 ASCII、指标变化、以及已应用/被拦截的修改清单。
+你的原则是 **严格只进不退**：
+- 如果某段 AFTER 明显比 BEFORE 更有几何秩序、压放更利落、小设计更抓耳且不卡手 → 保留！
+- 如果某段 AFTER 改得比 BEFORE 散乱、卡手、糊手、或不如原谱自然 → 把该窗口的 `[start_bar, end_bar]` 放入 `revert_window_bars` 精准回退到 V32 原貌！
+- 全部保留则 `approved: true, revert_window_bars: []`。
+
+只返回合法 JSON：
 {
   "approved": true/false,
-  "verdict": "一句中文评语",
-  "leak_fills": null 或 [...],
-  "motif_links": null 或 [...],
-  "phrase_tail_extensions": null 或 [...],
-  "bar_sculpts": null 或 [...],
-  "beat_overrides": null 或 [...]
+  "verdict": "一句中文总评",
+  "revert_window_bars": [[start_bar, end_bar]]
 }"""
 
 
@@ -221,6 +260,83 @@ def build_adaptive_surgical_plan(
     }
 
 
+def _build_section_chunks(
+    music_score: dict,
+    *,
+    max_bars: int = 12,
+    min_bars: int = 4,
+    max_chunks: int = 8,
+) -> list[dict[str, Any]]:
+    raw_secs = [s for s in (music_score.get("sections") or []) if isinstance(s, dict)]
+    if not raw_secs:
+        bar_count = max(1, int((music_score.get("song_profile") or {}).get("bar_count") or 8))
+        raw_secs = [{"section_id": "S0", "role": "chorus", "start_bar": 0, "end_bar": bar_count}]
+
+    merged: list[dict[str, Any]] = []
+    for sec in raw_secs:
+        sb = int(sec.get("start_bar", 0))
+        eb = int(sec.get("end_bar", sb + 1))
+        if eb <= sb:
+            continue
+        role = str(sec.get("role") or "verse")
+        sid = str(sec.get("section_id") or f"S{len(merged)}")
+        if merged and (eb - sb) < min_bars and (eb - merged[-1]["start_bar"]) <= max_bars:
+            merged[-1]["end_bar"] = eb
+            if role in ("chorus", "pre_chorus"):
+                merged[-1]["role"] = role
+            continue
+        merged.append({"section_id": sid, "role": role, "start_bar": sb, "end_bar": eb})
+
+    chunks: list[dict[str, Any]] = []
+    for sec in merged:
+        sb, eb = sec["start_bar"], sec["end_bar"]
+        if eb - sb <= max_bars:
+            chunks.append(sec)
+        else:
+            part = 1
+            cur = sb
+            while cur < eb:
+                nxt = min(eb, cur + max_bars)
+                if eb - nxt < min_bars and (eb - cur) <= max_bars + 2:
+                    nxt = eb
+                chunks.append({
+                    "section_id": f"{sec['section_id']}p{part}",
+                    "role": sec["role"],
+                    "start_bar": cur,
+                    "end_bar": nxt,
+                })
+                cur = nxt
+                part += 1
+
+    if len(chunks) <= max_chunks:
+        return chunks
+    # Prioritize chorus / pre_chorus / interlude / climax sections up to max_chunks.
+    priority_order = {"chorus": 0, "pre_chorus": 1, "interlude": 2, "bridge": 2, "verse": 3, "intro": 4, "outro": 5}
+    indexed = sorted(
+        enumerate(chunks),
+        key=lambda item: (priority_order.get(item[1]["role"], 3), item[0]),
+    )[:max_chunks]
+    return [c for _, c in sorted(indexed, key=lambda item: item[0])]
+
+
+def _revert_windows(current_notes: list, baseline_notes: list, windows: list[tuple[int, int]], *, bar_ms: float, offset_ms: float) -> tuple[list, int]:
+    """Roll back specified [start_bar, end_bar) windows cleanly to baseline V32 notes."""
+    if not windows:
+        return current_notes, 0
+    reverted_count = 0
+    out = list(current_notes)
+    for sb, eb in windows:
+        w0 = offset_ms + sb * bar_ms
+        w1 = offset_ms + eb * bar_ms
+        kept = [n for n in out if not (w0 - 1.0 <= n.start < w1 - 1.0)]
+        restore = [n for n in baseline_notes if w0 - 1.0 <= n.start < w1 - 1.0]
+        if restore:
+            out = kept + restore
+            reverted_count += 1
+    out.sort(key=lambda n: (n.start, n.lane, n.end))
+    return out, reverted_count
+
+
 def direct_surgical_polish(
     base_notes: list,
     music_score: dict,
@@ -248,10 +364,13 @@ def direct_surgical_polish(
     stems: dict[str, Any] | None = None,
     sample_rate: int = 22050,
     section_boundaries_ms: list[int | float] | tuple[int | float, ...] = (),
+    data_root: str | Path | None = None,
+    progress: Any = None,
 ) -> dict:
-    """Run Stage 0 acoustic boundary repair + Stage 2 surgical polish + Stage 3 critic review."""
+    """Run Stage 0 acoustic repair + Stage 2 full-visibility section co-mapping + Stage 3 Before/After Critic."""
     profile = music_score.get("song_profile") or {}
     dur_ms = float(profile.get("duration_s") or 0.0) * 1000.0
+    bar_ms = (60000.0 / max(10.0, float(bpm))) * max(1, int(meter))
     audit = audit_chart_acoustics(
         base_notes,
         stems=stems,
@@ -275,9 +394,9 @@ def direct_surgical_polish(
         musical_grid=musical_grid,
         auto_fill_high_conf_entries=(client is None),
     )
+    allow_outro_cliff = bool(acoustic_fixes.get("removed_dead_air", 0) > 0)
     merged_bookmarks = sorted({*bookmarks_extra, *(acoustic_fixes.get("timestamps_ms") or [])})
 
-    base_bins = density_profile_10(working_notes, dur_ms)
     base_metrics = evaluate_compiled_chart(working_notes, osu_text="", keys=keys, bpm=bpm, offset_ms=offset_ms)
     suspected_leaks = detect_unmapped_onsets(
         working_notes,
@@ -290,9 +409,9 @@ def direct_surgical_polish(
         max_items=24,
     )
 
-    def _run_edit(plan: dict) -> dict:
+    def _run_edit(source_notes: list, plan: dict) -> dict:
         res = apply_surgical_edits(
-            working_notes,
+            source_notes,
             music_score,
             plan,
             keys=keys,
@@ -309,6 +428,9 @@ def direct_surgical_polish(
             bookmarks_extra=merged_bookmarks,
             musical_grid=musical_grid,
             star_tier=star_tier,
+            stems=stems,
+            sample_rate=int(sample_rate or 22050),
+            allow_outro_cliff=allow_outro_cliff,
         )
         res["surgical_report"]["leaks_detected_count"] = len(suspected_leaks)
         if acoustic_fixes.get("creation_notes"):
@@ -317,11 +439,22 @@ def direct_surgical_polish(
             res["creation_notes"] = combined
         return res
 
+    audit_payload = {
+        "summary": audit["summary"],
+        "fixes": {k: v for k, v in acoustic_fixes.items() if k != "creation_notes"},
+        "available": bool(audit.get("available")),
+        "first_audible_ms": audit.get("first_audible_ms", 0),
+        "last_audible_ms": audit.get("last_audible_ms", 0),
+    }
+
     if client is None:
         plan = build_adaptive_surgical_plan(
             music_score, working_notes, keys=keys, variation_seed=variation_seed, suspected_leaks=suspected_leaks,
         )
-        edited = _run_edit(plan)
+        edited = _run_edit(working_notes, plan)
+        edited["surgical_report"]["section_passes"] = 0
+        edited["surgical_report"]["reverted_windows_count"] = 0
+        edited["surgical_report"]["ranked_exemplars_used"] = 0
         ascii_preview = render_key_moments_ascii(edited["notes"], music_score, keys=keys, division=division, max_windows=4, window_bars=2)
         return {
             "edited": edited,
@@ -329,133 +462,322 @@ def direct_surgical_polish(
             "ascii_preview": ascii_preview,
             "critic_rounds": [],
             "approved": True,
-            "acoustic_audit": {
-                "summary": audit["summary"],
-                "fixes": {k: v for k, v in acoustic_fixes.items() if k != "creation_notes"},
-                "available": bool(audit.get("available")),
-                "first_audible_ms": audit.get("first_audible_ms", 0),
-                "last_audible_ms": audit.get("last_audible_ms", 0),
-            },
+            "acoustic_audit": audit_payload,
         }
 
-    bar_ms = (60000.0 / max(10.0, float(bpm))) * max(1, int(meter))
-    v32_bar_stats = []
-    for bar in music_score.get("bars") or []:
-        b_idx = int(bar.get("bar_index", 0))
-        b_start = offset_ms + b_idx * bar_ms
-        b_end = b_start + bar_ms
-        b_notes = [n for n in working_notes if b_start <= n.start < b_end]
-        v32_bar_stats.append({
-            "bar": b_idx,
-            "start_ms": int(round(b_start)),
-            "note_count": len(b_notes),
-            "hold_count": sum(1 for n in b_notes if n.end > n.start),
-            "dominant_actor": str(bar.get("dominant_actor") or ""),
-            "role": str(bar.get("section_role") or ""),
-        })
+    # Stage 2: Full-visibility section-by-section Ranked Co-Mapper passes!
+    chunks = _build_section_chunks(music_score, max_bars=12, min_bars=4, max_chunks=8)
+    current_notes = list(working_notes)
+    all_applied_ops: list[dict] = []
+    all_rejected_ops: list[dict] = []
+    all_creation_notes: list[dict] = list(acoustic_fixes.get("creation_notes") or [])
+    all_edit_ts: list[int] = list(acoustic_fixes.get("timestamps_ms") or [])
+    sculpted_windows: list[dict[str, Any]] = []
+    previous_motifs: list[dict[str, Any]] = []
+    total_leaks_filled = 0
+    total_resculpts = 0
+    ranked_exemplars_used = 0
+    last_plan: dict[str, Any] = {}
 
-    leak_bars = sorted({
-        int(lk["bar"])
-        for lk in (suspected_leaks[:8] + (audit.get("phrase_entry_leaks") or [])[:6])
-    })
-    base_ascii = render_key_moments_ascii(
-        working_notes, music_score, keys=keys, division=division, max_windows=10, window_bars=2, highlight_bars=leak_bars,
-    )
-    req_payload = {
-        "target_keys": keys,
-        "target_stars": target_stars,
-        "star_tier": star_tier,
-        "user_director_prompt": director_prompt or "",
-        "concept_title": concept.get("title", ""),
-        "concept_direction": concept.get("overall_direction", ""),
-        "song_profile": profile,
-        "sections": music_score.get("sections") or [],
-        "repeat_groups": music_score.get("repeat_groups") or [],
-        "suspected_leaks": suspected_leaks,
-        "phrase_entry_leaks": audit.get("phrase_entry_leaks") or [],
-        "true_silence_notes": audit.get("true_silence_notes") or [],
-        "vocal_phrase_gaps": [
-            {
-                "bar": int(p.get("end_bar", 0)),
-                "end_ms": p["end_ms"],
-                "breath_gap_after_ms": p["breath_gap_after_ms"],
-            }
-            for p in (music_score.get("vocal_phrases") or [])
-            if isinstance(p.get("breath_gap_after_ms"), (int, float)) and p["breath_gap_after_ms"] >= 350.0
-        ][:32],
-        "v32_bar_stats": v32_bar_stats,
-        "v32_base_metrics": base_metrics,
-        "v32_base_density_10bins": base_bins,
-        "v32_base_ascii_preview": base_ascii,
-    }
-    plan = client.chat_json(
-        [
-            {"role": "system", "content": _SURGICAL_SYSTEM_PROMPT},
-            {"role": "user", "content": json.dumps(req_payload, ensure_ascii=False)},
-        ],
-        temperature=0.6,
-        max_tokens=4096,
-    )
-    if not isinstance(plan, dict):
-        plan = {}
-    edited = _run_edit(plan)
+    entry_leaks_all = audit.get("phrase_entry_leaks") or []
+    true_sil_all = audit.get("true_silence_notes") or []
+    succeeded_chunks = 0
+    last_chunk_err: Exception | None = None
+
+    for c_idx, chunk in enumerate(chunks):
+        sb, eb = int(chunk["start_bar"]), int(chunk["end_bar"])
+        role = str(chunk.get("role") or "verse")
+        if callable(progress):
+            pct = 86 + int(10 * c_idx / max(1, len(chunks)))
+            progress(pct, f"Stage 2 全可见分段重塑 {c_idx + 1}/{len(chunks)} · {chunk['section_id']} ({role})")
+
+        w0 = offset_ms + sb * bar_ms
+        w1 = offset_ms + eb * bar_ms
+        sec_notes = [n for n in current_notes if w0 - 1.0 <= n.start < w1 - 1.0]
+        sec_dur_s = max(0.5, ((eb - sb) * bar_ms) / 1000.0)
+        sec_nps = round(len(sec_notes) / sec_dur_s, 2)
+        sec_ln_ratio = round(sum(1 for n in sec_notes if n.end > n.start) / max(1, len(sec_notes)), 3) if sec_notes else 0.5
+
+        emap = compute_tick_energy_profile(
+            stems, int(sample_rate or 22050),
+            bpm=bpm, offset_ms=offset_ms, meter=meter, division=division,
+            start_bar=sb, end_bar=eb,
+        )
+        markers: dict[tuple[int, int], str] = {}
+        sec_entries = []
+        for lk in entry_leaks_all:
+            if sb <= int(lk["bar"]) < eb:
+                step = max(0, min(meter * division - 1, int(round(float(lk["beat"]) * division))))
+                markers[(int(lk["bar"]), step)] = f"[PHRASE_ENTRY_LEAK gap={lk['gap_before_s']}s V={lk['voc_energy']}]"
+                sec_entries.append(lk)
+        sec_sil = []
+        for sn in true_sil_all:
+            if sb <= int(sn["bar"]) < eb:
+                step = max(0, min(meter * division - 1, int(round(float(sn["beat"]) * division))))
+                markers[(int(sn["bar"]), step)] = f"[TRUE_SILENCE_NOTE lane={sn['lane']}]"
+                sec_sil.append(sn)
+        sec_suspected = [lk for lk in suspected_leaks if sb <= int(lk["bar"]) < eb]
+
+        section_ascii = render_bars_ascii(
+            current_notes,
+            keys=keys,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            meter=meter,
+            start_bar=sb,
+            end_bar=eb,
+            division=division,
+            stem_energy_map=emap,
+            audit_markers=markers,
+            zero_based_beats=True,
+        )
+        exemplars = retrieve_ranked_exemplars(
+            data_root,
+            keys=keys,
+            bpm=bpm,
+            nps=sec_nps,
+            ln_ratio=sec_ln_ratio,
+            role=role,
+            style_hint=director_prompt,
+            top_k=2,
+        )
+        ranked_exemplars_used += len(exemplars)
+
+        sec_payload = {
+            "section_id": chunk["section_id"],
+            "role": role,
+            "start_bar": sb,
+            "end_bar": eb,
+            "target_keys": keys,
+            "bpm": round(float(bpm), 2),
+            "offset_ms": round(float(offset_ms), 2),
+            "meter": meter,
+            "division": division,
+            "section_nps": sec_nps,
+            "section_ln_ratio": sec_ln_ratio,
+            "target_stars": target_stars,
+            "user_director_prompt": director_prompt or "",
+            "concept_title": concept.get("title", ""),
+            "concept_direction": concept.get("overall_direction", ""),
+            "previous_section_motifs": previous_motifs[-4:],
+            "phrase_entry_leaks": sec_entries,
+            "true_silence_notes": sec_sil,
+            "suspected_leaks": sec_suspected,
+            "ranked_human_exemplars": exemplars,
+            "full_section_ascii": section_ascii,
+        }
+        try:
+            sec_plan = client.chat_json(
+                [
+                    {"role": "system", "content": _SECTION_COMAPPER_SYSTEM_PROMPT},
+                    {"role": "user", "content": json.dumps(sec_payload, ensure_ascii=False)},
+                ],
+                temperature=0.55,
+                max_tokens=4096,
+            )
+            succeeded_chunks += 1
+        except Exception as err:
+            last_chunk_err = err
+            all_rejected_ops.append({
+                "kind": "section_pass",
+                "label": f"{chunk['section_id']} ({sb}-{eb})",
+                "reason": f"llm_error:{type(err).__name__}",
+            })
+            continue
+        if not isinstance(sec_plan, dict):
+            continue
+        last_plan = sec_plan
+        # Keep only operations belonging to valid bars; apply incrementally on current_notes!
+        step_edited = apply_surgical_edits(
+            current_notes,
+            music_score,
+            sec_plan,
+            keys=keys,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            meter=meter,
+            division=division,
+            title=title,
+            artist=artist,
+            creator=creator,
+            version=version,
+            audio=audio,
+            template_path=template_path,
+            bookmarks_extra=merged_bookmarks,
+            musical_grid=musical_grid,
+            star_tier=star_tier,
+            stems=stems,
+            sample_rate=int(sample_rate or 22050),
+            allow_outro_cliff=allow_outro_cliff,
+        )
+        sr_step = step_edited["surgical_report"]
+        current_notes = step_edited["notes"]
+        all_applied_ops.extend(sr_step["applied_ops"])
+        all_rejected_ops.extend(sr_step["rejected_ops"])
+        all_edit_ts.extend(sr_step["edit_timestamps_ms"])
+        all_creation_notes.extend(step_edited["creation_notes"])
+        total_leaks_filled += int(sr_step.get("leaks_filled_count") or 0)
+        total_resculpts += int(sr_step.get("phrase_resculpts_count") or 0)
+
+        # Track sculpted highlight windows for Stage 3 Before/After review & Chorus 2 memory.
+        for rs in (sec_plan.get("phrase_resculpts") or [])[:4]:
+            if isinstance(rs, dict) and isinstance(rs.get("start_bar"), int) and isinstance(rs.get("end_bar"), int):
+                rs_sb, rs_eb = int(rs["start_bar"]), int(rs["end_bar"])
+                if any(op["kind"] == "phrase_resculpt" and f"resculpt@{rs_sb}-{rs_eb}" in op["label"] for op in sr_step["applied_ops"]):
+                    sculpted_windows.append({
+                        "start_bar": rs_sb,
+                        "end_bar": rs_eb,
+                        "role": role,
+                        "design_intent": str(rs.get("design_intent") or "")[:80],
+                    })
+                    previous_motifs.append({
+                        "section_id": chunk["section_id"],
+                        "role": role,
+                        "start_bar": rs_sb,
+                        "end_bar": rs_eb,
+                        "intent": str(rs.get("design_intent") or "")[:80],
+                    })
+
+    if chunks and succeeded_chunks == 0 and last_chunk_err is not None:
+        raise last_chunk_err
+
+    # Stage 3: Before vs After Visual Critic Loop (monotonically non-regressive!)
     critic_rounds = []
-    approved = False
-
+    approved = True
+    reverted_windows_count = 0
     for round_idx in range(1, max(0, int(max_rounds)) + 1):
-        ascii_cur = render_key_moments_ascii(edited["notes"], music_score, keys=keys, division=division, max_windows=4, window_bars=2)
+        if not sculpted_windows:
+            break
+        review_wins = sculpted_windows[:4]
+        comparisons = []
+        for w in review_wins:
+            wsb, web = int(w["start_bar"]), int(w["end_bar"])
+            before_ascii = render_bars_ascii(
+                working_notes, keys=keys, bpm=bpm, offset_ms=offset_ms, meter=meter,
+                start_bar=wsb, end_bar=web, division=division, zero_based_beats=True,
+            )
+            after_ascii = render_bars_ascii(
+                current_notes, keys=keys, bpm=bpm, offset_ms=offset_ms, meter=meter,
+                start_bar=wsb, end_bar=web, division=division, zero_based_beats=True,
+            )
+            comparisons.append({
+                "window_bars": [wsb, web],
+                "role": w["role"],
+                "design_intent": w["design_intent"],
+                "before_v32_ascii": before_ascii,
+                "after_agent_ascii": after_ascii,
+            })
+
+        cur_metrics = evaluate_compiled_chart(current_notes, osu_text="", keys=keys, bpm=bpm, offset_ms=offset_ms)
         crit_payload = {
             "round": round_idx,
             "base_metrics": base_metrics,
-            "edited_metrics": edited["metrics"],
-            "surgical_report": edited["surgical_report"],
-            "ascii_preview": ascii_cur,
+            "after_metrics": cur_metrics,
+            "applied_ops_count": len(all_applied_ops),
+            "rejected_ops_count": len(all_rejected_ops),
+            "window_comparisons": comparisons,
         }
         review = client.chat_json(
             [
                 {"role": "system", "content": _CRITIC_SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps(crit_payload, ensure_ascii=False)},
             ],
-            temperature=0.3,
-            max_tokens=1536,
+            temperature=0.25,
+            max_tokens=1024,
         )
         r_ok = bool(review.get("approved", True))
         verdict = str(review.get("verdict") or "")[:300]
-        patched = False
-        next_plan = dict(plan)
-        for field in ("leak_fills", "motif_links", "phrase_tail_extensions", "bar_sculpts", "beat_overrides"):
-            if isinstance(review.get(field), list):
-                next_plan[field] = review[field]
-                patched = True
+        raw_reverts = review.get("revert_window_bars") if isinstance(review.get("revert_window_bars"), list) else []
+        valid_reverts: list[tuple[int, int]] = []
+        allowed_pairs = {(int(w["start_bar"]), int(w["end_bar"])) for w in review_wins}
+        for pair in raw_reverts:
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                try:
+                    tpair = (int(pair[0]), int(pair[1]))
+                except (TypeError, ValueError):
+                    continue
+                if tpair in allowed_pairs:
+                    valid_reverts.append(tpair)
+
+        reverted_now = 0
+        if valid_reverts:
+            current_notes, reverted_now = _revert_windows(
+                current_notes, working_notes, valid_reverts, bar_ms=bar_ms, offset_ms=offset_ms,
+            )
+            reverted_windows_count += reverted_now
+            sculpted_windows = [w for w in sculpted_windows if (int(w["start_bar"]), int(w["end_bar"])) not in set(valid_reverts)]
+
+        after_metrics = evaluate_compiled_chart(current_notes, osu_text="", keys=keys, bpm=bpm, offset_ms=offset_ms)
         critic_rounds.append({
             "round": round_idx,
             "approved": r_ok,
             "verdict": verdict,
             "issues": [],
-            "patches_applied": 1 if patched else 0,
-            "stars_before": edited["metrics"].get("stars", 0.0),
+            "patches_applied": reverted_now,
+            "stars_before": cur_metrics.get("stars", 0.0),
+            "stars_after": after_metrics.get("stars", 0.0),
         })
-        if patched and not r_ok:
-            plan = next_plan
-            edited = _run_edit(plan)
-            critic_rounds[-1]["stars_after"] = edited["metrics"].get("stars", 0.0)
-        else:
-            critic_rounds[-1]["stars_after"] = edited["metrics"].get("stars", 0.0)
-            approved = r_ok
+        approved = r_ok or reverted_now == 0
+        if r_ok or not valid_reverts:
             break
 
-    ascii_preview = render_key_moments_ascii(edited["notes"], music_score, keys=keys, division=division, max_windows=4, window_bars=2)
+    # Final authoritative export + metrics pass over the completed section-edited notes.
+    final_bookmarks = sorted({*merged_bookmarks, *all_edit_ts})
+    final_edited = apply_surgical_edits(
+        current_notes,
+        music_score,
+        {},
+        keys=keys,
+        bpm=bpm,
+        offset_ms=offset_ms,
+        meter=meter,
+        division=division,
+        title=title,
+        artist=artist,
+        creator=creator,
+        version=version,
+        audio=audio,
+        template_path=template_path,
+        bookmarks_extra=final_bookmarks,
+        musical_grid=musical_grid,
+        star_tier=star_tier,
+        stems=stems,
+        sample_rate=int(sample_rate or 22050),
+        allow_outro_cliff=allow_outro_cliff,
+    )
+    # Report retention strictly against the original untouched V32 baseline (or post-Stage-0 base).
+    from ..compiler.surgical_editor import _retained_note_ratio
+    final_edited["surgical_report"].update({
+        "retained_ratio": _retained_note_ratio(working_notes, final_edited["notes"]),
+        "base_note_count": len(base_notes),
+        "edited_note_count": len(final_edited["notes"]),
+        "base_density_bins": density_profile_10(base_notes, dur_ms),
+        "edited_density_bins": density_profile_10(final_edited["notes"], dur_ms),
+        "applied_ops": all_applied_ops,
+        "rejected_ops": all_rejected_ops,
+        "edit_timestamps_ms": sorted(set(all_edit_ts)),
+        "applied_count": len(all_applied_ops),
+        "rejected_count": len(all_rejected_ops),
+        "leaks_filled_count": total_leaks_filled,
+        "leaks_detected_count": len(suspected_leaks),
+        "phrase_resculpts_count": total_resculpts,
+        "section_passes": len(chunks),
+        "reverted_windows_count": reverted_windows_count,
+        "ranked_exemplars_used": ranked_exemplars_used,
+    })
+    all_creation_notes.sort(key=lambda x: int(x.get("time_ms", 0) or 0))
+    final_edited["creation_notes"] = all_creation_notes
+
+    highlight_bars = sorted({int(w["start_bar"]) for w in sculpted_windows[:4]})
+    ascii_preview = render_key_moments_ascii(
+        final_edited["notes"], music_score, keys=keys, division=division,
+        max_windows=4, window_bars=2, highlight_bars=highlight_bars,
+    )
     return {
-        "edited": edited,
-        "plan": plan,
+        "edited": final_edited,
+        "plan": last_plan,
         "ascii_preview": ascii_preview,
         "critic_rounds": critic_rounds,
         "approved": approved,
-        "acoustic_audit": {
-            "summary": audit["summary"],
-            "fixes": {k: v for k, v in acoustic_fixes.items() if k != "creation_notes"},
-            "available": bool(audit.get("available")),
-            "first_audible_ms": audit.get("first_audible_ms", 0),
-            "last_audible_ms": audit.get("last_audible_ms", 0),
-        },
+        "acoustic_audit": audit_payload,
     }

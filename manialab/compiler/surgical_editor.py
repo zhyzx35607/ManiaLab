@@ -78,22 +78,25 @@ def validate_surgical_floor(
     candidate_bins: list[int],
     *,
     star_tier: str = "mid_narrative",
+    allow_outro_cliff: bool = False,
 ) -> tuple[bool, str]:
     """Verify a localized edit does not degrade density continuity or playability."""
     base_total = int(base_metrics.get("total_notes") or 0)
     cand_total = int(candidate_metrics.get("total_notes") or 0)
     if base_total == 0:
         return True, ""
-    if abs(cand_total - base_total) / float(base_total) > 0.25:
+    if abs(cand_total - base_total) / float(base_total) > 0.28:
         return False, f"total_notes_drift ({base_total}->{cand_total})"
 
     for idx, (b_val, c_val) in enumerate(zip(base_bins, candidate_bins)):
+        if allow_outro_cliff and idx == 9:
+            continue
         if b_val >= 8 and c_val < b_val * 0.65:
             return False, f"density_cliff_bin_{idx} ({b_val}->{c_val})"
 
     base_max_share = float(base_metrics.get("max_lane_share") or 0.0)
     cand_max_share = float(candidate_metrics.get("max_lane_share") or 0.0)
-    share_cap = max(0.28, base_max_share + 0.04)
+    share_cap = max(0.28, base_max_share + 0.05)
     if cand_max_share > share_cap + 1e-6:
         return False, f"max_lane_share ({cand_max_share:.3f}>{share_cap:.3f})"
 
@@ -900,6 +903,259 @@ def _apply_trim_tails(
     return out, len(changed_ts), changed_ts
 
 
+def _mix_rms_envelope_for_guard(stems, sample_rate: int):
+    import numpy as np
+
+    if not stems or not isinstance(stems, dict) or sample_rate <= 0:
+        return None, 0.0
+    hop = max(1, int(round(sample_rate * 0.025)))
+    sq = None
+    min_len = None
+    for name in ("vocals", "drums", "piano", "guitar", "other", "bass"):
+        arr = stems.get(name)
+        if arr is None:
+            continue
+        mono = np.asarray(arr)
+        if mono.size == 0:
+            continue
+        if mono.ndim > 1:
+            mono = mono.mean(axis=1)
+        mono = mono.astype(np.float32, copy=False)
+        n_frames = len(mono) // hop
+        if n_frames <= 0:
+            continue
+        e = np.mean(mono[: n_frames * hop].reshape(n_frames, hop) ** 2, axis=1)
+        min_len = len(e) if min_len is None else min(min_len, len(e))
+        sq = e[:min_len] if sq is None else (sq[:min_len] + e[:min_len])
+    if sq is None or not min_len:
+        return None, 0.0
+    mix = np.sqrt(sq + 1e-12)
+    peak = float(np.percentile(mix, 99))
+    thr = max(0.0025, peak * 0.015)
+    return mix, thr
+
+
+def _validate_resculpt_window(
+    new_window: list[Note],
+    base_window: list[Note],
+    *,
+    keys: int,
+    allow_dump: bool,
+    stems=None,
+    sample_rate: int = 22050,
+) -> tuple[bool, str]:
+    if not new_window:
+        return False, "empty_resculpt"
+    min_notes = max(2, int(len(base_window) * 0.62)) if base_window else 2
+    max_notes = int(max(len(base_window) * (2.0 if allow_dump else 1.55), len(base_window) + 12)) if base_window else 64
+    if len(new_window) < min_notes:
+        return False, f"resculpt_too_sparse ({len(new_window)}<{min_notes})"
+    if len(new_window) > max_notes:
+        return False, f"resculpt_too_dense ({len(new_window)}>{max_notes})"
+
+    # Dead-air acoustic check (allows expressive Dumps over active sound!).
+    if stems is not None:
+        mix_env, silence_thr = _mix_rms_envelope_for_guard(stems, sample_rate)
+        if mix_env is not None and silence_thr > 0:
+            for n in new_window:
+                i0 = max(0, int((n.start - 200) // 25))
+                i1 = min(len(mix_env), int((n.start + 200) // 25) + 1)
+                if i1 > i0 and float(mix_env[i0:i1].max()) < silence_thr:
+                    return False, f"resculpt_dead_air@{n.start}ms"
+
+    # Ergonomic checks: single-lane hoarding, rapid 3-jacks, single-hand overload.
+    if len(new_window) >= 12:
+        lane_counts: dict[int, int] = defaultdict(int)
+        for n in new_window:
+            lane_counts[n.lane] += 1
+        top_share = max(lane_counts.values()) / float(len(new_window))
+        if top_share > 0.40:
+            return False, f"resculpt_lane_hoard ({top_share:.2f})"
+
+    by_lane: dict[int, list[int]] = defaultdict(list)
+    by_time: dict[int, list[int]] = defaultdict(list)
+    for n in new_window:
+        by_lane[n.lane].append(n.start)
+        by_time[n.start].append(n.lane)
+    for times in by_lane.values():
+        times.sort()
+        run = 1
+        for a, b in zip(times, times[1:]):
+            if b - a < 155:
+                run += 1
+                if run >= 3:
+                    return False, "resculpt_rapid_jack_flood"
+            else:
+                run = 1
+
+    left, right, _center = hand_partition(keys)
+    hand_cap = 3 if keys <= 7 else 4
+    for lanes in by_time.values():
+        if sum(1 for l in lanes if l in left) > hand_cap:
+            return False, "resculpt_left_hand_overload"
+        if sum(1 for l in lanes if l in right) > hand_cap:
+            return False, "resculpt_right_hand_overload"
+    return True, ""
+
+
+def _parse_ascii_phrase_resculpt(
+    resculpt: dict,
+    base_notes: list[Note],
+    *,
+    keys: int,
+    bpm: float,
+    offset_ms: float,
+    meter: int,
+    division: int,
+    musical_grid: bool,
+    stems=None,
+    sample_rate: int = 22050,
+) -> tuple[list[Note] | None, str]:
+    """Parse a rhythm-locked 2D ASCII phrase resculpt into notes with strict guardrails."""
+    if not isinstance(resculpt, dict):
+        return None, "invalid_resculpt"
+    try:
+        sb = int(resculpt["start_bar"])
+        eb = int(resculpt["end_bar"])
+    except (KeyError, TypeError, ValueError):
+        return None, "invalid_bar_range"
+    if sb < 0 or not (2 <= eb - sb <= 8):
+        return None, "resculpt_span_must_be_2_to_8_bars"
+    raw_rows = resculpt.get("grid_rows")
+    if not isinstance(raw_rows, list) or not raw_rows:
+        return None, "empty_grid_rows"
+
+    valid_chars = frozenset({".", "o", "O", "H", "[", "|", "^", "]"})
+    parsed_rows: list[tuple[int, float, int, str]] = []
+    beat_ms = 60000.0 / max(10.0, float(bpm))
+    bar_ms = beat_ms * max(1, int(meter))
+    grid_ms = beat_ms / max(1, int(division))
+    min_gap = max(35, int(round(beat_ms * 0.10)))
+    min_ln = max(75, int(round(beat_ms * 0.20)))
+
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            return None, "invalid_row_object"
+        try:
+            r_bar = int(row["bar"])
+            r_beat = float(row["beat"])
+        except (KeyError, TypeError, ValueError):
+            return None, "invalid_row_position"
+        if not (sb <= r_bar < eb) or not math.isfinite(r_beat) or not (0.0 <= r_beat < float(meter)):
+            continue
+        pat = str(row.get("pattern") or "").replace(" ", "")
+        if len(pat) != keys:
+            return None, f"pattern_len_mismatch ({len(pat)}!={keys})"
+        if any(ch not in valid_chars for ch in pat):
+            return None, "invalid_pattern_char"
+        raw_t = offset_ms + (r_bar * meter + r_beat) * beat_ms
+        t_ms = max(0, int(round(_snap_endpoint(raw_t, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid))))
+        parsed_rows.append((r_bar, r_beat, t_ms, pat))
+
+    if not parsed_rows:
+        return None, "no_in_window_rows"
+    parsed_rows.sort(key=lambda item: (item[2], item[0], item[1]))
+    # Merge duplicate timestamps (keep latest entry).
+    dedup_rows: list[tuple[int, float, int, str]] = []
+    for item in parsed_rows:
+        if dedup_rows and dedup_rows[-1][2] == item[2]:
+            dedup_rows[-1] = item
+        else:
+            dedup_rows.append(item)
+    parsed_rows = dedup_rows
+
+    w_start = offset_ms + sb * bar_ms
+    w_end = offset_ms + eb * bar_ms
+
+    # Build notes from lane state machine across sorted rows.
+    open_holds: dict[int, int] = {}
+    new_window: list[Note] = []
+
+    def _close_hold(lane: int, end_t: int) -> None:
+        start_t = open_holds.pop(lane, None)
+        if start_t is None:
+            return
+        if end_t - start_t >= min_ln:
+            new_window.append(Note(start=start_t, end=end_t, lane=lane, strength=1.0, source="phrase_resculpt"))
+        else:
+            new_window.append(Note(start=start_t, end=start_t, lane=lane, strength=1.0, source="phrase_resculpt"))
+
+    for idx, (_rb, _rt, t_ms, pat) in enumerate(parsed_rows):
+        prev_t = parsed_rows[idx - 1][2] if idx > 0 else t_ms
+        for lane, ch in enumerate(pat):
+            if ch in ("o", "O"):
+                if lane in open_holds:
+                    _close_hold(lane, max(open_holds[lane], t_ms - min_gap))
+                new_window.append(Note(start=t_ms, end=t_ms, lane=lane, strength=1.0, source="phrase_resculpt"))
+            elif ch in ("H", "["):
+                if lane in open_holds:
+                    _close_hold(lane, max(open_holds[lane], t_ms - min_gap))
+                open_holds[lane] = t_ms
+            elif ch in ("^", "]"):
+                if lane in open_holds:
+                    _close_hold(lane, t_ms)
+                else:
+                    new_window.append(Note(start=t_ms, end=t_ms, lane=lane, strength=1.0, source="phrase_resculpt"))
+            elif ch == "|":
+                if lane not in open_holds:
+                    open_holds[lane] = t_ms
+            else:  # '.'
+                if lane in open_holds:
+                    # Only auto-close if the next row for this lane does NOT continue ('|' or '^'/']').
+                    nxt_ch = None
+                    for j in range(idx + 1, len(parsed_rows)):
+                        c_nxt = parsed_rows[j][3][lane]
+                        if c_nxt != ".":
+                            nxt_ch = c_nxt
+                            break
+                    if nxt_ch not in ("|", "^", "]"):
+                        close_t = prev_t if prev_t > open_holds[lane] else t_ms
+                        _close_hold(lane, close_t)
+
+    # Close any holds still open at window end cleanly before downstream notes.
+    for lane in list(open_holds):
+        start_t = open_holds[lane]
+        nxt_down = min((n.start for n in base_notes if n.lane == lane and n.start >= w_end - 1.0), default=None)
+        cap = w_end - min_gap
+        if nxt_down is not None:
+            cap = min(cap, nxt_down - min_gap)
+        snapped_cap = int(round(_snap_floor_endpoint(cap, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)))
+        _close_hold(lane, max(start_t, snapped_cap))
+
+    new_window.sort(key=lambda n: (n.start, n.lane, n.end))
+    base_window = [n for n in base_notes if w_start - 1.0 <= n.start < w_end - 1.0]
+    ok, reason = _validate_resculpt_window(
+        new_window,
+        base_window,
+        keys=keys,
+        allow_dump=bool(resculpt.get("allow_dump", False)),
+        stems=stems,
+        sample_rate=sample_rate,
+    )
+    if not ok:
+        return None, reason
+
+    # Preserve notes outside [w_start, w_end), trimming only incoming holds crossing into new notes.
+    earliest_new_by_lane: dict[int, int] = {}
+    for n in new_window:
+        if n.lane not in earliest_new_by_lane or n.start < earliest_new_by_lane[n.lane]:
+            earliest_new_by_lane[n.lane] = n.start
+
+    outside: list[Note] = []
+    for n in base_notes:
+        if w_start - 1.0 <= n.start < w_end - 1.0:
+            continue
+        if n.start < w_start - 1.0 and n.end > w_start - min_gap and n.lane in earliest_new_by_lane:
+            limit = earliest_new_by_lane[n.lane] - min_gap
+            if n.end > limit:
+                snapped = int(round(_snap_floor_endpoint(limit, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)))
+                new_end = n.start if snapped < n.start + min_ln else snapped
+                outside.append(Note(start=n.start, end=new_end, lane=n.lane, strength=n.strength, source=n.source, id=n.id, raw="", voice=n.voice))
+                continue
+        outside.append(n)
+    return outside + new_window, ""
+
+
 def _apply_beat_overrides(
     notes: list[Note],
     overrides: list[dict],
@@ -994,6 +1250,9 @@ def apply_surgical_edits(
     bookmarks_extra: tuple[int, ...] | list[int] = (),
     musical_grid: bool = False,
     star_tier: str = "mid_narrative",
+    stems=None,
+    sample_rate: int = 22050,
+    allow_outro_cliff: bool = False,
 ) -> dict:
     """Apply localized micro-design edits onto flagship V32 ``base_notes`` with hard safety floor."""
     t0 = time.perf_counter()
@@ -1046,7 +1305,8 @@ def apply_surgical_edits(
         cand_metrics = _quick_metrics(repaired, keys=keys, bpm=bpm, offset_ms=offset_ms, sections_eval=sec_eval)
         cand_bins = density_profile_10(repaired, dur_ms)
         ok, reason = validate_surgical_floor(
-            base_metrics, cand_metrics, base_bins, cand_bins, star_tier=star_tier,
+            base_metrics, cand_metrics, base_bins, cand_bins,
+            star_tier=star_tier, allow_outro_cliff=allow_outro_cliff,
         )
         if not ok:
             rejected_ops.append({"kind": op_kind, "label": label, "reason": reason})
@@ -1136,6 +1396,31 @@ def apply_surgical_edits(
         )
         ts = offset_ms + int(sculpt["start_bar"]) * bar_ms if isinstance(sculpt.get("start_bar"), (int, float)) else None
         _try_commit("bar_sculpt", label, proposed, err, timestamp_ms=ts)
+
+    # 4b. Full-visibility 2D ASCII phrase resculpts (rhythm-locked Ranked geometry elevation)
+    phrase_resculpts_count = 0
+    for rs in (plan.get("phrase_resculpts") or [])[:10]:
+        if not isinstance(rs, dict):
+            continue
+        sb_lbl = rs.get("start_bar")
+        eb_lbl = rs.get("end_bar")
+        intent = str(rs.get("design_intent") or "乐句重塑")[:48]
+        label = f"resculpt@{sb_lbl}-{eb_lbl} ({intent})"
+        proposed, err = _parse_ascii_phrase_resculpt(
+            rs,
+            current,
+            keys=keys,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            meter=meter,
+            division=division,
+            musical_grid=musical_grid,
+            stems=stems,
+            sample_rate=sample_rate,
+        )
+        ts = offset_ms + int(sb_lbl) * bar_ms if isinstance(sb_lbl, (int, float)) else None
+        if _try_commit("phrase_resculpt", label, proposed, err, timestamp_ms=ts):
+            phrase_resculpts_count += 1
 
     # 5. Beat overrides grouped PER BAR (up to 12 distinct bars; one rejected bar never cancels others)
     raw_ovs = plan.get("beat_overrides") or []
@@ -1243,6 +1528,7 @@ def apply_surgical_edits(
         "applied_count": len(applied_ops),
         "rejected_count": len(rejected_ops),
         "leaks_filled_count": leaks_filled_count,
+        "phrase_resculpts_count": phrase_resculpts_count,
     }
     return {
         "notes": current,

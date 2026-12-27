@@ -220,8 +220,9 @@
       if (rep.surgical_report) {
         const sr = rep.surgical_report;
         const leakStr = sr.leaks_filled_count > 0 ? ` · 补漏音 ${sr.leaks_filled_count} 处` : '';
+        const resculptStr = sr.phrase_resculpts_count > 0 ? ` · 重塑 ${sr.phrase_resculpts_count} 乐句` : '';
         chips.push({
-          label: `手术刀精修：保留原谱 ${Math.round((sr.retained_ratio || 0) * 100)}% · 应用 ${sr.applied_count || 0} / 拦截 ${sr.rejected_count || 0}${leakStr}`,
+          label: `手术刀精修：保留原谱 ${Math.round((sr.retained_ratio || 0) * 100)}% · 应用 ${sr.applied_count || 0} / 拦截 ${sr.rejected_count || 0}${resculptStr}${leakStr}`,
           cls: 'pill pill-accent',
         });
       }

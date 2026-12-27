@@ -183,6 +183,7 @@ def _run_flagship_v32_path(
     *,
     pid: str,
     state: dict,
+    data_root: Path,
     audio_path: Path,
     audio_sha: str,
     tempo: dict,
@@ -462,6 +463,8 @@ def _run_flagship_v32_path(
                     stems=stems,
                     sample_rate=stem_sr,
                     section_boundaries_ms=v32_boundaries,
+                    data_root=data_root,
+                    progress=cb_progress,
                 )
                 fallback_reason = llm_error
             except Exception as err:
@@ -491,6 +494,7 @@ def _run_flagship_v32_path(
                     stems=stems,
                     sample_rate=stem_sr,
                     section_boundaries_ms=v32_boundaries,
+                    data_root=data_root,
                 )
                 effective_client = None
 
@@ -728,6 +732,7 @@ def run_agent_generation(
         return _run_flagship_v32_path(
             pid=pid or str(state.get("id") or "project"),
             state=state,
+            data_root=data_root,
             audio_path=audio_path,
             audio_sha=audio_sha,
             tempo=tempo,

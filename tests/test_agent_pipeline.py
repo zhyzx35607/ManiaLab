@@ -611,3 +611,152 @@ def test_batch_jobs_persists_candidate_ids_and_hydrates_kpis_after_restart(tmp_p
         assert s1["variant_count"] == 2
     finally:
         app2.extensions["task_service"].shutdown()
+
+
+def test_full_visibility_section_comapper_with_ranked_rag_and_before_after_critic_revert(tmp_path):
+    import numpy as np
+    from manialab.agent.surgical_director import direct_surgical_polish
+    from manialab.domain import Note
+    from manialab.ranked_atlas import ATLAS_FILENAME, build_ranked_atlas
+
+    # 1. Build a tiny temporary Ranked atlas (7K) so RAG returns real exemplars.
+    songs = tmp_path / "Songs"
+    beat_ms = 500.0
+    lines = [
+        "osu file format v14", "", "[General]", "AudioFilename: a.mp3", "Mode: 3", "",
+        "[Metadata]", "Title: 范例曲", "TitleUnicode: 范例曲", "Artist: Human", "ArtistUnicode: 人类谱师",
+        "Creator: RankedMapper", "Version: 7K LN", "BeatmapSetID: 88888", "",
+        "[Difficulty]", "CircleSize: 7", "", "[TimingPoints]", "0,500,4,2,0,100,1,0", "", "[HitObjects]",
+    ]
+    for b in range(20):
+        for s in range(4):
+            t = int(b * 2000 + s * 500)
+            l1 = (b + s) % 3
+            l2 = 6 - l1
+            x1 = int(round((l1 + 0.5) * 512 / 7))
+            x2 = int(round((l2 + 0.5) * 512 / 7))
+            lines.append(f"{x1},192,{t},128,0,{t + 500}:0:0:0:0:")
+            lines.append(f"{x2},192,{t},128,0,{t + 500}:0:0:0:0:")
+    (songs / "ex").mkdir(parents=True)
+    (songs / "ex" / "ex.osu").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    data_root = tmp_path / "data"
+    build_ranked_atlas(songs, data_root / ATLAS_FILENAME, min_notes=50)
+
+    # 2. Synthetic stems: active 0..14s (with 2s vocal rest 4..6s and strong drum hit at 8s seam), dead silence 14..18s.
+    sr = 8000
+    t = np.arange(sr * 18, dtype=np.float32) / sr
+    voc = np.zeros_like(t)
+    voc[(t >= 0.5) & (t < 4.0)] = 0.35 * np.sin(2 * np.pi * 330.0 * t[(t >= 0.5) & (t < 4.0)])
+    voc[(t >= 6.0) & (t < 13.5)] = 0.40 * np.sin(2 * np.pi * 392.0 * t[(t >= 6.0) & (t < 13.5)])
+    drums = np.zeros_like(t)
+    drums[t < 14.0] = 0.12 * np.sin(2 * np.pi * 80.0 * t[t < 14.0])
+    drums[(t >= 8.0) & (t < 8.15)] = 0.65 * np.sin(2 * np.pi * 65.0 * t[(t >= 8.0) & (t < 8.15)])
+    zeros = np.zeros_like(t)
+    stems = {"vocals": voc, "drums": drums, "piano": zeros, "guitar": zeros, "other": zeros, "bass": zeros}
+
+    # Base V32 chart: empty at 6000ms (vocal entry), empty at 8000ms (seam), plus outro ghost at 16500ms!
+    base_notes = []
+    for b in range(7):
+        for s in range(4):
+            ts = int(b * 2000 + s * 500)
+            if ts in (6000, 8000):
+                continue
+            base_notes.append(Note(start=ts, end=ts, lane=(b + s) % 7))
+    base_notes.append(Note(start=16500, end=16500, lane=0))  # outro dead air!
+
+    music_score = {
+        "song_profile": {"bpm": 120.0, "offset_ms": 0.0, "meter": 4, "bar_count": 9, "duration_s": 18.0},
+        "sections": [
+            {"section_id": "S0", "role": "chorus", "start_bar": 0, "end_bar": 7},
+        ],
+        "bars": [{"bar_index": b, "dominant_actor": "vocals", "section_role": "chorus", "beat_events": []} for b in range(9)],
+        "repeat_groups": [],
+        "vocal_phrases": [],
+    }
+
+    seen_section_payloads = []
+    seen_critic_payloads = []
+
+    def mock_transport(_endpoint, body, _cfg):
+        sys_msg = body["messages"][0]["content"]
+        payload = json.loads(body["messages"][1]["content"])
+        if "Ranked 级总谱师" in sys_msg:
+            seen_section_payloads.append(payload)
+            # Resculpt bars 1..3 (2..6s active music) symmetrically!
+            rows = []
+            for b in (1, 2):
+                rows.extend([
+                    {"bar": b, "beat": 0.0, "pattern": ".H...H."},
+                    {"bar": b, "beat": 1.0, "pattern": ".^.H.^."},
+                    {"bar": b, "beat": 2.0, "pattern": "..H^H.."},
+                    {"bar": b, "beat": 3.0, "pattern": "..^.^.."},
+                ])
+            reply = {
+                "phrase_resculpts": [{
+                    "start_bar": 1, "end_bar": 3, "design_intent": "副歌对称压放门", "allow_dump": False, "grid_rows": rows,
+                }],
+                "leak_fills": [],
+                "delete_notes": [],
+                "trim_tails": [],
+                "motif_links": [],
+                "phrase_tail_extensions": [],
+                "bar_sculpts": [],
+                "creation_notes": [{"time_ms": 2000, "section": "S0", "title": "副歌对称压放", "detail": "重构 1-2 小节"}],
+            }
+        else:
+            seen_critic_payloads.append(payload)
+            # Critic inspects Before/After and reverts [1, 3] back to V32!
+            reply = {
+                "approved": False,
+                "verdict": "回退 [1,3] 窗口测试只进不退兜底",
+                "revert_window_bars": [[1, 3]],
+            }
+        return {
+            "choices": [{"message": {"content": json.dumps(reply, ensure_ascii=False)}}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 50, "total_tokens": 100},
+        }
+
+    cfg = LLMConfig(base_url="https://mock.local/v1", model="mock-comapper", api_key="sk-mock-secret")
+    client = OpenAICompatibleClient(cfg, transport=mock_transport)
+    out = direct_surgical_polish(
+        base_notes,
+        music_score,
+        {"title": "测试", "overall_direction": "层次鲜明"},
+        client=client,
+        keys=7,
+        bpm=120.0,
+        offset_ms=0.0,
+        meter=4,
+        division=4,
+        max_rounds=1,
+        stems=stems,
+        sample_rate=sr,
+        section_boundaries_ms=[8000],
+        data_root=data_root,
+    )
+
+    # Stage 0 cleaned outro ghost & repaired seam dropout at 8000ms.
+    assert out["acoustic_audit"]["fixes"]["removed_dead_air"] == 1
+    assert out["acoustic_audit"]["fixes"]["repaired_seams"] == 1
+    assert all(n.start <= out["acoustic_audit"]["last_audible_ms"] + 250 for n in out["edited"]["notes"])
+    assert any(abs(n.start - 8000) <= 25 for n in out["edited"]["notes"])
+
+    # Stage 2 saw 100% section ASCII + stem energy sidebar + Ranked exemplar!
+    assert len(seen_section_payloads) == 1
+    sp = seen_section_payloads[0]
+    assert "Stem 0-9: V D" in sp["full_section_ascii"]
+    assert "[PHRASE_ENTRY_LEAK" in sp["full_section_ascii"]
+    assert len(sp["ranked_human_exemplars"]) >= 1
+    assert sp["ranked_human_exemplars"][0]["title"] == "范例曲"
+
+    # Stage 3 received BEFORE vs AFTER ASCII and reverted [1, 3] cleanly!
+    assert len(seen_critic_payloads) == 1
+    cp = seen_critic_payloads[0]
+    assert cp["window_comparisons"][0]["before_v32_ascii"]
+    assert cp["window_comparisons"][0]["after_agent_ascii"]
+    assert out["edited"]["surgical_report"]["phrase_resculpts_count"] == 1
+    assert out["edited"]["surgical_report"]["reverted_windows_count"] == 1
+    assert out["edited"]["surgical_report"]["section_passes"] == 1
+    assert out["edited"]["surgical_report"]["ranked_exemplars_used"] >= 1
+    # Verify lane 1 LN from resculpt was actually rolled back!
+    assert not any(n.lane == 1 and n.start == 2000 and n.end == 2500 for n in out["edited"]["notes"])
