@@ -623,3 +623,67 @@ def test_phrase_resculpt_ascii_parsing_symmetry_and_ergonomic_rejection():
     assert any("dead_air" in op.get("reason", "") for op in sr_rep["rejected_ops"]), sr_rep["rejected_ops"]
     # Verify LN head/tail parsed cleanly inside bar 2 (lane 1: 4000 -> 4500).
     assert any(n.lane == 1 and n.start == 4000 and n.end == 4500 for n in res["notes"])
+
+
+def test_resculpt_anti_symmetry_and_pitch_faithful_jack_guardrails():
+    from manialab.compiler.surgical_editor import apply_surgical_edits
+
+    score = _synthetic_score(bpm=120.0, bar_count=10)
+    beat_ms = 500.0
+    bar_ms = 2000.0
+    base_notes = [
+        Note(start=int(b * bar_ms + step * beat_ms), end=int(b * bar_ms + step * beat_ms), lane=(b + step) % 7)
+        for b in range(10)
+        for step in range(4)
+    ]
+
+    # 1. Robotic palindromic Christmas tree MUST be rejected.
+    sym_rows = []
+    for b in range(0, 2):
+        sym_rows.extend([
+            {"bar": b, "beat": 0.0, "pattern": "H.....H"},
+            {"bar": b, "beat": 1.0, "pattern": "^.o.o.^"},
+            {"bar": b, "beat": 2.0, "pattern": ".H...H."},
+            {"bar": b, "beat": 3.0, "pattern": ".^.o.^."},
+        ])
+    # 2. Pitch-faithful comfortable 4-note jack (0.25 beat = 125ms >= 105ms) allowed when allow_pitch_jack=True.
+    pitch_jack_rows = [
+        {"bar": 2, "beat": 0.0, "pattern": ".o....."},
+        {"bar": 2, "beat": 0.25, "pattern": ".o....."},
+        {"bar": 2, "beat": 0.50, "pattern": ".o....."},
+        {"bar": 2, "beat": 0.75, "pattern": ".o....."},
+        {"bar": 2, "beat": 2.0, "pattern": "....o.."},
+        {"bar": 3, "beat": 0.0, "pattern": "..H..o."},
+        {"bar": 3, "beat": 1.0, "pattern": "..^..o."},
+        {"bar": 3, "beat": 2.0, "pattern": "....o.."},
+    ]
+    # 3. 5-note jack flood MUST be rejected even with allow_pitch_jack=True.
+    jack5_rows = [
+        {"bar": 5, "beat": 0.0, "pattern": ".o....."},
+        {"bar": 5, "beat": 0.25, "pattern": ".o....."},
+        {"bar": 5, "beat": 0.50, "pattern": ".o....."},
+        {"bar": 5, "beat": 0.75, "pattern": ".o....."},
+        {"bar": 5, "beat": 1.0, "pattern": ".o....."},
+        {"bar": 6, "beat": 0.0, "pattern": "....o.."},
+    ]
+
+    res = apply_surgical_edits(
+        base_notes,
+        score,
+        {
+            "phrase_resculpts": [
+                {"start_bar": 0, "end_bar": 2, "design_intent": "对称圣诞树", "allow_dump": False, "grid_rows": sym_rows},
+                {"start_bar": 2, "end_bar": 4, "design_intent": "同音四连纵连", "allow_dump": False, "allow_pitch_jack": True, "grid_rows": pitch_jack_rows},
+                {"start_bar": 5, "end_bar": 7, "design_intent": "五连超标", "allow_dump": False, "allow_pitch_jack": True, "grid_rows": jack5_rows},
+            ],
+        },
+        keys=7,
+        bpm=120.0,
+        offset_ms=0.0,
+        meter=4,
+    )
+    sr_rep = res["surgical_report"]
+    assert any("robotic_symmetry" in op.get("reason", "") for op in sr_rep["rejected_ops"]), sr_rep["rejected_ops"]
+    assert any("jack_flood_5plus" in op.get("reason", "") for op in sr_rep["rejected_ops"]), sr_rep["rejected_ops"]
+    assert sr_rep["phrase_resculpts_count"] == 1
+    assert any("resculpt@2-4" in op.get("label", "") for op in sr_rep["applied_ops"])

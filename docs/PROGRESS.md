@@ -10,9 +10,10 @@
     - `acoustic_audit.py` 新增 `compute_tick_pitch_contour`（FFT 自相关 F0 `P0..P9 ↑/↓/=` 音高轮廓，人声优先/伴奏兜底）与 `detect_phrase_repeats`（14 维色度+能量特征扫描 4 小节/相邻 2 小节重复乐句），并将 `auto_fill_high_conf_entries` 阈值下调至 `gap>=1.2s, voc>=0.22`。
     - `ascii_render.py` 新增可选 `pitch_contour_map` 侧栏；`ranked_atlas.py` 剔除 `palindromic_ratio >= 0.55` 圣诞树对称切片，改为奖励非对称多声部交错（`asymmetric_flow`/`sparse_palette`），移除 `symmetrical_frame` 加权并已在本地重建图谱（扫描 `12,732` 张，索引 `515` 张 / `651` 条 4 小节范例）。
     - `surgical_editor.py` 新增 `resculpt_robotic_symmetry` 拦截护栏、音高忠实舒适 3–4 连纵连策略（`allow_pitch_jack`），放宽非 dump `max_notes` 至 `1.75×`（`allow_dump` `2.2×`）与 `_apply_motif_link` 密度容差 `0.55..1.85`。
-    - `surgical_director.py` 聚焦 3–4 处高价值 Signature Hooks（`_select_signature_hooks` + 1 小节前导上下文），支持 `echo_transform`/`lock_v32_echo` 自动向重复孪生段传播招牌手型，并修复 Stage 3 Critic 的 `stars_before`/`stars_after` 为真实 `rosu-pp` 星数。
+    - `surgical_director.py` 聚焦 3–4 处高价值 Signature Hooks（`_select_signature_hooks` + 1 小节前导上下文），支持重叠容错 `echo_transform`/`lock_v32_echo` 自动向重复孪生段传播、Stage 2 后全局高置信 `phrase_entry_leaks` 兜底修复，以及 Stage 3 Critic 的 `revise_windows`（1 轮返工）与真实 `rosu-pp` 星数。
+    - 真实《一路生花》A/B `.osz` 验收通过（`一路生花-v31-SignatureHooks-20261227-164817.osz`，`3.92 MB`，`valid=True`，含 Bookmarks，0 泄密）：`outro_dead_air` 5→0、`seam_dropout` 1→0、`phrase_entry_leak` 3→0（`02:29.22` 0→2），`3.68★→3.70★`，`retained_ratio=83.96%`，3 处 `phrase_resculpt` 全部通过反对称护栏（`palindromic_ratio` 0.085 / 0.167 / 0.129）并经 Critic 全部保留，自动传播 `4` 处 `echo_links`（135,894 tokens）。
 - **验证状态**：
-  - 全量 `compileall`、**`pytest -q`**（携带 `MANIALAB_TOROSU_CLI`：**887 passed, 1 skipped in 76.51s**）。
+  - 全量 `compileall`、`node --check`、**`pytest -q`**（携带 `MANIALAB_TOROSU_CLI`：**890 passed, 1 skipped in 88.89s**）、Playwright Edge（**1 passed in 14.2s**）。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree；既有 `v3.0.0` 标签已推送；严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
 ## 下一步建议

@@ -159,6 +159,48 @@ def test_surgical_editor_delete_notes_and_trim_tails():
     assert any(op["kind"] == "trim_tails" for op in res["surgical_report"]["applied_ops"])
 
 
+def test_compute_tick_pitch_contour_detects_rising_and_repeated_pitch():
+    from manialab.acoustic_audit import compute_tick_pitch_contour
+
+    sr = 8000
+    beat_s = 0.5  # 120 BPM
+    total_s = 2.0
+    t = np.arange(int(sr * total_s), dtype=np.float32) / sr
+    voc = np.zeros_like(t)
+    # 4 beats: 261.6Hz (C4), 261.6Hz (C4 repeated), 392.0Hz (G4 rising), 523.2Hz (C5 rising)
+    freqs = [261.63, 261.63, 392.0, 523.25]
+    for i, f in enumerate(freqs):
+        m = (t >= i * beat_s) & (t < (i + 1) * beat_s)
+        voc[m] = 0.4 * np.sin(2 * np.pi * f * t[m])
+    zeros = np.zeros_like(voc)
+    stems = {"vocals": voc, "drums": zeros, "piano": zeros, "guitar": zeros, "other": zeros}
+    pmap = compute_tick_pitch_contour(stems, sr, bpm=120.0, offset_ms=0.0, meter=4, division=1, start_bar=0, end_bar=1)
+    assert len(pmap) == 4
+    assert pmap[(0, 1)].endswith("=")
+    assert pmap[(0, 2)].endswith("↑")
+    assert pmap[(0, 3)].endswith("↑")
+
+
+def test_detect_phrase_repeats_finds_repeating_4_bar_twins():
+    from manialab.acoustic_audit import detect_phrase_repeats
+
+    sr = 8000
+    bar_s = 2.0  # 120 BPM, 4/4
+    total_bars = 8
+    t = np.arange(int(sr * bar_s * total_bars), dtype=np.float32) / sr
+    # Identical 4-bar chord progression repeated in bars 0..3 and 4..7
+    prog = [261.63, 293.66, 329.63, 392.0]
+    sig = np.zeros_like(t)
+    for b in range(total_bars):
+        f = prog[b % 4]
+        m = (t >= b * bar_s) & (t < (b + 1) * bar_s)
+        sig[m] = 0.35 * np.sin(2 * np.pi * f * t[m])
+    zeros = np.zeros_like(sig)
+    stems = {"vocals": sig, "drums": zeros, "piano": zeros, "guitar": zeros, "other": zeros}
+    reps = detect_phrase_repeats(stems, sr, bpm=120.0, offset_ms=0.0, meter=4, bar_count=total_bars)
+    assert any(r["length_bars"] == 4 and r["source_start_bar"] == 0 and r["target_start_bar"] == 4 and r["similarity"] >= 0.86 for r in reps), reps
+
+
 def test_ascii_sidebar_with_energy_and_audit_markers():
     stems, sr = _make_song_stems(sr=8000, duration_s=10.0)
     emap = compute_tick_energy_profile(stems, sr, bpm=120.0, offset_ms=0.0, meter=4, division=4, start_bar=2, end_bar=4)

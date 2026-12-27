@@ -128,6 +128,7 @@ _CRITIC_SYSTEM_PROMPT = """你是 ManiaLab 3.1 的 Ranked 审谱总监（Beatmap
 {
   "approved": true/false,
   "verdict": "一句中文总评",
+  "revise_windows": [{"window_bars": [start_bar, end_bar], "feedback": "若可通过1轮返工变好则填写具体修改意见，否则留空"}],
   "revert_window_bars": [[start_bar, end_bar]]
 }"""
 
@@ -724,19 +725,31 @@ def direct_surgical_polish(
                     })
                     echo_xform = str(rs.get("echo_transform") or "exact")
                     if echo_xform != "none" and bool(rs.get("lock_v32_echo", True)):
-                        for rep in sec_twins:
-                            if int(rep["source_start_bar"]) >= rs_sb and int(rep["source_end_bar"]) <= rs_eb:
-                                echo_links.append({
-                                    "source_start_bar": int(rep["source_start_bar"]),
-                                    "source_end_bar": int(rep["source_end_bar"]),
-                                    "target_start_bar": int(rep["target_start_bar"]),
-                                    "transform": echo_xform if echo_xform in ("exact", "horizontal_mirror", "plane_shift") else "exact",
-                                })
+                        for rep in phrase_repeats:
+                            ov_s = max(rs_sb, int(rep["source_start_bar"]))
+                            ov_e = min(rs_eb, int(rep["source_end_bar"]))
+                            if ov_e - ov_s >= 2:
+                                shift_bars = ov_s - int(rep["source_start_bar"])
+                                tgt_s = int(rep["target_start_bar"]) + shift_bars
+                                if tgt_s >= rs_eb or tgt_s + (ov_e - ov_s) <= rs_sb:
+                                    echo_links.append({
+                                        "source_start_bar": ov_s,
+                                        "source_end_bar": ov_e,
+                                        "target_start_bar": tgt_s,
+                                        "transform": echo_xform if echo_xform in ("exact", "horizontal_mirror", "plane_shift") else "exact",
+                                    })
         if echo_links:
+            seen_echo: set[tuple[int, int, int]] = set()
+            dedup_echo: list[dict[str, Any]] = []
+            for lk in echo_links:
+                ek = (int(lk["source_start_bar"]), int(lk["source_end_bar"]), int(lk["target_start_bar"]))
+                if ek not in seen_echo:
+                    seen_echo.add(ek)
+                    dedup_echo.append(lk)
             echo_edited = apply_surgical_edits(
                 current_notes,
                 music_score,
-                {"motif_links": echo_links[:4]},
+                {"motif_links": dedup_echo[:4]},
                 keys=keys,
                 bpm=bpm,
                 offset_ms=offset_ms,
@@ -765,6 +778,35 @@ def direct_surgical_polish(
     if chunks and succeeded_chunks == 0 and last_chunk_err is not None:
         raise last_chunk_err
 
+    # Safety net: deterministically fill uncovered high-confidence post-gap vocal entries
+    # outside (or skipped by) the focused Signature Hook chunks.
+    remaining_entries = [
+        lk for lk in (audit.get("phrase_entry_leaks") or [])
+        if not any(abs(n.start - int(lk["time_ms"])) <= 85 for n in current_notes)
+    ]
+    if remaining_entries:
+        remaining_audit = {
+            "available": True,
+            "dead_air_notes": [],
+            "dead_air_tails": [],
+            "seam_dropouts": [],
+            "phrase_entry_leaks": remaining_entries,
+        }
+        current_notes, post_fixes = apply_acoustic_boundary_fixes(
+            current_notes,
+            remaining_audit,
+            keys=keys,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            division=division,
+            musical_grid=musical_grid,
+            auto_fill_high_conf_entries=True,
+        )
+        if post_fixes.get("filled_entries", 0) > 0:
+            total_leaks_filled += int(post_fixes["filled_entries"])
+            all_edit_ts.extend(post_fixes.get("timestamps_ms") or [])
+            all_creation_notes.extend(post_fixes.get("creation_notes") or [])
+
     # Stage 3: Before vs After Visual Critic Loop (monotonically non-regressive!)
     critic_rounds = []
     approved = True
@@ -776,13 +818,18 @@ def direct_surgical_polish(
         comparisons = []
         for w in review_wins:
             wsb, web = int(w["start_bar"]), int(w["end_bar"])
+            pmap_w = compute_tick_pitch_contour(
+                stems, int(sample_rate or 22050),
+                bpm=bpm, offset_ms=offset_ms, meter=meter, division=division,
+                start_bar=wsb, end_bar=web,
+            )
             before_ascii = render_bars_ascii(
                 working_notes, keys=keys, bpm=bpm, offset_ms=offset_ms, meter=meter,
-                start_bar=wsb, end_bar=web, division=division, zero_based_beats=True,
+                start_bar=wsb, end_bar=web, division=division, pitch_contour_map=pmap_w, zero_based_beats=True,
             )
             after_ascii = render_bars_ascii(
                 current_notes, keys=keys, bpm=bpm, offset_ms=offset_ms, meter=meter,
-                start_bar=wsb, end_bar=web, division=division, zero_based_beats=True,
+                start_bar=wsb, end_bar=web, division=division, pitch_contour_map=pmap_w, zero_based_beats=True,
             )
             comparisons.append({
                 "window_bars": [wsb, web],
@@ -823,6 +870,76 @@ def direct_surgical_polish(
                 if tpair in allowed_pairs:
                     valid_reverts.append(tpair)
 
+        # Optional 1-round targeted re-sculpt requested by Critic before reverting.
+        revised_now = 0
+        raw_revises = review.get("revise_windows") if isinstance(review.get("revise_windows"), list) else []
+        if round_idx == 1 and int(max_rounds) >= 2 and raw_revises:
+            for req in raw_revises[:2]:
+                if not isinstance(req, dict):
+                    continue
+                wpair = req.get("window_bars")
+                if not (isinstance(wpair, (list, tuple)) and len(wpair) == 2):
+                    continue
+                try:
+                    wsb, web = int(wpair[0]), int(wpair[1])
+                except (TypeError, ValueError):
+                    continue
+                if (wsb, web) not in allowed_pairs or (wsb, web) in set(valid_reverts):
+                    continue
+                fb = str(req.get("feedback") or "")[:300]
+                emap_r = compute_tick_energy_profile(
+                    stems, int(sample_rate or 22050),
+                    bpm=bpm, offset_ms=offset_ms, meter=meter, division=division,
+                    start_bar=wsb, end_bar=web,
+                )
+                pmap_r = compute_tick_pitch_contour(
+                    stems, int(sample_rate or 22050),
+                    bpm=bpm, offset_ms=offset_ms, meter=meter, division=division,
+                    start_bar=wsb, end_bar=web,
+                )
+                rev_payload = {
+                    "section_id": f"revise_{wsb}_{web}",
+                    "role": next((w["role"] for w in review_wins if (int(w["start_bar"]), int(w["end_bar"])) == (wsb, web)), "chorus"),
+                    "start_bar": wsb,
+                    "end_bar": web,
+                    "target_keys": keys,
+                    "bpm": round(float(bpm), 2),
+                    "offset_ms": round(float(offset_ms), 2),
+                    "meter": meter,
+                    "division": division,
+                    "critic_feedback": fb,
+                    "full_section_ascii": render_bars_ascii(
+                        current_notes, keys=keys, bpm=bpm, offset_ms=offset_ms, meter=meter,
+                        start_bar=wsb, end_bar=web, division=division,
+                        stem_energy_map=emap_r, pitch_contour_map=pmap_r, zero_based_beats=True,
+                    ),
+                }
+                try:
+                    rev_plan = client.chat_json(
+                        [
+                            {"role": "system", "content": _SECTION_COMAPPER_SYSTEM_PROMPT},
+                            {"role": "user", "content": json.dumps(rev_payload, ensure_ascii=False)},
+                        ],
+                        temperature=0.45,
+                        max_tokens=3072,
+                    )
+                except Exception:
+                    continue
+                if isinstance(rev_plan, dict):
+                    rev_edited = apply_surgical_edits(
+                        current_notes, music_score, rev_plan,
+                        keys=keys, bpm=bpm, offset_ms=offset_ms, meter=meter, division=division,
+                        title=title, artist=artist, creator=creator, version=version, audio=audio,
+                        template_path=template_path, bookmarks_extra=merged_bookmarks,
+                        musical_grid=musical_grid, star_tier=star_tier, stems=stems,
+                        sample_rate=int(sample_rate or 22050), allow_outro_cliff=allow_outro_cliff,
+                    )
+                    if rev_edited["surgical_report"].get("phrase_resculpts_count", 0) > 0:
+                        current_notes = rev_edited["notes"]
+                        revised_now += 1
+                        all_applied_ops.extend(rev_edited["surgical_report"]["applied_ops"])
+                        all_rejected_ops.extend(rev_edited["surgical_report"]["rejected_ops"])
+
         reverted_now = 0
         if valid_reverts:
             current_notes, reverted_now = _revert_windows(
@@ -837,12 +954,12 @@ def direct_surgical_polish(
             "approved": r_ok,
             "verdict": verdict,
             "issues": [],
-            "patches_applied": reverted_now,
+            "patches_applied": reverted_now + revised_now,
             "stars_before": cur_metrics.get("stars", 0.0),
             "stars_after": after_metrics.get("stars", 0.0),
         })
-        approved = r_ok or reverted_now == 0
-        if r_ok or not valid_reverts:
+        approved = r_ok or (reverted_now == 0 and revised_now == 0)
+        if r_ok or (not valid_reverts and revised_now == 0):
             break
 
     # Final authoritative export + metrics pass over the completed section-edited notes.
