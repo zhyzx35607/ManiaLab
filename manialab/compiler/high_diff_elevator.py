@@ -185,6 +185,55 @@ def _sanitize_high_diff_notes(notes: list[Note], keys: int, min_gap_ms: int = 35
     return out
 
 
+def measure_osu_strain_triggers(notes: list[Note], keys: int) -> dict[str, float]:
+    """Exact trigger-rate port of G:\\osu\\osu!\\Class659.cs + Class824.cs.
+
+    - ``hold_factor_ratio``: another col holds strictly across [start, end] (1.25x).
+    - ``staggered_overlap_ratio``: another col overlaps start and releases before
+      end with ``closest_end >= 50ms`` (sigmoid holdAddition up to +1.0).
+    - ``double_bonus_ratio``: both trigger simultaneously (up to 2.50x strain).
+    """
+    if not notes:
+        return {
+            "hold_factor_ratio": 0.0,
+            "staggered_overlap_ratio": 0.0,
+            "double_bonus_ratio": 0.0,
+        }
+    objs = sorted(notes, key=lambda n: (n.start, n.lane, n.end))
+    last_col: list[Note | None] = [None] * max(1, int(keys))
+    enclose_cnt = 0
+    stagger_cnt = 0
+    both_cnt = 0
+    for n in objs:
+        s, e, c = float(n.start), float(n.end), max(0, min(len(last_col) - 1, int(n.lane)))
+        enc = False
+        stag = False
+        closest_end = abs(e - s)
+        for p in last_col:
+            if p is None:
+                continue
+            ps, pe = float(p.start), float(p.end)
+            if pe - 1.0 > e and s - 1.0 > ps:
+                enc = True
+            if pe - 1.0 > s and e - 1.0 > pe and s - 1.0 > ps:
+                stag = True
+            closest_end = min(closest_end, abs(e - pe))
+        stag_eff = stag and (closest_end >= 50.0)
+        if enc:
+            enclose_cnt += 1
+        if stag_eff:
+            stagger_cnt += 1
+        if enc and stag_eff:
+            both_cnt += 1
+        last_col[c] = n
+    tot = float(len(objs))
+    return {
+        "hold_factor_ratio": round(enclose_cnt / tot, 4),
+        "staggered_overlap_ratio": round(stagger_cnt / tot, 4),
+        "double_bonus_ratio": round(both_cnt / tot, 4),
+    }
+
+
 def _compute_diagnostics(notes: list[Note], keys: int) -> dict[str, Any]:
     if not notes:
         return {
@@ -230,6 +279,7 @@ def _compute_diagnostics(notes: list[Note], keys: int) -> dict[str, Any]:
             best = max(best, cnt / 4.0)
         peak_nps = best
 
+    strain_tr = measure_osu_strain_triggers(notes, keys)
     return {
         "total_notes": len(notes),
         "ln_ratio": round(ln_ratio, 4),
@@ -239,6 +289,7 @@ def _compute_diagnostics(notes: list[Note], keys: int) -> dict[str, Any]:
         "avg_chord": round(avg_chord, 3),
         "peak_nps": round(peak_nps, 2),
         "left_ratio": round(left_ratio, 3),
+        **strain_tr,
     }
 
 
@@ -322,6 +373,55 @@ def _apply_elevation_pass(
         by_lane_intervals[n.lane].append((n.start, n.end))
         by_lane_starts[n.lane].append(n.start)
 
+    row_time_set_base = sorted({int(round(n.start / 15.0) * 15) for n in base_notes})
+
+    def _pick_staggered_end_ms(
+        lane: int,
+        t_start: int,
+        *,
+        candidate_steps: tuple[int, ...] = (2, 3, 1, 4),
+    ) -> int:
+        """Choose an exact beat-grid LN end time maximizing Class659/Class824 strain."""
+        active_ends: list[int] = []
+        for other_l, ivs in by_lane_intervals.items():
+            if other_l == lane:
+                continue
+            for ps, pe in ivs:
+                if ps < t_start - 1 and pe > t_start + 1:
+                    active_ends.append(pe)
+        k_base = int(round((t_start - offset_ms) / step_ms))
+        best_end = t_start
+        best_sc = -1e9
+        for st in candidate_steps:
+            t_end = int(round(offset_ms + (k_base + st) * step_ms))
+            if t_end <= t_start + 55 or t_end > last_ms:
+                continue
+            if not _lane_free(lane, t_start, t_end, check_jack=False):
+                continue
+            sc = 0.0
+            if active_ends:
+                min_diff = min(abs(t_end - pe) for pe in active_ends)
+                # Reward staggered tail separation >= 55ms (prevents closestEndTime=0!).
+                if min_diff >= 55:
+                    sc += 2.2
+                else:
+                    sc -= 3.0
+                # Reward Class824 staggered overlap (t_end > pe + 55).
+                if any(t_end > pe + 55 for pe in active_ends):
+                    sc += 2.0
+                # Reward Class659 enclosure under an anchor rail (t_end < pe - 55).
+                if any(t_end < pe - 55 for pe in active_ends):
+                    sc += 1.6
+            # Prefer clean RoP landing near an existing onset row.
+            if any(abs(rt - t_end) <= 20 for rt in row_time_set_base):
+                sc += 0.9
+            if st in (2, 3):
+                sc += 0.4
+            if sc > best_sc:
+                best_sc = sc
+                best_end = t_end
+        return best_end
+
     def _pick_sculpted_lanes(
         t_ms: int,
         count: int,
@@ -392,7 +492,33 @@ def _apply_elevation_pass(
     melody_dir = 1
     prev_centroid = (keys - 1) / 2.0
 
-    # Layer A: Strictly onset-locked 1/4-beat interlocking bridges on exact beat grid.
+    # Pre-Pass: Anchor Rail Injection (1.5-2.5 beat outer/inner rail on high-energy bars).
+    # Unlocks Class659 holdFactor = 1.25x across every note played underneath.
+    if intensity >= 0.30:
+        total_bars_scan = max(1, int(math.ceil((last_ms - offset_ms) / max(1.0, bar_ms))))
+        for bar_idx in range(total_bars_scan):
+            w = _bar_weight(bar_idx, bar_ms=bar_ms, offset_ms=offset_ms, role_by_bar=role_by_bar, radar=radar)
+            if w < 0.65:
+                continue
+            macro_half = (bar_idx % 4) >= 2
+            anchor_left = ((bar_idx % 2 == 0) ^ macro_half)
+            rail_lane = left_lanes[0] if anchor_left else right_lanes[-1]
+            t_rail_s = int(round(offset_ms + bar_idx * bar_ms))
+            rail_beats = 2.0 if (intensity >= 0.60 and w >= 0.85) else 1.5
+            t_rail_e = int(round(t_rail_s + rail_beats * beat_ms))
+            if t_rail_s < first_ms or t_rail_e > last_ms or not _is_active_audio(radar, t_rail_s):
+                continue
+            if _lane_free(rail_lane, t_rail_s, t_rail_e, check_jack=False):
+                _register(Note(start=t_rail_s, end=t_rail_e, lane=rail_lane, strength=0.95, source="high_diff_anchor"))
+            elif intensity >= 0.72:
+                # Try second half of the bar for the opposite anchor hand!
+                t_rail_s2 = int(round(offset_ms + bar_idx * bar_ms + 2.0 * beat_ms))
+                t_rail_e2 = int(round(t_rail_s2 + 1.5 * beat_ms))
+                alt_lane = right_lanes[-1] if anchor_left else left_lanes[0]
+                if t_rail_e2 <= last_ms and _lane_free(alt_lane, t_rail_s2, t_rail_e2, check_jack=False):
+                    _register(Note(start=t_rail_s2, end=t_rail_e2, lane=alt_lane, strength=0.95, source="high_diff_anchor"))
+
+    # Layer A: Strictly onset-locked 1/4-beat staggered release bridges on exact beat grid.
     for t_a, t_b in zip(row_times, row_times[1:]):
         if t_b - t_a < 1.5 * step_ms or t_b - t_a > 4.6 * step_ms:
             continue
@@ -427,15 +553,20 @@ def _apply_elevation_pass(
             else:
                 melody_cursor = max(0, min(keys - 1, melody_cursor + melody_dir))
                 pref = sorted(range(keys), key=lambda l: abs(l - melody_cursor))
-            ln_end = int(t_b) if (t_b - t_grid >= max(75.0, step_ms * 0.85)) else t_grid
+            if rng.random() < 0.82:
+                ln_end = _pick_staggered_end_ms(0, t_grid, candidate_steps=(2, 3, 1, 4))
+            else:
+                ln_end = int(t_b) if (t_b - t_grid >= max(75.0, step_ms * 0.85)) else t_grid
             n_pick = 2 if (intensity >= 0.65 and w >= 0.88 and strength >= 0.35) else 1
             lanes = _pick_sculpted_lanes(t_grid, n_pick, preferred_lanes=pref, target_centroid=prev_centroid, t_end=ln_end)
             if lanes:
                 added_new_ts += 1
                 if strength > 0:
                     verified_new_ts += 1
-                for lane in lanes:
-                    _register(Note(start=t_grid, end=ln_end, lane=lane, strength=0.92, source="high_diff_bridge"))
+                for idx_l, lane in enumerate(lanes):
+                    # Stagger chord LN tails via Class824 so simultaneous ends never zero out holdAddition!
+                    c_end = _pick_staggered_end_ms(lane, t_grid, candidate_steps=(2, 3, 1, 4) if idx_l == 0 else (3, 1, 4, 2))
+                    _register(Note(start=t_grid, end=c_end if c_end > t_grid else ln_end, lane=lane, strength=0.92, source="high_diff_bridge"))
                     added_bridge += 1
                 prev_centroid = sum(lanes) / len(lanes)
 
@@ -488,41 +619,45 @@ def _apply_elevation_pass(
             continue
 
         lanes = _pick_sculpted_lanes(t_ms, target_extra, preferred_lanes=pref, target_centroid=prev_centroid)
-        for lane in lanes:
+        for idx_l, lane in enumerate(lanes):
             ln_end = t_ms
-            if w >= 0.55 and rng.random() < 0.62:
-                nxt_row = next((x for x in row_times if x >= t_ms + step_ms * 0.9), None)
-                if nxt_row is not None and nxt_row - t_ms <= beat_ms * 1.25:
-                    if _lane_free(lane, t_ms, int(nxt_row), check_jack=False):
-                        ln_end = int(nxt_row)
+            if w >= 0.50 and rng.random() < 0.78:
+                ln_end = _pick_staggered_end_ms(lane, t_ms, candidate_steps=(2, 3, 1, 4) if idx_l % 2 == 0 else (3, 1, 4, 2))
             _register(Note(start=t_ms, end=ln_end, lane=lane, strength=0.95, source="high_diff_chord"))
             added_chord += 1
         all_lanes = [n.lane for n in row_notes] + lanes
         prev_centroid = sum(all_lanes) / max(1, len(all_lanes))
 
-    # Layer C: Release-on-Press (RoP) short-LN weaving (cap LN ratio <= 0.70).
+    # Layer C: Staggered-tail LN weaving + de-synchronizing identical-end chord LNs (Class824).
     total_now = len(working)
     holds_now = sum(1 for n in working if n.end > n.start)
-    ln_cap = 0.70
+    ln_cap = 0.78 if intensity >= 0.70 else 0.70
     row_time_set = sorted({int(round(n.start / 15.0) * 15) for n in working})
     for idx, n in enumerate(working):
-        if holds_now / float(max(1, total_now)) >= ln_cap:
-            break
-        if n.end > n.start or n.source == "high_diff_burst":
-            continue
         bar_idx = max(0, int((n.start - offset_ms) // bar_ms))
         w = _bar_weight(bar_idx, bar_ms=bar_ms, offset_ms=offset_ms, role_by_bar=role_by_bar, radar=radar)
-        if w < 0.35 or rng.random() > min(0.82, 0.25 + intensity * w * 0.65):
+        # De-synchronize identical-end chord LNs in high-energy bars to unlock closestEndTime >= 50ms.
+        if n.end > n.start and w >= 0.70 and intensity >= 0.45:
+            same_end_other = any(
+                other.lane != n.lane and other.start < n.end and abs(other.end - n.end) < 40 and other.end > n.start
+                for other in working
+                if abs(other.start - n.start) <= 300
+            )
+            if same_end_other:
+                alt_end = _pick_staggered_end_ms(n.lane, n.start, candidate_steps=(3, 1, 4, 2))
+                if alt_end > n.start and abs(alt_end - n.end) >= 55:
+                    working[idx] = Note(start=n.start, end=alt_end, lane=n.lane, strength=n.strength, source=n.source or "high_diff_stagger", id=n.id, raw="", voice=n.voice)
+                    by_lane_intervals[n.lane].append((n.start, alt_end))
+                    converted_rop += 1
             continue
-        nxt_rows = [rt for rt in row_time_set if n.start + step_ms * 0.85 <= rt <= n.start + beat_ms * 1.1]
-        if not nxt_rows:
+        if holds_now / float(max(1, total_now)) >= ln_cap:
             continue
-        cand_end = int(nxt_rows[0])
-        blocked = any(
-            (a != n.start or b != n.end) and a <= cand_end + min_same_lane_gap and b >= n.start - 15
-            for a, b in by_lane_intervals[n.lane]
-        )
-        if not blocked:
+        if n.end > n.start or n.source == "high_diff_burst":
+            continue
+        if w < 0.35 or rng.random() > min(0.86, 0.30 + intensity * w * 0.65):
+            continue
+        cand_end = _pick_staggered_end_ms(n.lane, n.start, candidate_steps=(2, 3, 1, 4))
+        if cand_end > n.start:
             working[idx] = Note(start=n.start, end=cand_end, lane=n.lane, strength=n.strength, source=n.source or "high_diff_rop", id=n.id, raw="", voice=n.voice)
             by_lane_intervals[n.lane].append((n.start, cand_end))
             holds_now += 1

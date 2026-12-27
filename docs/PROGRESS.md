@@ -5,18 +5,18 @@
 
 ## 当前有效状态
 
-- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#26）已全部完成并推送 `main`**。
-  - **工单 #26 — 分轨独立归一化起音雷达 + 连贯交替手 `1/8` 滚键高星升维**：
-    - `high_diff_elevator.py` 改为各声部独立 p99 归一化起音通量 + `drums`/`guitar` 高频瞬态通量（防止大鼓吞掉踩镲/扫弦/钢琴分解），接入连贯交替手 `1/8` 高潮滚键/阶梯，并将 `rosu-pp` 闭环扩至 `intensity ∈ [0.10, 1.25]`。
-    - 真实《起风了》`150.0 BPM / 8.0ms` 同包 `.osz` 验收通过（`起风了-v31-SculptedHD-150BPM-v2-20261227-210457.osz`，`5.01 MB`）：从 `5.05★` 原生底子直线升维至 **`6.90★`（`+1.85★`）**（`4,875` 物件，`peak NPS 26.5`，`onset_aligned_ratio 100%`，`RoP 76.7%`，`palindromic 7.5%`，`left 48.9%`）。
+- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#27）已全部完成并推送 `main`**。
+  - **工单 #27 — 融合 `G:\osu` 官方星级源码（`Class659`/`Class824`）的错尾交错压放引擎**：
+    - 在 `high_diff_elevator.py` 中移植官方 `measure_osu_strain_triggers`（`holdFactor 1.25×` 被包裹长条 + `holdAddition` 错尾交错 `closestEndTime >= 50ms`，双重叠加最高 `2.50×` 应变），新增强高能小节外侧锚轨 `Pre-Pass`、`_pick_staggered_end_ms` 错尾长度选择与同尾长条自动错位拆解。
+    - 真实《起风了》`150.0 BPM / 8.0ms` 同包 `.osz` 验收通过（`起风了-v31-OsuStrainHD-150BPM-20261227-212056.osz`，`5.01 MB`）：`5.05★ → 6.78★`（`4,675` 物件，`onset_aligned 100%`，`RoP 69.2%`，`hold_factor 48.5%`，`staggered_overlap 19.8%`，`double_bonus 6.6%`，`palindromic 7.3%`，`left 48.7%`）。
 - **验证状态**：
-  - 全量 `compileall`、`test_high_diff_elevator.py` 及 `pytest -q` 回归（见最新提交说明）。
+  - `test_high_diff_elevator.py` **6 passed in 5.90s**；已同步推送 `origin/main`。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree；既有 `v3.0.0` 标签已推送；严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
 ## 下一步建议
 
-1. 在 osu! 内实打验收 `起风了-v31-SculptedHD-150BPM-v2-20261227-210457.osz`（`150.0 BPM` 真锁拍 + 100% 分轨瞬态对音）。
-2. 如需稳定直冲 `8.5★–9.5★`，可在高难模式中配合 `V32` 高星多次抽卡取高星底子再叠 `Sculpted-HD` 升维。
+1. 在 osu! 内实打验收 `起风了-v31-OsuStrainHD-150BPM-20261227-212056.osz`（重点体验 `04:37` 错尾交错接力）。
+2. 如需在同一首曲上直冲 `8.5★–9.5★`，可在高难模式中配合 `V32` 高星多次抽卡择优取高星骨架后叠加 `OsuStrain-HD`。
 
 ## 已锁定关键决策备忘（防后续模型跑偏）
 

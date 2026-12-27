@@ -145,3 +145,24 @@ def test_elevate_onset_locking_prevents_blind_eighth_burst_stuffing():
     assert rep["onset_aligned_ratio"] == 1.0
     assert rep["elevated_stars"] > rep["base_stars"]
 
+
+def test_measure_osu_strain_triggers_matches_class659_and_class824():
+    from manialab.compiler.high_diff_elevator import measure_osu_strain_triggers
+
+    # Simultaneous-end LNs: zero staggered overlap (closestEndTime=0)
+    sim = [Note(start=0, end=500, lane=0), Note(start=0, end=500, lane=1)]
+    r_sim = measure_osu_strain_triggers(sim, 7)
+    assert r_sim["staggered_overlap_ratio"] == 0.0
+
+    # Anchor rail (0..1000) + staggered overlapping LN (100..600) + longer staggered LN (200..800)
+    # Note (200..800) is enclosed by (0..1000) [1.25x] AND staggers past (100..600) [+1.0] -> double bonus!
+    stag = [
+        Note(start=0, end=1000, lane=0),
+        Note(start=100, end=600, lane=2),
+        Note(start=200, end=800, lane=4),
+    ]
+    r_stag = measure_osu_strain_triggers(stag, 7)
+    assert r_stag["hold_factor_ratio"] > 0.0
+    assert r_stag["staggered_overlap_ratio"] > 0.0
+    assert r_stag["double_bonus_ratio"] > 0.0
+
