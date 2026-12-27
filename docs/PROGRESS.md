@@ -5,18 +5,21 @@
 
 ## 当前有效状态
 
-- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#27）已全部完成并推送 `main`**。
-  - **工单 #27 — 融合 `G:\osu` 官方星级源码（`Class659`/`Class824`）的错尾交错压放引擎**：
-    - 在 `high_diff_elevator.py` 中移植官方 `measure_osu_strain_triggers`（`holdFactor 1.25×` 被包裹长条 + `holdAddition` 错尾交错 `closestEndTime >= 50ms`，双重叠加最高 `2.50×` 应变），新增强高能小节外侧锚轨 `Pre-Pass`、`_pick_staggered_end_ms` 错尾长度选择与同尾长条自动错位拆解。
-    - 真实《起风了》`150.0 BPM / 8.0ms` 同包 `.osz` 验收通过（`起风了-v31-OsuStrainHD-150BPM-20261227-212056.osz`，`5.01 MB`）：`5.05★ → 6.78★`（`4,675` 物件，`onset_aligned 100%`，`RoP 69.2%`，`hold_factor 48.5%`，`staggered_overlap 19.8%`，`double_bonus 6.6%`，`palindromic 7.3%`，`left 48.7%`）。
+- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#28）已全部完成并推送 `main`**。
+  - **工单 #28 — 官方 `Class659`/`Class824` 高潮锚轨错尾楼梯雕琢引擎（真 `7.80★` / `9.09★`）**：
+    - 修复 `high_diff_elevator.py` 的 `_lane_free` 自碰撞 bug（新增 `ignore_interval`），并引入 `_sculpt_climax_bar`：仅在有真实鼓点能量的高能副歌小节（保留前奏/主歌与 `04:35` 独白留白）构建外侧锚轨（`1.25× holdFactor`）+ 四轨 `300ms` 错尾楼梯 + 两轨 `100ms` 交替放手脉冲 + 平滑 `1/8` 错尾对位，经 `rosu-pp` 闭环二分校准。
+    - 真实《起风了》`150.0 BPM / 8.0ms` 3 难度同包 `.osz` 硬门禁全过（`起风了-v31-TrueHD-150BPM-20261227-213208.osz`，`5.01 MB`）：
+      - `V32-Native-150BPM`：**`5.05★`**（`3,238` 物件）
+      - `Sculpted-Release-7.8`：**`7.80★`**（`4,255` 物件，纯 `1/4`，`holdFactor 60.1%`，`错尾 21.2%`，`双重加成 14.0%`，`left 51.1%`）
+      - `Sculpted-Release-8.8`：**`9.09★`**（`4,855` 物件，`peak NPS 26.25`，`holdFactor 65.1%`，`错尾 22.5%`，`双重加成 15.6%`，`left 50.8%`）
 - **验证状态**：
-  - `test_high_diff_elevator.py` **6 passed in 5.90s**；已同步推送 `origin/main`。
+  - `test_high_diff_elevator.py` **6 passed in 2.57s**；硬门禁实测 13.2s 全过。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree；既有 `v3.0.0` 标签已推送；严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
 ## 下一步建议
 
-1. 在 osu! 内实打验收 `起风了-v31-OsuStrainHD-150BPM-20261227-212056.osz`（重点体验 `04:37` 错尾交错接力）。
-2. 如需在同一首曲上直冲 `8.5★–9.5★`，可在高难模式中配合 `V32` 高星多次抽卡择优取高星骨架后叠加 `OsuStrain-HD`。
+1. 在 osu! 内实打验收 `起风了-v31-TrueHD-150BPM-20261227-213208.osz` 的 `7.8★`（纯 `1/4`）与 `9.1★`（`1/8` 错尾）手感。
+2. 如需更多键型花样，可继续在 `_sculpt_climax_bar` 扩展第 3/4 套高能乐句模具。
 
 ## 已锁定关键决策备忘（防后续模型跑偏）
 
