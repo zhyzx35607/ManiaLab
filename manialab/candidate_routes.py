@@ -126,6 +126,151 @@ def _validate_override(raw: dict) -> dict:
     return cleaned
 
 
+def _extract_item_candidate_ids(item: dict) -> list[str]:
+    result = item.get("result")
+    raw_ids = item.get("candidate_ids")
+    if not (isinstance(raw_ids, list) and any(isinstance(v, str) and v for v in raw_ids)):
+        raw_ids = result.get("candidate_ids") if isinstance(result, dict) else None
+    cids = [v for v in raw_ids if isinstance(v, str) and v] if isinstance(raw_ids, list) else []
+    if not cids:
+        single_cid = item.get("candidate_id")
+        if not isinstance(single_cid, str) or not single_cid:
+            single_cid = result.get("candidate_id") if isinstance(result, dict) else None
+        if isinstance(single_cid, str) and single_cid:
+            cids = [single_cid]
+    return list(dict.fromkeys(cids))
+
+
+def _variant_stars(report: dict) -> float | None:
+    candidates = (
+        (report.get("metrics") or {}).get("stars"),
+        ((report.get("v32") or {}).get("star_measurement") or {}).get("stars"),
+        (report.get("v32") or {}).get("difficulty"),
+    )
+    for raw in candidates:
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
+            return round(float(raw), 2)
+    return None
+
+
+def _hydrate_batch_job(job: dict, projects, task_service, media_cache=None) -> dict:
+    """Return a shallow-copied batch job enriched with project metadata and KPI summaries."""
+    hydrated = dict(job)
+    spec = task_service.batch_resume_spec(job["id"]) if task_service is not None else None
+    spec_dict = spec if isinstance(spec, dict) else {}
+    payload = spec_dict.get("payload") if isinstance(spec_dict.get("payload"), dict) else {}
+    settings_src = payload or (spec_dict.get("settings") if isinstance(spec_dict.get("settings"), dict) else {})
+    batch_key = spec_dict.get("batch_key") if isinstance(spec_dict.get("batch_key"), str) else None
+    per_project_overrides = (
+        payload.get("per_project_overrides")
+        if isinstance(payload.get("per_project_overrides"), dict) else {}
+    )
+    safe_keys = ("keysets", "generation_mode", "style_preset", "difficulty", "draw_count", "director_prompt")
+    hydrated["batch_settings"] = {k: settings_src[k] for k in safe_keys if k in settings_src}
+
+    counts = {
+        "total": 0,
+        "done": 0,
+        "running": 0,
+        "queued": 0,
+        "error": 0,
+        "cancelled": 0,
+        "interrupted": 0,
+    }
+    hydrated_items = []
+    for raw_item in job.get("items") or []:
+        if not isinstance(raw_item, dict):
+            continue
+        item = dict(raw_item)
+        counts["total"] += 1
+        st = item.get("status")
+        if st in counts:
+            counts[st] += 1
+
+        pid = item.get("project")
+        cids = _extract_item_candidate_ids(item)
+        item["override"] = (
+            dict(per_project_overrides[pid])
+            if isinstance(pid, str) and isinstance(per_project_overrides.get(pid), dict)
+            else {}
+        )
+
+        state = None
+        if projects is not None and isinstance(pid, str) and pid:
+            try:
+                loaded = projects.load(pid)
+                if isinstance(loaded, dict):
+                    state = loaded
+            except (KeyError, FileNotFoundError, OSError, ValueError):
+                item["project_missing"] = True
+
+        if state is not None:
+            if not item.get("title"):
+                item["title"] = state.get("title") or pid
+            item["artist"] = state.get("artist") or ""
+
+            tempo = state.get("manual_timing") or (state.get("analysis") or {}).get("tempo") or state.get("osz_timing")
+            if isinstance(tempo, dict):
+                if item.get("bpm") is None and isinstance(tempo.get("bpm"), (int, float)) and math.isfinite(tempo["bpm"]):
+                    item["bpm"] = float(tempo["bpm"])
+                if item.get("offset") is None and isinstance(tempo.get("offset"), (int, float)) and math.isfinite(tempo["offset"]):
+                    item["offset"] = float(tempo["offset"])
+
+            sha = _analysis_audio_sha256(state.get("analysis") or {})
+            cache_hit = False
+            if media_cache is not None and sha:
+                try:
+                    cache_hit = bool(media_cache.song_cache_status(sha).get("cached"))
+                except (OSError, ValueError):
+                    cache_hit = False
+            item["cached"] = bool(st == "done" or state.get("analysis") or cache_hit)
+
+            variants = [v for v in (state.get("variants") or []) if isinstance(v, dict)]
+            if not cids and batch_key:
+                cids = [
+                    v["candidate_id"]
+                    for v in variants
+                    if v.get("batch_identity") == batch_key and isinstance(v.get("candidate_id"), str) and v["candidate_id"]
+                ]
+            by_id = {v.get("candidate_id"): v for v in variants if isinstance(v.get("candidate_id"), str)}
+            matched = [by_id[cid] for cid in cids if cid in by_id]
+            if matched:
+                cids = [v["candidate_id"] for v in matched]
+                primary = matched[-1]
+                report = primary.get("report") if isinstance(primary.get("report"), dict) else {}
+                notes = primary.get("notes") if isinstance(primary.get("notes"), list) else []
+                total_notes = len(notes)
+                holds = sum(
+                    1 for n in notes
+                    if isinstance(n, dict) and (n.get("end") or 0) > (n.get("start") or 0)
+                )
+                surgical = report.get("surgical_report") if isinstance(report.get("surgical_report"), dict) else {}
+                item["summary"] = {
+                    "keys": int((primary.get("settings") or {}).get("keys") or 7),
+                    "stars": _variant_stars(report),
+                    "total_notes": total_notes,
+                    "ln_ratio": round(holds / total_notes, 3) if total_notes else 0.0,
+                    "agent_mode": primary.get("agent_mode") or (report.get("agent") or {}).get("mode") or "",
+                    "applied_count": surgical.get("applied_count"),
+                    "leaks_filled": surgical.get("leaks_filled_count"),
+                    "variant_count": len(matched),
+                }
+        else:
+            item.setdefault("artist", "")
+            item["cached"] = bool(st == "done")
+
+        if cids:
+            item["candidate_ids"] = cids
+            item["candidate_id"] = cids[0]
+        else:
+            item["candidate_ids"] = []
+        hydrated_items.append(item)
+
+    hydrated["items"] = hydrated_items
+    hydrated["counts"] = counts
+    return hydrated
+
+
 def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                               projects=None, task_service=None, current_audio=None):
     del submit, parameters
@@ -144,7 +289,12 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
             limit = int(request.args.get("limit", "20"))
         except (TypeError, ValueError) as error:
             raise ValueError("批量历史 limit 必须为整数") from error
-        return jsonify(items=task_service.recent_batches(limit=limit))
+        media_cache = app.extensions.get("media_cache")
+        items = [
+            _hydrate_batch_job(job, projects, task_service, media_cache=media_cache)
+            for job in task_service.recent_batches(limit=limit)
+        ]
+        return jsonify(items=items)
 
     @app.get("/api/batch/jobs/<job_id>")
     def get_batch_job(job_id):
@@ -153,7 +303,8 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
         job = task_service.get(job_id)
         if not job or not job.get("batch"):
             return jsonify(error="批量任务不存在"), 404
-        return jsonify(job)
+        media_cache = app.extensions.get("media_cache")
+        return jsonify(_hydrate_batch_job(job, projects, task_service, media_cache=media_cache))
 
     def completed_lineage(previous, spec):
         rows = {}
@@ -170,13 +321,11 @@ def register_candidate_routes(app, *, submit, parameters, requested_tempo,
                 "progress": 100,
                 "message": item.get("message", "已完成"),
             }
-            candidate_id = item.get("candidate_id")
-            if not isinstance(candidate_id, str):
-                result = item.get("result")
-                candidate_id = result.get("candidate_id") if isinstance(result, dict) else None
-            if isinstance(candidate_id, str):
-                row["candidate_id"] = candidate_id
-                row["result"] = {"candidate_id": candidate_id}
+            cids = _extract_item_candidate_ids(item)
+            if cids:
+                row["candidate_ids"] = cids
+                row["candidate_id"] = cids[0]
+                row["result"] = {"candidate_id": cids[0], "candidate_ids": cids}
             rows[row["project"]] = row
         return list(rows.values())
 

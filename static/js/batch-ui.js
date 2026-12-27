@@ -13,9 +13,13 @@
     balanced: '综合平衡',
   };
 
+  const STORAGE_KEY_BATCH_ID = 'ml_active_batch_id';
+
   const state = {
-    items: [], // { id, title, artist, bpm, offset, cached, override, status, message, candidateIds, error }
+    items: [], // { id, title, artist, bpm, offset, cached, override, status, message, candidateIds, summary, error }
     activeBatchId: null,
+    viewingHistory: false,
+    historyBatches: [],
     running: false,
   };
 
@@ -30,6 +34,136 @@
     }
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function extractCandidateIds(row) {
+    if (!row || typeof row !== 'object') return [];
+    const rawList = Array.isArray(row.candidate_ids) && row.candidate_ids.length
+      ? row.candidate_ids
+      : Array.isArray(row.result?.candidate_ids) && row.result.candidate_ids.length
+        ? row.result.candidate_ids
+        : null;
+    if (rawList) {
+      return Array.from(new Set(rawList.filter((v) => typeof v === 'string' && v)));
+    }
+    const single = typeof row.candidate_id === 'string' && row.candidate_id
+      ? row.candidate_id
+      : typeof row.result?.candidate_id === 'string' && row.result.candidate_id
+        ? row.result.candidate_id
+        : '';
+    return single ? [single] : [];
+  }
+
+  function mapStatusLabel(rawStatus) {
+    if (rawStatus === 'done') return '已完成';
+    if (rawStatus === 'error') return '失败';
+    if (rawStatus === 'running') return '生成中';
+    if (rawStatus === 'queued') return '排队中';
+    if (rawStatus === 'cancelled') return '已取消';
+    if (rawStatus === 'interrupted') return '已中断';
+    return '待处理';
+  }
+
+  function formatBatchOptionLabel(job) {
+    const d = job.created_at ? new Date(Number(job.created_at) * 1000) : null;
+    const pad = (n) => String(n).padStart(2, '0');
+    const timeStr = d && !Number.isNaN(d.getTime())
+      ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+      : '未知时间';
+    const total = job.counts?.total ?? (Array.isArray(job.items) ? job.items.length : 0);
+    const done = job.counts?.done ?? (Array.isArray(job.items) ? job.items.filter((x) => x.status === 'done').length : 0);
+    const stateTag = job.status === 'running' || job.status === 'queued'
+      ? '运行中'
+      : job.status === 'error'
+        ? '含失败'
+        : job.status === 'interrupted'
+          ? '已中断'
+          : '已完成';
+    return `${timeStr} · ${done}/${total} 首 · ${stateTag} (${String(job.id || '').slice(0, 8)})`;
+  }
+
+  function updateProgressBar(jobOrItems) {
+    const wrap = document.getElementById('batchProgressWrap');
+    const bar = document.getElementById('batchProgressBar');
+    const countsEl = document.getElementById('batchProgressCounts');
+    if (!wrap || !bar || !countsEl) return;
+
+    const isArray = Array.isArray(jobOrItems);
+    const items = isArray ? jobOrItems : (Array.isArray(jobOrItems?.items) ? jobOrItems.items : state.items);
+    const total = !isArray && jobOrItems?.counts?.total !== undefined ? Number(jobOrItems.counts.total) : items.length;
+    if (!total) {
+      wrap.classList.add('hidden');
+      bar.style.width = '0%';
+      countsEl.textContent = '';
+      return;
+    }
+
+    const doneCount = !isArray && jobOrItems?.counts?.done !== undefined
+      ? Number(jobOrItems.counts.done)
+      : items.filter((it) => it.status === 'done' || it.status === '已完成').length;
+    const errCount = !isArray && jobOrItems?.counts?.error !== undefined
+      ? Number(jobOrItems.counts.error)
+      : items.filter((it) => it.status === 'error' || it.status === '失败').length;
+    const runningCount = !isArray && jobOrItems?.counts?.running !== undefined
+      ? Number(jobOrItems.counts.running)
+      : items.filter((it) => it.status === 'running' || it.status === '生成中' || it.status === '重抽中').length;
+    const pct = !isArray && typeof jobOrItems?.progress === 'number'
+      ? Math.max(0, Math.min(100, Math.round(jobOrItems.progress)))
+      : Math.round(((doneCount + errCount) / total) * 100);
+
+    const parts = [`已完成 ${doneCount} / ${total} 首`];
+    if (runningCount > 0) parts.push(`进行中 ${runningCount}`);
+    if (errCount > 0) parts.push(`失败 ${errCount}`);
+    countsEl.textContent = parts.join(' · ');
+
+    if (doneCount > 0 || errCount > 0 || runningCount > 0 || state.running || (!isArray && jobOrItems?.id)) {
+      wrap.classList.remove('hidden');
+      bar.style.width = `${pct}%`;
+    } else {
+      wrap.classList.add('hidden');
+      bar.style.width = '0%';
+    }
+  }
+
+  function renderKpiBadges(container, summary) {
+    if (!container) return;
+    container.innerHTML = '';
+    if (!summary || typeof summary !== 'object') {
+      container.classList.add('hidden');
+      return;
+    }
+    const tags = [];
+    if (summary.keys) tags.push({ text: `${summary.keys}K`, cls: 'kpi-tag' });
+    if (typeof summary.stars === 'number' && Number.isFinite(summary.stars)) {
+      tags.push({ text: `${summary.stars.toFixed(2)}★`, cls: 'kpi-tag kpi-tag-accent' });
+    }
+    if (typeof summary.ln_ratio === 'number' && Number.isFinite(summary.ln_ratio)) {
+      tags.push({ text: `${Math.round(summary.ln_ratio * 100)}% LN`, cls: 'kpi-tag' });
+    }
+    if (typeof summary.total_notes === 'number' && summary.total_notes > 0) {
+      tags.push({ text: `${summary.total_notes} 物`, cls: 'kpi-tag' });
+    }
+    if (summary.agent_mode === 'llm_agent') {
+      tags.push({ text: 'LLM 精修', cls: 'kpi-tag kpi-tag-ok' });
+    } else if (summary.agent_mode === 'v32_pure') {
+      tags.push({ text: '纯 V32', cls: 'kpi-tag kpi-tag-ok' });
+    } else if (summary.agent_mode === 'adaptive_fallback') {
+      tags.push({ text: '本地精修', cls: 'kpi-tag' });
+    }
+    if (typeof summary.applied_count === 'number' && summary.applied_count > 0) {
+      tags.push({ text: `微雕 ${summary.applied_count}`, cls: 'kpi-tag kpi-tag-accent' });
+    }
+    if (typeof summary.leaks_filled === 'number' && summary.leaks_filled > 0) {
+      tags.push({ text: `补漏 ${summary.leaks_filled}`, cls: 'kpi-tag kpi-tag-accent' });
+    }
+    if (!tags.length) {
+      container.classList.add('hidden');
+      return;
+    }
+    for (const t of tags) {
+      container.appendChild(el('span', { class: t.cls }, t.text));
+    }
+    container.classList.remove('hidden');
   }
 
   function updateSummary() {
@@ -48,20 +182,22 @@
     const keys = Number(document.getElementById('batchDefaultKeys')?.value || 7);
     const generationMode = document.getElementById('batchDefaultGenMode')?.value || 'v32_agent';
     const style = document.getElementById('batchDefaultStyle')?.value || 'ai_auto';
-    const diffRaw = document.getElementById('batchDefaultDifficulty')?.value;
-    const difficulty = diffRaw === '' || diffRaw === undefined ? 5.5 : Number(diffRaw);
+    const diffRaw = (document.getElementById('batchDefaultDifficulty')?.value || '').trim();
     const drawCount = Number(document.getElementById('batchDefaultDrawCount')?.value || 1);
     const prompt = (document.getElementById('batchDefaultPrompt')?.value || '').trim();
-    return {
+    const payload = {
       keysets: [keys],
       keys,
       generation_mode: generationMode,
       style_preset: style,
-      difficulty: Number.isFinite(difficulty) ? difficulty : 5.5,
       draw_count: Number.isInteger(drawCount) && drawCount >= 1 && drawCount <= 4 ? drawCount : 1,
       director_prompt: prompt,
       timing_confirmed: true,
     };
+    if (diffRaw !== '' && Number.isFinite(Number(diffRaw))) {
+      payload.difficulty = Number(diffRaw);
+    }
+    return payload;
   }
 
   function buildOverridePayload(item) {
@@ -137,6 +273,12 @@
         const offText = item.bpm && item.offset !== undefined ? ` · ${Math.round(Number(item.offset))}ms` : '';
         bpmLabel.textContent = bpmText + offText;
       }
+      const kpiWrap = tr.querySelector('[data-role="kpi-badges"]');
+      if (kpiWrap) {
+        renderKpiBadges(kpiWrap, item.summary);
+      }
+      const isRowActive = item.status === '生成中' || item.status === '重抽中';
+      tr.classList.toggle('row-active', isRowActive);
       const stText = tr.querySelector('[data-role="status-text"]');
       if (stText) {
         stText.className = statusPillClass(item.status || '待处理');
@@ -175,11 +317,18 @@
     }
 
     for (const item of state.items) {
-      const tr = el('tr', { 'data-project-id': item.id });
+      const isRowActive = item.status === '生成中' || item.status === '重抽中';
+      const tr = el('tr', {
+        'data-project-id': item.id,
+        class: isRowActive ? 'row-active' : '',
+      });
 
-      // Title + expandable advanced override (stays open during polling!)
-      const tdTitle = el('td');
+      // Title + KPI inline badges + expandable advanced override (stays open during polling!)
+      const tdTitle = el('td', { class: 'col-title' });
       tdTitle.appendChild(el('strong', { class: 'song-title-cell' }, item.title || item.id));
+      const kpiWrap = el('div', { class: 'kpi-inline-row hidden', 'data-role': 'kpi-badges' });
+      renderKpiBadges(kpiWrap, item.summary);
+      tdTitle.appendChild(kpiWrap);
       const detail = el('details', { class: 'override-detail' });
       detail.appendChild(el('summary', { class: 'hint' }, '专属提示词 / 键数 / BPM'));
       const grid = el('div', { class: 'override-grid' });
@@ -313,18 +462,182 @@
     for (const row of snapshot.items) {
       const target = state.items.find((x) => x.id === row.project);
       if (!target) continue;
-      target.status = row.status === 'done' ? '已完成' : row.status === 'error' ? '失败' : row.status === 'running' ? '生成中' : '排队中';
+      if (row.title && (!target.title || target.title === target.id)) target.title = row.title;
+      target.status = mapStatusLabel(row.status);
       target.message = row.message || row.error || '';
-      const ids = row.result?.candidate_ids || (row.result?.candidate_id ? [row.result.candidate_id] : null);
-      if (ids && ids.length) target.candidateIds = ids;
-      if (row.result?.bpm !== undefined) target.bpm = row.result.bpm;
-      if (row.result?.offset !== undefined) target.offset = row.result.offset;
+      const ids = extractCandidateIds(row);
+      if (ids.length) target.candidateIds = ids;
+      if (row.bpm !== undefined && row.bpm !== null) target.bpm = row.bpm;
+      else if (row.result?.bpm !== undefined) target.bpm = row.result.bpm;
+      if (row.offset !== undefined && row.offset !== null) target.offset = row.offset;
+      else if (row.result?.offset !== undefined) target.offset = row.result.offset;
+      if (row.cached !== undefined) target.cached = Boolean(row.cached);
+      if (row.summary && typeof row.summary === 'object') target.summary = row.summary;
       if (row.status === 'done') target.cached = true;
     }
+    updateProgressBar(snapshot);
     syncRowsInPlace();
   }
 
+  function renderHistorySelect() {
+    const sel = document.getElementById('batchHistorySelect');
+    if (!sel) return;
+    sel.innerHTML = '';
+    sel.appendChild(el('option', { value: '' }, '历史批次…'));
+    for (const job of state.historyBatches) {
+      const opt = el('option', { value: job.id }, formatBatchOptionLabel(job));
+      if (job.id === state.activeBatchId) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+
+  async function refreshHydratedJobInPlace(jobId) {
+    try {
+      const hydrated = await apiJson(`/api/batch/jobs/${encodeURIComponent(jobId)}`);
+      applySnapshot(hydrated);
+      return hydrated;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  async function pollBatchReconnect(jobId) {
+    state.running = true;
+    syncRowsInPlace();
+    const statusText = document.getElementById('batchStatusText');
+    const resumeBtn = document.getElementById('batchResumeBtn');
+    try {
+      const finalJob = await pollJob(jobId, (snapshot) => {
+        applySnapshot(snapshot);
+      });
+      await refreshHydratedJobInPlace(jobId);
+      state.viewingHistory = true;
+      if (finalJob.status === 'done') {
+        if (statusText) statusText.textContent = '批量抽卡全部完成，可点「查看详情」审阅或打包导出';
+        if (resumeBtn) resumeBtn.classList.add('hidden');
+        showToast('批量抽卡全部完成', 'ok');
+      } else {
+        if (statusText) statusText.textContent = `批次未全部完成：${mapStatusLabel(finalJob.status)}`;
+        if (resumeBtn) resumeBtn.classList.remove('hidden');
+      }
+      document.dispatchEvent(new CustomEvent('ml:refresh-status'));
+      await loadBatchHistory({ autoRestore: false });
+    } catch (err) {
+      if (statusText) statusText.textContent = `续接批次失败：${err.message}`;
+    } finally {
+      state.running = false;
+      syncRowsInPlace();
+    }
+  }
+
+  function restoreBatchJob(job, { reconnect = true } = {}) {
+    if (!job || !Array.isArray(job.items)) return;
+    const isActive = job.status === 'running' || job.status === 'queued';
+    state.activeBatchId = job.id;
+    state.viewingHistory = !isActive;
+    try {
+      sessionStorage.setItem(STORAGE_KEY_BATCH_ID, job.id);
+    } catch (_err) {
+      // Ignore storage quota errors.
+    }
+    state.items = job.items.map((row) => ({
+      id: row.project,
+      title: row.title || row.project,
+      artist: row.artist || '',
+      bpm: row.bpm ?? null,
+      offset: row.offset !== undefined && row.offset !== null ? row.offset : undefined,
+      cached: Boolean(row.cached || row.status === 'done'),
+      override: row.override && typeof row.override === 'object' ? { ...row.override } : {},
+      status: mapStatusLabel(row.status),
+      message: row.message || row.error || '',
+      candidateIds: extractCandidateIds(row),
+      summary: row.summary && typeof row.summary === 'object' ? row.summary : null,
+    }));
+
+    const statusText = document.getElementById('batchStatusText');
+    const resumeBtn = document.getElementById('batchResumeBtn');
+    const sel = document.getElementById('batchHistorySelect');
+    if (sel) sel.value = job.id;
+    if (resumeBtn) resumeBtn.classList.toggle('hidden', !job.resume_available);
+    if (statusText) {
+      if (isActive) {
+        statusText.textContent = `已自动续接运行中批次 ${String(job.id).slice(0, 8)}…`;
+      } else {
+        const doneCount = job.counts?.done ?? state.items.filter((x) => x.status === '已完成').length;
+        statusText.textContent = `已恢复历史批次 ${String(job.id).slice(0, 8)}（${doneCount}/${state.items.length} 首已完成）`;
+      }
+    }
+    updateProgressBar(job);
+    renderRows();
+
+    if (reconnect && isActive && !state.running) {
+      pollBatchReconnect(job.id);
+    }
+  }
+
+  async function loadBatchHistory({ autoRestore = false } = {}) {
+    try {
+      const data = await apiJson('/api/batch/jobs?limit=15');
+      const batches = Array.isArray(data?.items) ? data.items : [];
+      state.historyBatches = batches;
+      renderHistorySelect();
+
+      if (autoRestore && state.items.length === 0 && batches.length > 0) {
+        let savedId = '';
+        try {
+          savedId = sessionStorage.getItem(STORAGE_KEY_BATCH_ID) || '';
+        } catch (_err) {
+          savedId = '';
+        }
+        const activeBatch = batches.find((b) => b.status === 'running' || b.status === 'queued');
+        const savedBatch = savedId ? batches.find((b) => b.id === savedId) : null;
+        const chosen = activeBatch || savedBatch || batches[0];
+        if (chosen) {
+          restoreBatchJob(chosen, { reconnect: true });
+        }
+      }
+    } catch (_err) {
+      // History restore is best-effort and must not block the workbench.
+    }
+  }
+
+  function clearBatchList() {
+    if (state.running) {
+      showToast('当前有批次运行中，完成后再新建空白列表', 'info');
+      return;
+    }
+    state.items = [];
+    state.activeBatchId = null;
+    state.viewingHistory = false;
+    try {
+      sessionStorage.removeItem(STORAGE_KEY_BATCH_ID);
+    } catch (_err) {
+      // Ignore storage errors.
+    }
+    const sel = document.getElementById('batchHistorySelect');
+    if (sel) sel.value = '';
+    document.getElementById('batchResumeBtn')?.classList.add('hidden');
+    const statusText = document.getElementById('batchStatusText');
+    if (statusText) statusText.textContent = '尚未导入歌曲';
+    updateProgressBar([]);
+    renderRows();
+  }
+
   async function importBatchFiles(files) {
+    if (state.viewingHistory) {
+      state.items = [];
+      state.activeBatchId = null;
+      state.viewingHistory = false;
+      try {
+        sessionStorage.removeItem(STORAGE_KEY_BATCH_ID);
+      } catch (_err) {
+        // Ignore storage errors.
+      }
+      const sel = document.getElementById('batchHistorySelect');
+      if (sel) sel.value = '';
+      document.getElementById('batchResumeBtn')?.classList.add('hidden');
+      showToast('已开始新批次（历史批次仍可在右上角下拉切换）', 'info');
+    }
     const remaining = 20 - state.items.length;
     if (remaining <= 0) {
       showToast('批量列表已满（上限 20 首）', 'error');
@@ -350,6 +663,7 @@
           status: proj.analysis ? '已就绪' : '待分析',
           message: tempo && tempo.source === 'osz_redline' ? '已提取 .osz 红线' : '',
           candidateIds: [],
+          summary: null,
         });
         added += 1;
       } catch (err) {
@@ -357,12 +671,14 @@
       }
     }
     if (statusText) statusText.textContent = `已导入 ${added} 首，共 ${state.items.length} 首`;
+    updateProgressBar(state.items);
     renderRows();
   }
 
   async function runBatch() {
     if (state.running || !state.items.length) return;
     state.running = true;
+    state.viewingHistory = false;
     syncRowsInPlace();
     const statusText = document.getElementById('batchStatusText');
     const resumeBtn = document.getElementById('batchResumeBtn');
@@ -381,18 +697,27 @@
       };
       const submitted = await apiJson('/api/batch/agent-generate', { method: 'POST', json: payload });
       state.activeBatchId = submitted.id;
+      try {
+        sessionStorage.setItem(STORAGE_KEY_BATCH_ID, submitted.id);
+      } catch (_err) {
+        // Ignore storage errors.
+      }
       if (statusText) statusText.textContent = `批量 Agent 抽卡运行中（批次 ${submitted.id.slice(0, 8)}）…`;
+      updateProgressBar(submitted);
       const finalJob = await pollJob(submitted.id, (snapshot) => {
         applySnapshot(snapshot);
       });
+      await refreshHydratedJobInPlace(submitted.id);
+      state.viewingHistory = true;
       if (finalJob.status === 'done') {
         if (statusText) statusText.textContent = '批量抽卡全部完成，可点「查看详情」审阅或打包导出';
         showToast('批量抽卡全部完成', 'ok');
       } else {
-        if (statusText) statusText.textContent = `批次未全部完成：${finalJob.status}`;
+        if (statusText) statusText.textContent = `批次未全部完成：${mapStatusLabel(finalJob.status)}`;
         if (resumeBtn) resumeBtn.classList.remove('hidden');
       }
       document.dispatchEvent(new CustomEvent('ml:refresh-status'));
+      await loadBatchHistory({ autoRestore: false });
     } catch (err) {
       if (statusText) statusText.textContent = `批量失败：${err.message}`;
       showToast(err.message, 'error');
@@ -427,16 +752,28 @@
           syncRowsInPlace();
         }
       });
-      const row = Array.isArray(finalJob.items) ? finalJob.items[0] : null;
+      let row = Array.isArray(finalJob.items) ? finalJob.items[0] : null;
+      try {
+        const hydrated = await apiJson(`/api/batch/jobs/${encodeURIComponent(submitted.id)}`);
+        if (Array.isArray(hydrated.items) && hydrated.items[0]) {
+          row = hydrated.items[0];
+        }
+      } catch (_err) {
+        // Fallback to poll snapshot row.
+      }
       if (finalJob.status === 'done' && row) {
-        const ids = row.result?.candidate_ids || (row.result?.candidate_id ? [row.result.candidate_id] : []);
+        const ids = extractCandidateIds(row);
         if (ids.length) item.candidateIds = ids;
-        if (row.result?.bpm !== undefined) item.bpm = row.result.bpm;
-        if (row.result?.offset !== undefined) item.offset = row.result.offset;
+        if (row.bpm !== undefined && row.bpm !== null) item.bpm = row.bpm;
+        else if (row.result?.bpm !== undefined) item.bpm = row.result.bpm;
+        if (row.offset !== undefined && row.offset !== null) item.offset = row.offset;
+        else if (row.result?.offset !== undefined) item.offset = row.result.offset;
+        if (row.summary && typeof row.summary === 'object') item.summary = row.summary;
         item.cached = true;
         item.status = '已完成';
         item.message = `已重抽（${ids.length} 版）`;
         document.dispatchEvent(new CustomEvent('ml:refresh-status'));
+        await loadBatchHistory({ autoRestore: false });
         showToast(`${item.title} 已重抽完成`, 'ok');
       } else {
         item.status = '失败';
@@ -456,15 +793,25 @@
   async function resumeBatch() {
     if (!state.activeBatchId || state.running) return;
     state.running = true;
+    state.viewingHistory = false;
     syncRowsInPlace();
     try {
       const submitted = await apiJson(`/api/batch/jobs/${encodeURIComponent(state.activeBatchId)}/resume`, {
         method: 'POST',
         json: {},
       });
+      state.activeBatchId = submitted.id;
+      try {
+        sessionStorage.setItem(STORAGE_KEY_BATCH_ID, submitted.id);
+      } catch (_err) {
+        // Ignore storage errors.
+      }
       await pollJob(submitted.id, (snapshot) => {
         applySnapshot(snapshot);
       });
+      await refreshHydratedJobInPlace(submitted.id);
+      state.viewingHistory = true;
+      await loadBatchHistory({ autoRestore: false });
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -501,8 +848,28 @@
     document.getElementById('batchResumeBtn')?.addEventListener('click', resumeBatch);
     document.getElementById('batchExportZipBtn')?.addEventListener('click', () => exportBatch(false));
     document.getElementById('batchExportPackBtn')?.addEventListener('click', () => exportBatch(true));
+    document.getElementById('batchClearBtn')?.addEventListener('click', clearBatchList);
+    document.getElementById('batchHistorySelect')?.addEventListener('change', async (e) => {
+      const jobId = e.target.value;
+      if (!jobId) {
+        clearBatchList();
+        return;
+      }
+      if (state.running) {
+        showToast('当前批次运行中，完成后再切换历史', 'info');
+        e.target.value = state.activeBatchId || '';
+        return;
+      }
+      try {
+        const job = await apiJson(`/api/batch/jobs/${encodeURIComponent(jobId)}`);
+        restoreBatchJob(job, { reconnect: true });
+      } catch (err) {
+        showToast(`加载历史批次失败：${err.message}`, 'error');
+      }
+    });
     renderRows();
+    loadBatchHistory({ autoRestore: true });
   }
 
-  root.MLBatchUI = { init, getState: () => state };
+  root.MLBatchUI = { init, getState: () => state, loadBatchHistory };
 })(window);

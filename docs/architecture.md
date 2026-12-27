@@ -16,7 +16,8 @@ ManiaLab 3.0 **工单 #06–#17 已全部落地**：
   - **防覆盖时间戳导出**：`export_routes.py` 每次单曲/多难度/批量导出统一生成 `YYYYMMDD-HHMMSS` 时间戳，写入 `Title`/`TitleUnicode`、`.osu` 文件名与 `.osz`/`.zip` 下载名（长标题仅截断前缀保留时间戳）；`static/js/core.js` 的 `downloadBlob` 解析 `Content-Disposition` 保留服务端时间戳文件名。
   - **三种出谱模式**：`v32_agent`（默认）、`v32_pure`（2.0 旗舰直出）、`ab_compare`（单次 GPU 推理同包产出直出 + 精修双难度 A/B 对比）。
   - **离线/无 GPU 回退**：无本地 V32 运行时（如 CI）自动走 `compiler/compiler.py` 动力学编舞器，保障测试快速稳定。
-- **全局缓存 / 5 轨 / UI**：`media_cache.py` 4 层共享缓存、`stem_engine.py`（优先 CUDA `hdemucs_4s`）、`semantic_score.py`（单段 ≤ 16 小节）、`launcher.py` 自动探测本地 `torosu-cli.exe`、高信息密度 Studio 双 Tab UI（轮询不破坏 `<details>`、10 项 KPI、段落 NPS 柱图、导演报告与手术刀保留率）。
+- **全局缓存 / 5 轨 / UI**：`media_cache.py` 4 层共享缓存、`stem_engine.py`（优先 CUDA `hdemucs_4s`）、`semantic_score.py`（单段 ≤ 16 小节）、`launcher.py` 自动探测本地 `torosu-cli.exe`、高信息密度宽屏 Studio 双 Tab UI（`1520px`，轮询不破坏 `<details>`、10 项 KPI 桌面 5×2 网格、段落 NPS 柱图、导演报告与手术刀保留率）。
+- **批量持久化恢复与 KPI 水合（Ticket #19）**：`task_service.py` 持久化 `agent-generation` 批次的多版 `candidate_ids` 与 `bpm`/`offset` 并将其纳入 `_has_batch_results`；`candidate_routes.py` 在 `GET /api/batch/jobs` 及 `/api/batch/jobs/<id>` 经只读 `_hydrate_batch_job` 水合 `counts`、`batch_settings`、项目元信息与每首谱面 KPI 摘要（`keys`/`stars`/`total_notes`/`ln_ratio`/`agent_mode`/`applied_count`/`leaks_filled`/`variant_count`）。前端启动自动拉取历史批次并恢复/续接轮询，支持「历史批次」下拉切换、`sessionStorage` 记忆当前 Tab 与单曲项目，以及批量默认星数留空自动；`LLMConfig.timeout_seconds` 默认升至 `180.0s`。
 
 ## ManiaLab 3.0 目标架构（Ticket #07 – #11 逐步落地）
 

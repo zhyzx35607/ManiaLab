@@ -28,14 +28,18 @@ html, body {
 .hint { color: var(--muted); font-size: 0.85rem; }
 
 .topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.topbar-inner {
+  max-width: 1520px;
+  margin: 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 24px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  padding: 14px 28px;
 }
 .brand { display: flex; align-items: center; gap: 12px; }
 .brand-mark {
@@ -63,12 +67,12 @@ html, body {
 .tabs {
   display: flex;
   gap: 8px;
-  padding: 12px 24px 0;
-  max-width: 1120px;
+  padding: 14px 28px 0;
+  max-width: 1520px;
   margin: 0 auto;
 }
 .tab-btn {
-  padding: 10px 18px;
+  padding: 10px 20px;
   border: 1px solid var(--border);
   border-bottom: none;
   border-radius: 10px 10px 0 0;
@@ -83,9 +87,9 @@ html, body {
 }
 
 .shell {
-  max-width: 1120px;
-  margin: 0 auto 48px;
-  padding: 0 24px;
+  max-width: 1520px;
+  margin: 0 auto 56px;
+  padding: 0 28px;
 }
 .panel-stack { display: flex; flex-direction: column; gap: 16px; }
 .card {
@@ -249,18 +253,69 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 }
 
 .table-wrap { overflow-x: auto; }
-.song-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.song-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 .song-table th, .song-table td {
   text-align: left;
-  padding: 10px 8px;
+  padding: 12px 12px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
 }
-.song-table th { color: var(--muted); font-weight: 600; }
-.song-table .empty-row td { text-align: center; color: var(--muted); padding: 24px; }
-.song-table input[type="number"] { width: 78px; }
+.song-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.song-table .col-title { min-width: 260px; }
+.song-table td:nth-child(2) { min-width: 165px; white-space: nowrap; }
+.song-table td:nth-child(3) { min-width: 132px; }
+.song-table td:nth-child(4) { min-width: 96px; }
+.song-table td:nth-child(5) { min-width: 88px; }
+.song-table td:nth-child(6) { min-width: 140px; }
+.song-table td:nth-child(7) { min-width: 230px; }
+.song-table .pill, .song-table .status-chip, .song-table .btn { white-space: nowrap; }
+.song-table .empty-row td { text-align: center; color: var(--muted); padding: 28px; }
+.song-table input[type="number"] { width: 84px; }
+.song-table tbody tr { transition: background-color 0.15s ease; }
+.song-table tbody tr.row-active {
+  background: rgba(76, 154, 255, 0.08);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
 .override-detail { margin-top: 8px; }
-.override-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+.override-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-top: 8px; }
+
+.batch-toolbar { gap: 10px; }
+.batch-history-select { max-width: 340px; min-width: 210px; }
+.batch-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(15, 18, 24, 0.52);
+  border: 1px solid var(--border);
+}
+.batch-progress-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kpi-inline-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.kpi-tag {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.kpi-tag-ok { color: var(--ok); border-color: rgba(52, 199, 123, 0.38); background: rgba(52, 199, 123, 0.08); }
+.kpi-tag-accent { color: var(--accent); border-color: rgba(76, 154, 255, 0.38); background: rgba(76, 154, 255, 0.08); }
 
 .toast {
   padding: 10px 14px;
@@ -423,7 +478,12 @@ body {
 .mini-table th, .mini-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }
 .mini-table th { color: var(--muted); }
 
+@media (min-width: 1200px) {
+  .stats-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+
 @media (max-width: 720px) {
+  .topbar-inner, .tabs, .shell { padding-left: 14px; padding-right: 14px; }
   .sec-bar-row { grid-template-columns: 90px 1fr; }
   .sec-bar-meta { grid-column: 1 / -1; text-align: left; }
 }

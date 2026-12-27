@@ -523,3 +523,91 @@ def test_cpop_v32_conditioning_tiers_cover_golden_pure_v32_and_tourney_release()
 
     mid_rice = resolve_cpop_v32_conditioning(style_preset="rhythm_percussive", target_stars=5.0, bpm=120.0)
     assert mid_rice["v32_hold_note_ratio"] <= 0.20
+
+
+def test_llm_config_default_timeout_is_180s():
+    cfg = LLMConfig(base_url="http://127.0.0.1:8000/v1", model="mock-model")
+    assert cfg.timeout_seconds == 180.0
+
+
+def test_batch_jobs_persists_candidate_ids_and_hydrates_kpis_after_restart(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    app = create_app(repo_root, tmp_path)
+    client = app.test_client()
+    token = app.config["TOKEN"]
+    headers = {"X-ManiaLab-Token": token}
+
+    osz_1 = _make_rhythmic_osz(tmp_path / "persist-1.osz", bpm=148.0, duration_s=5.0, title="Persist One")
+    osz_2 = _make_rhythmic_osz(tmp_path / "persist-2.osz", bpm=92.0, duration_s=5.0, title="Persist Two")
+    p1 = client.post(
+        "/api/import",
+        data={"files": (io.BytesIO(osz_1), "persist-1.osz")},
+        content_type="multipart/form-data",
+        headers=headers,
+    ).get_json()["id"]
+    p2 = client.post(
+        "/api/import",
+        data={"files": (io.BytesIO(osz_2), "persist-2.osz")},
+        content_type="multipart/form-data",
+        headers=headers,
+    ).get_json()["id"]
+
+    batch = client.post(
+        "/api/batch/agent-generate",
+        json={
+            "projects": [p1, p2],
+            "keysets": [7],
+            "style_preset": "ai_auto",
+            "draw_count": 1,
+            "per_project_overrides": {
+                p1: {"draw_count": 2, "style_preset": "rhythm_percussive"},
+            },
+        },
+        headers=headers,
+    )
+    assert batch.status_code == 200
+    batch_id = batch.get_json()["id"]
+    snap = _wait_job(client, token, batch_id, timeout=30.0)
+    assert snap["status"] == "done", snap
+    orig_ids = {
+        row["project"]: row["result"]["candidate_ids"]
+        for row in snap["items"]
+    }
+    assert len(orig_ids[p1]) == 2
+    assert len(orig_ids[p2]) == 1
+
+    # Simulate a full server restart reading only from disk.
+    app.extensions["task_service"].shutdown()
+
+    app2 = create_app(repo_root, tmp_path)
+    try:
+        client2 = app2.test_client()
+        listing = client2.get("/api/batch/jobs?limit=15")
+        assert listing.status_code == 200
+        jobs = listing.get_json()["items"]
+        assert any(j["id"] == batch_id for j in jobs)
+
+        detail_resp = client2.get(f"/api/batch/jobs/{batch_id}")
+        assert detail_resp.status_code == 200
+        detail = detail_resp.get_json()
+        assert detail["view_results_available"] is True
+        assert detail["counts"]["total"] == 2
+        assert detail["counts"]["done"] == 2
+
+        by_proj = {row["project"]: row for row in detail["items"]}
+        assert by_proj[p1]["candidate_ids"] == orig_ids[p1]
+        assert by_proj[p2]["candidate_ids"] == orig_ids[p2]
+        assert by_proj[p1]["bpm"] == pytest.approx(148.0, abs=0.5)
+        assert by_proj[p1]["cached"] is True
+        assert by_proj[p1]["override"].get("draw_count") == 2
+        assert by_proj[p1]["override"].get("style_preset") == "rhythm_percussive"
+
+        s1 = by_proj[p1]["summary"]
+        assert s1["keys"] == 7
+        assert isinstance(s1["stars"], (int, float))
+        assert s1["total_notes"] > 0
+        assert 0.0 <= s1["ln_ratio"] <= 1.0
+        assert s1["agent_mode"] == "adaptive_fallback"
+        assert s1["variant_count"] == 2
+    finally:
+        app2.extensions["task_service"].shutdown()

@@ -10,6 +10,7 @@ test.describe('ManiaLab 3.0 heterogeneous batch gacha workflow', () => {
 
     await page.goto('/', { waitUntil: 'networkidle' });
     await page.click('#tabBtnBatch');
+    await expect(page.locator('#batchDefaultDifficulty')).toHaveValue('');
     await page.setInputFiles('#batchFileInput', [fastPath, slowPath]);
 
     const rows = page.locator('#batchSongRows tr[data-project-id]');
@@ -30,16 +31,42 @@ test.describe('ManiaLab 3.0 heterogeneous batch gacha workflow', () => {
     await expect(firstRow).toContainText('已完成');
     await expect(firstRow).toContainText('已缓存');
     await expect(firstRow.locator('[data-role="bpm-label"]')).toContainText('185.0 BPM');
+    await expect(firstRow.locator('.kpi-tag').first()).toBeVisible();
     await expect(page.locator('#batchExportZipBtn')).toBeEnabled();
     await expect(page.locator('#batchExportPackBtn')).toBeEnabled();
+
+    const batchId = await page.locator('#batchHistorySelect').inputValue();
+    expect(batchId).toBeTruthy();
 
     await firstRow.getByRole('button', { name: '再抽一版' }).click();
     await expect(firstRow).toContainText('已重抽', { timeout: 25000 });
 
-    // Jump to Single Tab detailed view via「查看详情」
-    await firstRow.getByRole('button', { name: '查看详情' }).click();
+    // Full page reload must stay on Batch tab and automatically restore completed batch + KPIs + downloads.
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.locator('#tabBatch')).toBeVisible();
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText('已完成');
+    await expect(rows.nth(0).locator('[data-role="bpm-label"]')).toContainText('185.0 BPM');
+    await expect(rows.nth(0).locator('.kpi-tag').first()).toBeVisible();
+    await expect(rows.nth(0).getByRole('button', { name: '下载 .osz' })).toBeVisible();
+    await expect(page.locator('#batchExportZipBtn')).toBeEnabled();
+    await expect(page.locator('#batchExportPackBtn')).toBeEnabled();
+    await expect(page.locator('#batchHistorySelect option')).not.toHaveCount(1);
+
+    // Clear list to blank, then restore the batch back from history dropdown.
+    await page.click('#batchClearBtn');
+    await expect(page.locator('#batchSongRows .empty-row')).toBeVisible();
+    await page.selectOption('#batchHistorySelect', batchId);
+    await expect(rows).toHaveCount(2);
+
+    // Jump to Single Tab detailed view via「查看详情」and verify reload restores Single view.
+    await rows.nth(0).getByRole('button', { name: '查看详情' }).click();
     await expect(page.locator('#tabSingle')).toBeVisible();
     await expect(page.locator('#singleProvenanceBar')).toBeVisible();
     await expect(page.locator('#singleStatsRow .stat-card').first()).toBeVisible();
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.locator('#tabSingle')).toBeVisible();
+    await expect(page.locator('#singleResultCard')).toBeVisible();
   });
 });

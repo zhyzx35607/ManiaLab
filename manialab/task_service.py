@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -76,10 +77,19 @@ class ProjectTasks:
             attempt_items = [dict(item) for item in snapshot["items"]]
             for item in attempt_items:
                 result = item.get("result")
-                if (not isinstance(item.get("candidate_id"), str)
-                        and isinstance(result, dict)
-                        and isinstance(result.get("candidate_id"), str)):
-                    item["candidate_id"] = result["candidate_id"]
+                raw_ids = item.get("candidate_ids")
+                if not (isinstance(raw_ids, list) and any(isinstance(v, str) and v for v in raw_ids)):
+                    raw_ids = result.get("candidate_ids") if isinstance(result, dict) else None
+                cids = [v for v in raw_ids if isinstance(v, str) and v] if isinstance(raw_ids, list) else []
+                single_cid = item.get("candidate_id")
+                if not isinstance(single_cid, str) or not single_cid:
+                    single_cid = result.get("candidate_id") if isinstance(result, dict) else None
+                if not cids and isinstance(single_cid, str) and single_cid:
+                    cids = [single_cid]
+                if cids:
+                    item["candidate_ids"] = cids
+                    if not isinstance(item.get("candidate_id"), str) or not item.get("candidate_id"):
+                        item["candidate_id"] = cids[0]
             snapshot["attempt_items"] = attempt_items
             merged = {}
             for item in lineage_items:
@@ -100,20 +110,26 @@ class ProjectTasks:
     def _has_batch_results(job):
         spec = job.get("_resume_spec")
         if not isinstance(spec, dict) or spec.get("kind") not in (
-                "generation", "v32-generation"):
+                "generation", "v32-generation", "agent-generation"):
             return False
         sources = list(spec.get("lineage_items", []))
         sources.extend(job.get("items", []))
-        return any(
-            isinstance(item, dict)
-            and item.get("status") == "done"
-            and (
-                isinstance(item.get("candidate_id"), str)
-                or isinstance(item.get("result"), dict)
-                and isinstance(item["result"].get("candidate_id"), str)
-            )
-            for item in sources
-        )
+        for item in sources:
+            if not isinstance(item, dict) or item.get("status") != "done":
+                continue
+            if isinstance(item.get("candidate_id"), str) and item.get("candidate_id"):
+                return True
+            cids = item.get("candidate_ids")
+            if isinstance(cids, list) and any(isinstance(v, str) and v for v in cids):
+                return True
+            result = item.get("result")
+            if isinstance(result, dict):
+                if isinstance(result.get("candidate_id"), str) and result.get("candidate_id"):
+                    return True
+                rcids = result.get("candidate_ids")
+                if isinstance(rcids, list) and any(isinstance(v, str) and v for v in rcids):
+                    return True
+        return False
 
     def _batch_job_path(self, job_id):
         if not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{20}", job_id):
@@ -131,8 +147,19 @@ class ProjectTasks:
         snapshot.pop("resume_chain", None)
         for item in snapshot.get("items", []):
             result = item.pop("result", None)
-            if isinstance(result, dict) and isinstance(result.get("candidate_id"), str):
-                item["candidate_id"] = result["candidate_id"]
+            if isinstance(result, dict):
+                raw_ids = result.get("candidate_ids")
+                cids = [v for v in raw_ids if isinstance(v, str) and v] if isinstance(raw_ids, list) else []
+                single_cid = result.get("candidate_id")
+                if not cids and isinstance(single_cid, str) and single_cid:
+                    cids = [single_cid]
+                if cids:
+                    item["candidate_ids"] = cids
+                    item["candidate_id"] = cids[0]
+                for num_key in ("bpm", "offset"):
+                    val = result.get(num_key)
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+                        item[num_key] = val
         record = {
             "schema_version": 1,
             "job": snapshot,

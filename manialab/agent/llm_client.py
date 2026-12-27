@@ -33,7 +33,7 @@ class LLMConfig:
     model: str
     api_key: str = ""
     provider_preset: str = "custom"
-    timeout_seconds: float = 120.0
+    timeout_seconds: float = 180.0
 
     @property
     def is_local(self) -> bool:

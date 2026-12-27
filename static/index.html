@@ -12,19 +12,21 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark" aria-hidden="true">ML</div>
-      <div>
-        <h1>ManiaLab 3.0</h1>
-        <p class="brand-sub">音游 LN 谱面生成 Agent · 6–10K</p>
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">ML</div>
+        <div>
+          <h1>ManiaLab 3.0</h1>
+          <p class="brand-sub">音游 LN 谱面生成 Agent · 6–10K</p>
+        </div>
       </div>
-    </div>
-    <div class="topbar-status" aria-live="polite">
-      <span id="statusV32" class="pill pill-muted">V32 检测中</span>
-      <span id="statusTorosu" class="pill pill-muted">Torosu 检测中</span>
-      <span id="statusStem" class="pill pill-muted">分轨 BS-Roformer-SW</span>
-      <span id="statusCache" class="pill pill-muted">已缓存 0 首</span>
-      <button id="openSettingsBtn" type="button" class="btn btn-ghost">设置</button>
+      <div class="topbar-status" aria-live="polite">
+        <span id="statusV32" class="pill pill-muted">V32 检测中</span>
+        <span id="statusTorosu" class="pill pill-muted">Torosu 检测中</span>
+        <span id="statusStem" class="pill pill-muted">分轨 BS-Roformer-SW</span>
+        <span id="statusCache" class="pill pill-muted">已缓存 0 首</span>
+        <button id="openSettingsBtn" type="button" class="btn btn-ghost">设置</button>
+      </div>
     </div>
   </header>
 
@@ -247,8 +249,8 @@
             </select>
           </div>
           <div class="field">
-            <label for="batchDefaultDifficulty">默认星数</label>
-            <input id="batchDefaultDifficulty" type="number" min="0" max="15" step="0.1" value="5.5">
+            <label for="batchDefaultDifficulty">默认星数（留空自动）</label>
+            <input id="batchDefaultDifficulty" type="number" min="0" max="15" step="0.1" placeholder="留空 = 听歌自动，或填 2–10★">
           </div>
           <div class="field">
             <label for="batchDefaultDrawCount">默认每首版数</label>
@@ -268,7 +270,13 @@
 
       <div class="card">
         <div class="card-head">
-          <h2>歌曲列表与单曲覆盖</h2>
+          <div class="inline-row batch-toolbar">
+            <h2>歌曲列表与单曲覆盖</h2>
+            <select id="batchHistorySelect" class="select-sm batch-history-select" aria-label="切换历史批次">
+              <option value="">历史批次…</option>
+            </select>
+            <button id="batchClearBtn" type="button" class="btn btn-ghost btn-xs">新建空白列表</button>
+          </div>
           <div class="result-actions">
             <button id="batchRunBtn" type="button" class="btn btn-primary" disabled>开始批量抽卡</button>
             <button id="batchResumeBtn" type="button" class="btn btn-ghost hidden">续跑未完成</button>
@@ -276,7 +284,15 @@
             <button id="batchExportPackBtn" type="button" class="btn btn-ghost" disabled>导出合并总包 .osz</button>
           </div>
         </div>
-        <div id="batchStatusText" class="hint">尚未导入歌曲</div>
+        <div id="batchProgressSection" class="batch-progress-box">
+          <div class="batch-progress-head">
+            <span id="batchStatusText" class="hint">尚未导入歌曲</span>
+            <span id="batchProgressCounts" class="mono-num hint"></span>
+          </div>
+          <div id="batchProgressWrap" class="progress-wrap hidden">
+            <div id="batchProgressBar" class="progress-bar"></div>
+          </div>
+        </div>
         <div class="table-wrap">
           <table id="batchSongTable" class="song-table">
             <thead>

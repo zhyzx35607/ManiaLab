@@ -13,14 +13,22 @@
     clearApiKeyPending: false,
   };
 
+  const STORAGE_KEY_TAB = 'ml_active_tab';
+  const STORAGE_KEY_PROJECT_ID = 'ml_active_project_id';
+
   function setActiveTab(tab) {
-    const isSingle = tab === 'single';
+    const isSingle = tab !== 'batch';
     document.getElementById('tabBtnSingle')?.classList.toggle('active', isSingle);
     document.getElementById('tabBtnSingle')?.setAttribute('aria-selected', String(isSingle));
     document.getElementById('tabBtnBatch')?.classList.toggle('active', !isSingle);
     document.getElementById('tabBtnBatch')?.setAttribute('aria-selected', String(!isSingle));
     document.getElementById('tabSingle')?.classList.toggle('hidden', !isSingle);
     document.getElementById('tabBatch')?.classList.toggle('hidden', isSingle);
+    try {
+      sessionStorage.setItem(STORAGE_KEY_TAB, isSingle ? 'single' : 'batch');
+    } catch (_err) {
+      // Ignore storage errors.
+    }
   }
 
   async function refreshStatus() {
@@ -87,6 +95,15 @@
 
   function renderProject(project) {
     state.project = project;
+    if (project?.id) {
+      try {
+        sessionStorage.setItem(STORAGE_KEY_PROJECT_ID, project.id);
+      } catch (_err) {
+        // Ignore storage errors.
+      }
+      const recent = document.getElementById('recentProjects');
+      if (recent) recent.value = project.id;
+    }
     const bar = document.getElementById('singleSongBar');
     const titleEl = document.getElementById('singleSongTitle');
     const artistEl = document.getElementById('singleSongArtist');
@@ -827,6 +844,32 @@
     };
     root.MLBatchUI?.init();
     refreshStatus();
+
+    let savedTab = 'single';
+    let savedProjectId = '';
+    try {
+      savedTab = sessionStorage.getItem(STORAGE_KEY_TAB) || 'single';
+      savedProjectId = sessionStorage.getItem(STORAGE_KEY_PROJECT_ID) || '';
+    } catch (_err) {
+      savedTab = 'single';
+      savedProjectId = '';
+    }
+    if (savedTab === 'batch') {
+      setActiveTab('batch');
+    }
+    if (savedProjectId) {
+      apiJson(`/api/projects/${encodeURIComponent(savedProjectId)}`)
+        .then((proj) => {
+          if (!state.project) renderProject(proj);
+        })
+        .catch(() => {
+          try {
+            sessionStorage.removeItem(STORAGE_KEY_PROJECT_ID);
+          } catch (_err) {
+            // Ignore storage errors.
+          }
+        });
+    }
   }
 
   document.addEventListener('DOMContentLoaded', init);
