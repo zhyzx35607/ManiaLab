@@ -39,6 +39,7 @@ from ..presets import DEFAULT_PRESET, canonical_preset_id
 from ..semantic_score import analyze_or_load_music_score
 from ..settings_routes import preferred_stem_engine
 from ..stem_engine import TARGET_SR
+from ..timing_fitting import refine_bpm_phase_lock
 from ..v32_descriptors import KEY_STYLE_DESCRIPTORS
 from .analyst import analyze_song_concept
 from .choreographer import choreograph_blueprint
@@ -213,6 +214,25 @@ def _run_flagship_v32_path(
     t_start: float,
 ) -> dict:
     """Execute full-strength 2.0 V32 flagship base + optional surgical Agent polish."""
+    # Fine-BPM phase-lock refinement using separated drum stem when timing is auto-detected.
+    if stems and tempo.get("source") == "auto":
+        try:
+            lock = refine_bpm_phase_lock(
+                stems,
+                int(stem_manifest.get("sample_rate") or TARGET_SR),
+                coarse_bpm=float(tempo["bpm"]),
+                coarse_offset=float(tempo["offset"]),
+            )
+            if lock.get("refined"):
+                tempo["bpm"] = lock["bpm"]
+                tempo["offset"] = lock["offset"]
+                tempo["phase_lock"] = lock
+                if isinstance(state.get("analysis"), dict) and isinstance(state["analysis"].get("tempo"), dict):
+                    state["analysis"]["tempo"]["bpm"] = lock["bpm"]
+                    state["analysis"]["tempo"]["offset"] = lock["offset"]
+                    state["analysis"]["tempo"]["phase_lock"] = lock
+        except Exception:
+            pass
     target_diff = float(difficulty) if difficulty is not None else None
     cpop_cond = resolve_cpop_v32_conditioning(
         style_preset=style_id,

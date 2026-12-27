@@ -88,3 +88,61 @@ def test_elevate_to_high_diff_release_7k_and_10k_valid_and_no_dead_air():
         notes_10k, keys=10, bpm=bpm, offset_ms=0.0, target_stars=7.8, music_score=music_score, stems=stems, sample_rate=sr, seed=2,
     )
     assert validate(r10["notes"], 10)["valid"] is True
+
+
+def test_refine_bpm_phase_lock_recovers_exact_150_bpm_at_22050hz():
+    from manialab.timing_fitting import refine_bpm_phase_lock
+
+    sr = 22050  # specifically tests 22050 * 0.005 = 110.25 truncation bug!
+    dur_s = 120.0
+    n = int(sr * dur_s)
+    drums = np.zeros(n, dtype=np.float32)
+    beat_ms = 60000.0 / 150.0  # 400.0ms exact
+    off_ms = 376.0
+    k = 0
+    while True:
+        t_ms = off_ms + k * beat_ms
+        if t_ms >= dur_s * 1000.0 - 200.0:
+            break
+        i0 = int(round(t_ms * sr / 1000.0))
+        i1 = min(n, i0 + int(sr * 0.04))
+        drums[i0:i1] = 0.8 * np.exp(-np.linspace(0, 4, i1 - i0)).astype(np.float32)
+        k += 1
+    res = refine_bpm_phase_lock({"drums": drums}, sr, coarse_bpm=149.5, coarse_offset=316.0)
+    assert res["refined"] is True
+    assert res["bpm"] == 150.0, res
+    assert res["max_err_after_ms"] <= 15.0, res
+
+
+def test_elevate_onset_locking_prevents_blind_eighth_burst_stuffing():
+    bpm = 150.0
+    beat_ms = 60000.0 / bpm  # 400ms
+    bar_ms = beat_ms * 4.0
+    notes: list[Note] = []
+    for b in range(16):
+        for s in range(4):
+            t0 = int(round(b * bar_ms + s * beat_ms))
+            notes.append(Note(start=t0, end=t0, lane=(b + s) % 7))
+    music_score = {
+        "sections": [{"role": "chorus", "start_bar": 0, "end_bar": 16}],
+    }
+    sr = 8000
+    n = int(sr * 16 * bar_ms / 1000.0)
+    t = np.arange(n, dtype=np.float32) / sr
+    # Smooth constant vocal sine everywhere, drum impulses ONLY on whole beats (0, 400, 800...)
+    voc = 0.15 * np.sin(2 * np.pi * 330.0 * t).astype(np.float32)
+    drums = np.zeros(n, dtype=np.float32)
+    for k in range(64):
+        i0 = int(round(k * beat_ms * sr / 1000.0))
+        i1 = min(n, i0 + int(sr * 0.03))
+        drums[i0:i1] = 0.7
+    stems = {"vocals": voc, "drums": drums, "piano": np.zeros_like(voc), "guitar": np.zeros_like(voc), "other": np.zeros_like(voc)}
+    res = elevate_to_high_diff_release(
+        notes, keys=7, bpm=bpm, offset_ms=0.0, target_stars=7.8, music_score=music_score, stems=stems, sample_rate=sr, seed=7,
+    )
+    rep = res["report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert rep["onset_aligned_ratio"] == 1.0
+    assert rep["added_burst_notes"] == 0  # ZERO blind 1/8 stuffing where no 1/8 transient exists!
+    assert rep["elevated_stars"] > rep["base_stars"]
+

@@ -10,6 +10,7 @@ from .audio_io import decode
 from .audio_analysis import rhythmic_evidence
 from .audio_cache import sha256_file
 from .audio_config import SR
+from .timing_fitting import refine_bpm_phase_lock
 
 
 def analyze_fast_timing(path, work, progress=lambda _percent, _message: None,
@@ -54,6 +55,16 @@ def analyze_fast_timing(path, work, progress=lambda _percent, _message: None,
         tempo.update(detected_tempo)
     tempo["division"] = tempo.get("division") or 4
     tempo["stable"] = bool(tempo.get("stable", False))
+    try:
+        lock = refine_bpm_phase_lock(
+            samples, SR, coarse_bpm=float(tempo["bpm"]), coarse_offset=float(tempo["offset"]),
+        )
+        if lock.get("refined"):
+            tempo["bpm"] = lock["bpm"]
+            tempo["offset"] = lock["offset"]
+            tempo["phase_lock"] = lock
+    except Exception:
+        pass
 
     progress(80, "整理波形与拍线")
     chunk_count = min(2400, len(samples))

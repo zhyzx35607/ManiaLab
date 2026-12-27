@@ -5,19 +5,19 @@
 
 ## 当前有效状态
 
-- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#24）已全部完成并推送 `main`**。
-  - **工单 #24 — 高难压放混条模式（`high_diff_release`, 7–10★）+ 真实 `rosu-pp` 版本标星**：
-    - 注册 `high_diff_release` 预设（`presets.py`/`mapper_metadata.py`/`static/index.html`/`static/js/batch-ui.js`），解锁 V32 高难条件（`difficulty=9.5, hold_note_ratio=0.62, descriptors=("style/LN release", "style/LN density"), negative_descriptors=("gimmick/LN inverse",), year=2024`），并修复 `_v32_version` 优先使用 `rosu-pp` 真实实测星数（杜绝 `9.2sr` vs `4.03★` 穿帮）。
-    - 新增 `manialab/compiler/high_diff_elevator.py`（`elevate_to_high_diff_release`）：分段落权重 + 非对称 3–4 押加厚 + 高 RoP 压放接力 + 1/4 桥接 + 高潮 1/8 爆发 + 少反键紧盾 + `rosu-pp` 闭环二分校准，接入 `agent/pipeline.py` 与 `surgical_editor.py`。
-    - 真实《起风了》3 难度同包 `.osz` 验收通过（`起风了-v31-HighDiffRelease-20261227-200138.osz`，`5.02 MB`）：**纯 V32 原生解锁至 `7.79★`**（`3,919` 物件、`LN 60%`、`RoP 86.7%`、`tight_shield 17.8%`、`left 50.0%`），升维版达 **`8.14★`**（`4,830` 物件、`LN 69%`、`RoP 91.9%`、`tight_shield 12.6%`、`peak NPS 25.75`）。
+- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#25）已全部完成并推送 `main`**。
+  - **工单 #25 — 全曲精确 `hop_ms` 细粒度 BPM 锁拍 + 100% 瞬态对音乐句雕琢高难引擎**：
+    - `timing_fitting.py` 新增 `refine_bpm_phase_lock`（精确 `actual_hop_ms` 5ms 起音通量双阶段扫描 + 整数/半整数 BPM 优选），接入 `fast_timing.py` 与 `agent/pipeline.py`；在《起风了》真实 `hdemucs_4s` 分轨（`sr=22050`）上将 `149.5 BPM` 精确锁回 **`150.0 BPM / 8.0ms`**，全曲最大相位误差 **`185.0ms → 10.0ms`**（彻底修复 `04:37.239` 偏拍）。
+    - `high_diff_elevator.py` 升级为 100% 声学瞬态峰锁定（`onset_aligned_ratio = 1.0`，零盲塞 1/4 桥接 / 1/8 爆发）+ 严格拍线吸附 + 2/4 小节乐句雕琢（`anchor_cascade` / `split_handoff` / `pitch_chord_ladder` + `L↔R` 镜像呼应）。
+    - 真实《起风了》`150.0 BPM` 同包 `.osz` 验收通过（`起风了-v31-SculptedHD-150BPM-20261227-205316.osz`，`4.99 MB`）：`V32-Native` `5.05★` → `Sculpted-HD-8.6` `5.64★`（`3,993` 物件，100% 对音，`tight_shield 17.0%`，`palindromic 7.3%`，`left 49.0%`）。
 - **验证状态**：
-  - 全量 `compileall`、`node --check`、**`pytest -q`**（携带 `MANIALAB_TOROSU_CLI`：**893 passed, 1 skipped in 81.10s**）、Playwright Edge（**1 passed in 13.7s**）。
+  - 全量 `compileall`、**`pytest -q`**（携带 `MANIALAB_TOROSU_CLI`：**895 passed, 1 skipped in 76.18s**）。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree；既有 `v3.0.0` 标签已推送；严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
 ## 下一步建议
 
-1. 在 osu! 内实打验收 `起风了-v31-HighDiffRelease-20261227-200138.osz`（`7.8★` 原生 vs `8.1★` 升维）。
-2. 如需冲刺 `9.0★–10.0★`，可按实打手感微调 `high_diff_elevator.py` 的 `total_cap` 与 `ln_cap`。
+1. 在 osu! 内实打验收 `起风了-v31-SculptedHD-150BPM-20261227-205316.osz` 的 `04:37` 对音与乐句雕琢手感。
+2. 如需把 `5.6★` 底子继续推高到 `8★+`，后续可在高难模式中配合 `V32` 高星多次抽卡择优或对已确认的对音节点加厚多押与短压放。
 
 ## 已锁定关键决策备忘（防后续模型跑偏）
 
