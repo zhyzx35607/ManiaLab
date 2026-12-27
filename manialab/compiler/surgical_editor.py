@@ -147,17 +147,20 @@ def detect_unmapped_onsets(
             if not isinstance(ev, dict):
                 continue
             actor = str(ev.get("actor") or "")
-            if actor not in ("piano", "guitar"):
+            if actor not in ("vocals", "piano", "guitar"):
                 continue
-            strength = float(ev.get("strength") or 0.0)
-            if strength < 0.45:
+            strength = float(ev.get("strength") if ev.get("strength") is not None else ev.get("energy") or 0.0)
+            min_thr = 0.28 if actor == "vocals" else 0.45
+            if strength < min_thr:
                 continue
             s_ms = float(ev.get("time_ms") or ev.get("start_ms") or 0.0)
+            e_ms = float(ev.get("end_ms") or s_ms)
+            dur_beats = max(0.0, (e_ms - s_ms) / beat_ms) if actor == "vocals" else 0.0
             raw_cands.append({
                 "start_ms": s_ms,
                 "actor": actor,
                 "energy": strength,
-                "suggested_duration_beats": 0.0,
+                "suggested_duration_beats": round(min(2.0, dur_beats), 2) if dur_beats >= 0.4 else 0.0,
             })
 
     # Prioritize vocals then highest energy before deduplicating snapped slots.
@@ -798,6 +801,105 @@ def _apply_bar_sculpt(
     return None, f"unknown_sculpt:{kind}"
 
 
+def _apply_delete_notes(
+    notes: list[Note],
+    deletions: list[dict],
+    *,
+    keys: int,
+    base_total: int,
+) -> tuple[list[Note], int, list[int]]:
+    if not deletions:
+        return notes, 0, []
+    cap = max(8, int(base_total * 0.08))
+    targets: list[tuple[float, int]] = []
+    for item in deletions[:cap]:
+        if not isinstance(item, dict):
+            continue
+        raw_t = item.get("time_ms")
+        lane = item.get("lane")
+        if raw_t is None or type(lane) is not int or not (0 <= lane < keys):
+            continue
+        try:
+            t_val = float(raw_t)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(t_val) and t_val >= 0:
+            targets.append((t_val, lane))
+    if not targets:
+        return notes, 0, []
+
+    used = set()
+    kept: list[Note] = []
+    removed_ts: list[int] = []
+    for n in notes:
+        hit = next(
+            (i for i, (t_val, l) in enumerate(targets) if i not in used and n.lane == l and abs(n.start - t_val) <= 25.0),
+            None,
+        )
+        if hit is not None:
+            used.add(hit)
+            removed_ts.append(int(n.start))
+            continue
+        kept.append(n)
+    return kept, len(removed_ts), removed_ts
+
+
+def _apply_trim_tails(
+    notes: list[Note],
+    trims: list[dict],
+    *,
+    keys: int,
+    bpm: float,
+    offset_ms: float,
+    division: int,
+    musical_grid: bool,
+) -> tuple[list[Note], int, list[int]]:
+    if not trims:
+        return notes, 0, []
+    beat_ms = 60000.0 / max(10.0, float(bpm))
+    grid_ms = beat_ms / max(1, int(division))
+    specs: list[tuple[float, int, float]] = []
+    for item in trims[:24]:
+        if not isinstance(item, dict):
+            continue
+        raw_s = item.get("start_ms")
+        raw_e = item.get("new_end_ms")
+        lane = item.get("lane")
+        if raw_s is None or raw_e is None or type(lane) is not int or not (0 <= lane < keys):
+            continue
+        try:
+            s_val, e_val = float(raw_s), float(raw_e)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(s_val) and math.isfinite(e_val) and s_val >= 0 and e_val >= s_val:
+            specs.append((s_val, lane, e_val))
+    if not specs:
+        return notes, 0, []
+
+    out: list[Note] = []
+    used = set()
+    changed_ts: list[int] = []
+    for n in notes:
+        if n.end <= n.start:
+            out.append(n)
+            continue
+        hit = next(
+            (i for i, (sv, l, ev) in enumerate(specs) if i not in used and n.lane == l and abs(n.start - sv) <= 25.0 and ev < n.end - 15),
+            None,
+        )
+        if hit is not None:
+            used.add(hit)
+            _, _, ev = specs[hit]
+            snapped = int(round(_snap_floor_endpoint(ev, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)))
+            new_end = int(n.start) if snapped < n.start + 60 else min(int(n.end), snapped)
+            if new_end < n.end:
+                changed_ts.append(new_end)
+                out.append(Note(start=n.start, end=new_end, lane=n.lane, strength=n.strength, source="surgical_trim_tail", id=n.id, raw="", voice=n.voice))
+                continue
+        out.append(n)
+    return out, len(changed_ts), changed_ts
+
+
 def _apply_beat_overrides(
     notes: list[Note],
     overrides: list[dict],
@@ -978,6 +1080,23 @@ def apply_surgical_edits(
         )
         ts = offset_ms + int(link["target_start_bar"]) * bar_ms if "target_start_bar" in link and isinstance(link.get("target_start_bar"), (int, float)) else None
         _try_commit("motif_link", label, proposed, err, timestamp_ms=ts)
+
+    # 1b. Surgical deletions (capped) & LN tail trims
+    raw_dels = plan.get("delete_notes") or []
+    if isinstance(raw_dels, list) and raw_dels:
+        proposed, del_cnt, del_ts = _apply_delete_notes(current, raw_dels, keys=keys, base_total=len(clean_base))
+        if del_cnt > 0:
+            if _try_commit("delete_notes", f"删除冗余/静音音符 {del_cnt} 个", proposed, timestamp_ms=del_ts[0]):
+                edit_timestamps_ms.extend(del_ts)
+
+    raw_trims = plan.get("trim_tails") or []
+    if isinstance(raw_trims, list) and raw_trims:
+        proposed, trim_cnt, trim_ts = _apply_trim_tails(
+            current, raw_trims, keys=keys, bpm=bpm, offset_ms=offset_ms, division=division, musical_grid=musical_grid,
+        )
+        if trim_cnt > 0:
+            if _try_commit("trim_tails", f"收短拖尾长条 {trim_cnt} 根", proposed, timestamp_ms=trim_ts[0]):
+                edit_timestamps_ms.extend(trim_ts)
 
     # 2. Acoustic-radar LLM leak fills (grouped by 4 so one spike never discards others)
     leaks_filled_count = 0

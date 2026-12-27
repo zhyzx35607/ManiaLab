@@ -205,6 +205,18 @@
           cls: 'pill pill-accent',
         });
       }
+      if (rep.acoustic_audit?.fixes) {
+        const fx = rep.acoustic_audit.fixes;
+        const parts = [];
+        if (fx.removed_dead_air > 0 || fx.trimmed_dead_air_tails > 0) {
+          parts.push(`清静音尾音 ${fx.removed_dead_air || 0} / 收拖尾 ${fx.trimmed_dead_air_tails || 0}`);
+        }
+        if (fx.repaired_seams > 0) parts.push(`修切片缝 ${fx.repaired_seams}`);
+        if (fx.filled_entries > 0) parts.push(`补句首字头 ${fx.filled_entries}`);
+        if (parts.length) {
+          chips.push({ label: `声学边界修补：${parts.join(' · ')}`, cls: 'pill pill-ok' });
+        }
+      }
       if (rep.surgical_report) {
         const sr = rep.surgical_report;
         const leakStr = sr.leaks_filled_count > 0 ? ` · 补漏音 ${sr.leaks_filled_count} 处` : '';

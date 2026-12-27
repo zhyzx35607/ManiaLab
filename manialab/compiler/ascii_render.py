@@ -23,6 +23,8 @@ def render_bars_ascii(
     start_bar: int = 0,
     end_bar: int = 4,
     division: int = 4,
+    stem_energy_map: dict[tuple[int, int], dict[str, int]] | None = None,
+    audit_markers: dict[tuple[int, int], str] | None = None,
 ) -> str:
     """Render bars [start_bar, end_bar) as a readable top-to-down column grid."""
     beat_ms = 60000.0 / max(10.0, float(bpm))
@@ -33,9 +35,21 @@ def render_bars_ascii(
     win_end = offset_ms + end_bar * meter * beat_ms
     relevant = [n for n in notes if n.end >= win_start - step_ms and n.start < win_end + step_ms]
 
+    show_keys: list[str] = []
+    if stem_energy_map:
+        for ch in ("v", "d", "p", "g"):
+            if ch in ("v", "d") or any(
+                int((stem_energy_map.get((b, s)) or {}).get(ch, 0)) > 0
+                for b in range(start_bar, end_bar)
+                for s in range(bar_steps)
+            ):
+                if any(ch in (stem_energy_map.get((b, s)) or {}) for b in range(start_bar, end_bar) for s in range(bar_steps)):
+                    show_keys.append(ch)
+
     header_cols = " ".join(str(i + 1) if i + 1 < 10 else "0" for i in range(keys))
+    energy_hint = " | Stem 0-9: " + " ".join(k.upper() for k in show_keys) if show_keys else ""
     lines = [
-        f"Time flows TOP -> DOWN | {keys}K | BPM {bpm:.1f} | 1/{division} beat grid",
+        f"Time flows TOP -> DOWN | {keys}K | BPM {bpm:.1f} | 1/{division} beat grid{energy_hint}",
         f"Legend: o=Tap  H=LN head  |=Hold  ^=LN tail  .=Empty",
         f"         {header_cols}",
     ]
@@ -70,7 +84,13 @@ def render_bars_ascii(
                             ch = "|"
                             break
                 cells.append(ch)
-            lines.append(f"{label:>6} | {' '.join(cells)} |")
+            row = f"{label:>6} | {' '.join(cells)} |"
+            if show_keys and stem_energy_map is not None:
+                en = stem_energy_map.get((bar, s)) or {}
+                row += " " + " ".join(f"{k.upper()}{int(en.get(k, 0))}" for k in show_keys)
+            if audit_markers and (bar, s) in audit_markers:
+                row += f" <-- {audit_markers[(bar, s)]}"
+            lines.append(row)
     return "\n".join(lines)
 
 

@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..acoustic_audit import apply_acoustic_boundary_fixes, audit_chart_acoustics
 from ..compiler.ascii_render import render_key_moments_ascii
 from ..compiler.surgical_editor import apply_surgical_edits, density_profile_10, detect_unmapped_onsets
 from ..compiler.guardrails import evaluate_compiled_chart
@@ -244,14 +245,42 @@ def direct_surgical_polish(
     bookmarks_extra: tuple[int, ...] | list[int] = (),
     musical_grid: bool = False,
     star_tier: str = "mid_narrative",
+    stems: dict[str, Any] | None = None,
+    sample_rate: int = 22050,
+    section_boundaries_ms: list[int | float] | tuple[int | float, ...] = (),
 ) -> dict:
-    """Run Stage 2 surgical micro-design + leak-fill planning + Stage 3 critic review."""
+    """Run Stage 0 acoustic boundary repair + Stage 2 surgical polish + Stage 3 critic review."""
     profile = music_score.get("song_profile") or {}
     dur_ms = float(profile.get("duration_s") or 0.0) * 1000.0
-    base_bins = density_profile_10(base_notes, dur_ms)
-    base_metrics = evaluate_compiled_chart(base_notes, osu_text="", keys=keys, bpm=bpm, offset_ms=offset_ms)
-    suspected_leaks = detect_unmapped_onsets(
+    audit = audit_chart_acoustics(
         base_notes,
+        stems=stems,
+        sample_rate=int(sample_rate or 22050),
+        bpm=bpm,
+        offset_ms=offset_ms,
+        meter=meter,
+        division=division,
+        keys=keys,
+        music_score=music_score,
+        section_boundaries_ms=section_boundaries_ms,
+        musical_grid=musical_grid,
+    )
+    working_notes, acoustic_fixes = apply_acoustic_boundary_fixes(
+        base_notes,
+        audit,
+        keys=keys,
+        bpm=bpm,
+        offset_ms=offset_ms,
+        division=division,
+        musical_grid=musical_grid,
+        auto_fill_high_conf_entries=(client is None),
+    )
+    merged_bookmarks = sorted({*bookmarks_extra, *(acoustic_fixes.get("timestamps_ms") or [])})
+
+    base_bins = density_profile_10(working_notes, dur_ms)
+    base_metrics = evaluate_compiled_chart(working_notes, osu_text="", keys=keys, bpm=bpm, offset_ms=offset_ms)
+    suspected_leaks = detect_unmapped_onsets(
+        working_notes,
         music_score,
         keys=keys,
         bpm=bpm,
@@ -263,7 +292,7 @@ def direct_surgical_polish(
 
     def _run_edit(plan: dict) -> dict:
         res = apply_surgical_edits(
-            base_notes,
+            working_notes,
             music_score,
             plan,
             keys=keys,
@@ -277,16 +306,20 @@ def direct_surgical_polish(
             version=version,
             audio=audio,
             template_path=template_path,
-            bookmarks_extra=bookmarks_extra,
+            bookmarks_extra=merged_bookmarks,
             musical_grid=musical_grid,
             star_tier=star_tier,
         )
         res["surgical_report"]["leaks_detected_count"] = len(suspected_leaks)
+        if acoustic_fixes.get("creation_notes"):
+            combined = list(acoustic_fixes["creation_notes"]) + list(res.get("creation_notes") or [])
+            combined.sort(key=lambda x: int(x.get("time_ms", 0) or 0))
+            res["creation_notes"] = combined
         return res
 
     if client is None:
         plan = build_adaptive_surgical_plan(
-            music_score, base_notes, keys=keys, variation_seed=variation_seed, suspected_leaks=suspected_leaks,
+            music_score, working_notes, keys=keys, variation_seed=variation_seed, suspected_leaks=suspected_leaks,
         )
         edited = _run_edit(plan)
         ascii_preview = render_key_moments_ascii(edited["notes"], music_score, keys=keys, division=division, max_windows=4, window_bars=2)
@@ -296,6 +329,13 @@ def direct_surgical_polish(
             "ascii_preview": ascii_preview,
             "critic_rounds": [],
             "approved": True,
+            "acoustic_audit": {
+                "summary": audit["summary"],
+                "fixes": {k: v for k, v in acoustic_fixes.items() if k != "creation_notes"},
+                "available": bool(audit.get("available")),
+                "first_audible_ms": audit.get("first_audible_ms", 0),
+                "last_audible_ms": audit.get("last_audible_ms", 0),
+            },
         }
 
     bar_ms = (60000.0 / max(10.0, float(bpm))) * max(1, int(meter))
@@ -304,7 +344,7 @@ def direct_surgical_polish(
         b_idx = int(bar.get("bar_index", 0))
         b_start = offset_ms + b_idx * bar_ms
         b_end = b_start + bar_ms
-        b_notes = [n for n in base_notes if b_start <= n.start < b_end]
+        b_notes = [n for n in working_notes if b_start <= n.start < b_end]
         v32_bar_stats.append({
             "bar": b_idx,
             "start_ms": int(round(b_start)),
@@ -314,9 +354,12 @@ def direct_surgical_polish(
             "role": str(bar.get("section_role") or ""),
         })
 
-    leak_bars = sorted({int(lk["bar"]) for lk in suspected_leaks[:8]})
+    leak_bars = sorted({
+        int(lk["bar"])
+        for lk in (suspected_leaks[:8] + (audit.get("phrase_entry_leaks") or [])[:6])
+    })
     base_ascii = render_key_moments_ascii(
-        base_notes, music_score, keys=keys, division=division, max_windows=10, window_bars=2, highlight_bars=leak_bars,
+        working_notes, music_score, keys=keys, division=division, max_windows=10, window_bars=2, highlight_bars=leak_bars,
     )
     req_payload = {
         "target_keys": keys,
@@ -329,6 +372,8 @@ def direct_surgical_polish(
         "sections": music_score.get("sections") or [],
         "repeat_groups": music_score.get("repeat_groups") or [],
         "suspected_leaks": suspected_leaks,
+        "phrase_entry_leaks": audit.get("phrase_entry_leaks") or [],
+        "true_silence_notes": audit.get("true_silence_notes") or [],
         "vocal_phrase_gaps": [
             {
                 "bar": int(p.get("end_bar", 0)),
@@ -406,4 +451,11 @@ def direct_surgical_polish(
         "ascii_preview": ascii_preview,
         "critic_rounds": critic_rounds,
         "approved": approved,
+        "acoustic_audit": {
+            "summary": audit["summary"],
+            "fixes": {k: v for k, v in acoustic_fixes.items() if k != "creation_notes"},
+            "available": bool(audit.get("available")),
+            "first_audible_ms": audit.get("first_audible_ms", 0),
+            "last_audible_ms": audit.get("last_audible_ms", 0),
+        },
     }

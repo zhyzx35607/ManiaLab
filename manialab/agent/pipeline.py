@@ -187,6 +187,7 @@ def _run_flagship_v32_path(
     audio_sha: str,
     tempo: dict,
     music_score: dict,
+    stems: dict[str, Any] | None,
     stem_manifest: dict,
     timing_cached: bool,
     score_cached: bool,
@@ -421,6 +422,20 @@ def _run_flagship_v32_path(
             effective_client = client if llm_error is None else None
             cb_progress(86, f"Stage 2/3 非破坏性手术刀精修 · {target_keys}K")
             use_musical_grid = bool(base_var.get("musical_grid", use_mgrid))
+            v32_boundaries: list[int] = []
+            sw_secs = ((((base_var.get("report") or {}).get("v32") or {}).get("vocal_anti_leak") or {}).get("section_worker") or {}).get("sections") or []
+            for sw_s in sw_secs:
+                if isinstance(sw_s, dict) and sw_s.get("start_ms") is not None:
+                    v32_boundaries.append(int(round(float(sw_s["start_ms"]))))
+            for cn in (base_var.get("creation_notes") or []):
+                if isinstance(cn, dict) and cn.get("time_ms") is not None:
+                    v32_boundaries.append(int(round(float(cn["time_ms"]))))
+            v32_bar_ms = (60000.0 / max(10.0, base_bpm)) * max(1, base_meter)
+            for sc in (music_score.get("sections") or []):
+                if isinstance(sc, dict) and sc.get("start_bar") is not None:
+                    v32_boundaries.append(int(round(base_offset + int(sc["start_bar"]) * v32_bar_ms)))
+            v32_boundaries = sorted(set(v32_boundaries))
+            stem_sr = int(stem_manifest.get("sample_rate", TARGET_SR))
             try:
                 polished = direct_surgical_polish(
                     base_notes,
@@ -444,6 +459,9 @@ def _run_flagship_v32_path(
                     variation_seed=variation_seed,
                     musical_grid=use_musical_grid,
                     star_tier=cpop_cond["star_tier"],
+                    stems=stems,
+                    sample_rate=stem_sr,
+                    section_boundaries_ms=v32_boundaries,
                 )
                 fallback_reason = llm_error
             except Exception as err:
@@ -470,6 +488,9 @@ def _run_flagship_v32_path(
                     variation_seed=variation_seed,
                     musical_grid=use_musical_grid,
                     star_tier=cpop_cond["star_tier"],
+                    stems=stems,
+                    sample_rate=stem_sr,
+                    section_boundaries_ms=v32_boundaries,
                 )
                 effective_client = None
 
@@ -508,6 +529,8 @@ def _run_flagship_v32_path(
             agent_rep["guardrails"] = edited["guardrail_report"]
             agent_rep["compile_ms"] = edited["compile_ms"]
             agent_rep["surgical_report"] = edited["surgical_report"]
+            if polished.get("acoustic_audit"):
+                agent_rep["acoustic_audit"] = polished["acoustic_audit"]
             agent_rep["director_concept"] = concept
             agent_rep["provenance"] = _make_provenance(generation_mode, note_count=len(base_notes))
             agent_rep["ascii_preview"] = polished["ascii_preview"]
@@ -709,6 +732,7 @@ def run_agent_generation(
             audio_sha=audio_sha,
             tempo=tempo,
             music_score=music_score,
+            stems=stems,
             stem_manifest=stem_manifest,
             timing_cached=timing_cached,
             score_cached=score_cached,

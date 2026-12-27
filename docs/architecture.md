@@ -18,6 +18,7 @@ ManiaLab 3.0 **工单 #06–#17 已全部落地**：
   - **离线/无 GPU 回退**：无本地 V32 运行时（如 CI）自动走 `compiler/compiler.py` 动力学编舞器，保障测试快速稳定。
 - **全局缓存 / 5 轨 / UI**：`media_cache.py` 4 层共享缓存、`stem_engine.py`（优先 CUDA `hdemucs_4s`）、`semantic_score.py`（单段 ≤ 16 小节）、`launcher.py` 自动探测本地 `torosu-cli.exe`、高信息密度宽屏 Studio 双 Tab UI（`1520px`，轮询不破坏 `<details>`、10 项 KPI 桌面 5×2 网格、段落 NPS 柱图、导演报告与手术刀保留率）。
 - **批量持久化恢复与 KPI 水合（Ticket #19）**：`task_service.py` 持久化 `agent-generation` 批次的多版 `candidate_ids` 与 `bpm`/`offset` 并将其纳入 `_has_batch_results`；`candidate_routes.py` 在 `GET /api/batch/jobs` 及 `/api/batch/jobs/<id>` 经只读 `_hydrate_batch_job` 水合 `counts`、`batch_settings`、项目元信息与每首谱面 KPI 摘要（`keys`/`stars`/`total_notes`/`ln_ratio`/`agent_mode`/`applied_count`/`leaks_filled`/`variant_count`）。前端启动自动拉取历史批次并恢复/续接轮询，支持「历史批次」下拉切换、`sessionStorage` 记忆当前 Tab 与单曲项目，以及批量默认星数留空自动；`LLMConfig.timeout_seconds` 默认升至 `180.0s`。
+- **非破坏性 5 轨声学边界体检（Ticket #20）**：`manialab/acoustic_audit.py` 直接扫描缓存的 5 轨 RMS 包络，严禁因缺少瞬态误删乐句内部音符（尊重 Dump/细分/弱音伴奏），仅确定性修复 `outro_dead_air` / `intro_dead_air` 静音硬写、`dead_air_tail` 拖尾及 V32 `seam_dropout` 切片缝吞拍，并上报 `true_silence_notes` 与 `phrase_entry_leaks` 供 LLM 裁决；`ascii_render.py` 支持逐拍 5 轨 `0–9` 能量侧栏与审计标记，`surgical_editor.py` 修复 `beat_events` 中 `vocals` 漏音检测盲区并新增 `delete_notes` / `trim_tails`。
 
 ## ManiaLab 3.0 目标架构（Ticket #07 – #11 逐步落地）
 
