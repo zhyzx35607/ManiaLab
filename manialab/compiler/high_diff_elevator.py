@@ -429,6 +429,26 @@ def _compute_diagnostics(
             best = max(best, cnt / 4.0)
         peak_nps = best
 
+    fast_jack_thr = max(155, int(round(q_ms * 1.55)))
+    fast_jack_pairs = 0
+    jack_chains_3plus = 0
+    max_jack_chain = 1
+    for lst in by_lane.values():
+        lst.sort(key=lambda x: x.start)
+        run = 1
+        for a, b in zip(lst, lst[1:]):
+            if b.start - a.start <= fast_jack_thr:
+                fast_jack_pairs += 1
+                run += 1
+            else:
+                if run >= 3:
+                    jack_chains_3plus += 1
+                max_jack_chain = max(max_jack_chain, run)
+                run = 1
+        if run >= 3:
+            jack_chains_3plus += 1
+        max_jack_chain = max(max_jack_chain, run)
+
     strain_tr = measure_osu_strain_triggers(notes, keys)
     return {
         "total_notes": len(notes),
@@ -441,8 +461,62 @@ def _compute_diagnostics(
         "left_ratio": round(left_ratio, 3),
         "jagged_tail_ratio": round(jagged_tail_ratio, 4),
         "strong_vs_weak_chord_ratio": round(strong_vs_weak, 3),
+        "fast_jack_pairs": fast_jack_pairs,
+        "jack_chains_3plus": jack_chains_3plus,
+        "max_jack_chain": max_jack_chain,
         **strain_tr,
     }
+
+
+def _purge_added_fast_jacks(
+    notes: list[Note],
+    keys: int,
+    *,
+    min_jack_gap: int,
+    min_same_lane_gap: int,
+) -> list[Note]:
+    """Guarantee zero added fast jacks by pre-loading all native notes first."""
+    orig_notes = [n for n in notes if not str(n.source or "").startswith("hd_")]
+    added_notes = sorted(
+        [n for n in notes if str(n.source or "").startswith("hd_")],
+        key=lambda x: (x.start, x.lane, x.end),
+    )
+    lm: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    by_t: dict[int, set[int]] = defaultdict(set)
+    out: list[Note] = []
+    for n in orig_notes:
+        out.append(n)
+        lm[n.lane].append((n.start, n.end))
+        by_t[round(n.start / 15) * 15].add(n.lane)
+
+    def _ok(lane: int, s: int, e: int) -> bool:
+        for ps, pe in lm[lane]:
+            if abs(s - ps) < min_jack_gap:
+                return False
+            if ps - min_same_lane_gap <= e and pe + min_same_lane_gap >= s:
+                return False
+        return True
+
+    for n in added_notes:
+        rt = round(n.start / 15) * 15
+        if n.lane not in by_t[rt] and _ok(n.lane, n.start, n.end):
+            out.append(n)
+            lm[n.lane].append((n.start, n.end))
+            by_t[rt].add(n.lane)
+            continue
+        # Reassign to another safe free lane at the same timestamp if possible.
+        for alt in range(keys):
+            if alt in by_t[rt]:
+                continue
+            if _ok(alt, n.start, n.end):
+                out.append(
+                    Note(start=n.start, end=n.end, lane=alt, strength=n.strength, source=n.source)
+                )
+                lm[alt].append((n.start, n.end))
+                by_t[rt].add(alt)
+                break
+    out.sort(key=lambda x: (x.start, x.lane, x.end))
+    return out
 
 
 def _apply_elevation_pass(
@@ -473,16 +547,9 @@ def _apply_elevation_pass(
         Note(start=n.start, end=n.end, lane=n.lane, strength=float(n.strength), source=n.source, id=n.id, raw="", voice=n.voice)
         for n in base_notes
     ]
-    min_same_lane_gap = (
-        max(62, int(round(step_ms * 0.62))) if (minimize_inverse_shields and intensity >= 0.86)
-        else max(72, int(round(step_ms * 0.72))) if minimize_inverse_shields
-        else max(55, int(round(step_ms * 0.55)))
-    )
-    min_jack_gap = (
-        max(88, int(round(step_ms * 0.88))) if (minimize_inverse_shields and intensity >= 0.86)
-        else max(98, int(round(step_ms * 0.98))) if minimize_inverse_shields
-        else max(80, int(round(step_ms * 0.80)))
-    )
+    min_same_lane_gap = max(72, int(round(step_ms * 0.72))) if minimize_inverse_shields else max(55, int(round(step_ms * 0.55)))
+    # Hard ergonomic floor: blocks 1/4 (100ms) and 3/8 (150ms) same-lane jack chains!
+    min_jack_gap = max(165, int(round(step_ms * 1.65)))
 
     first_ms = base_notes[0].start if base_notes else 0
     last_ms = max(n.end for n in base_notes) if base_notes else 0
@@ -842,6 +909,8 @@ def _apply_elevation_pass(
 
     wave_cursor = 0
     wave_dir = 1
+    split_cursor = 0
+    split_dir = 1
     for b in range(total_bars):
         tier = bar_tiers.get(b, "verse_b")
         if tier in ("breath", "intro", "outro"):
@@ -866,7 +935,6 @@ def _apply_elevation_pass(
             allow_double = intensity >= 0.68
 
         dump_left_in_bar = 2 if (style == "o2jam_dump_accent" and tier in ("chorus", "final_chorus") and intensity >= 0.40 and not is_synth_kick_only) else 0
-        jack_left_in_bar = 1 if (style == "o2jam_dump_accent" and b % 2 == 0 and tier in ("chorus", "final_chorus") and intensity >= 0.55 and not is_synth_kick_only) else 0
 
         for s in range(bar_steps):
             if s % stride != 0:
@@ -875,26 +943,26 @@ def _apply_elevation_pass(
             if t_ms < first_ms or t_ms > last_ms or not _is_active_audio(radar, t_ms):
                 continue
             if any(abs(rt - t_ms) <= 22 for rt in row_times):
-                # Optional controlled 2-hit short jack accent on strong beats in dump_accent style.
-                if jack_left_in_bar > 0 and s % 4 == 0 and t_ms + int(round(step_ms)) <= last_ms:
-                    t_j = int(round(t_ms + step_ms))
-                    if not any(abs(rt - t_j) <= 22 for rt in row_times):
-                        cand_j = [l for l in range(keys) if _lane_free(l, t_j, t_j, check_jack=False)]
-                        if cand_j:
-                            lj = cand_j[wave_cursor % len(cand_j)]
-                            work.append(Note(start=t_j, end=t_j, lane=lj, strength=0.86, source="hd_jack"))
-                            lm[lj].append((t_j, t_j, len(work) - 1))
-                            lm[lj].sort()
-                            added_flow += 1
-                            jack_left_in_bar -= 1
                 continue
             if (is_synth_kick_only or (tier == "verse_a" and has_drums)) and _onset_strength(radar, t_ms, tol_ms=22.0, strict=False) <= 0.0:
                 continue
 
             # Select candidate pool based on O2Jam style!
             if style == "o2jam_split_hand":
-                active_set = left_set if ((b // 2) % 2 == 0) else right_set
-                pool = [l for l in sorted(active_set) if _lane_free(l, t_ms, t_ms)]
+                active_lanes = sorted(left_set if ((b // 2) % 2 == 0) else right_set)
+                if active_lanes:
+                    split_cursor = max(0, min(len(active_lanes) - 1, split_cursor))
+                    order_hand = [active_lanes[(split_cursor + k) % len(active_lanes)] for k in range(len(active_lanes))]
+                    split_cursor += split_dir
+                    if split_cursor >= len(active_lanes) - 1:
+                        split_cursor = len(active_lanes) - 1
+                        split_dir = -1
+                    elif split_cursor <= 0:
+                        split_cursor = 0
+                        split_dir = 1
+                    pool = [l for l in order_hand if _lane_free(l, t_ms, t_ms)]
+                else:
+                    pool = []
                 if not pool:
                     pool = [l for l in range(keys) if _lane_free(l, t_ms, t_ms)]
             elif style == "o2jam_wave_stair":
@@ -1011,7 +1079,10 @@ def _apply_elevation_pass(
                 by_bar_starts[b].append(t_e8)
                 d_budget -= 1
 
-    cleaned = _sanitize_high_diff_notes(work, keys, min_gap_ms=max(38, int(round(step_ms * 0.40))))
+    purged = _purge_added_fast_jacks(
+        work, keys, min_jack_gap=min_jack_gap, min_same_lane_gap=min_same_lane_gap,
+    )
+    cleaned = _sanitize_high_diff_notes(purged, keys, min_gap_ms=max(38, int(round(step_ms * 0.40))))
     return cleaned, {
         "rescued_verse_notes": rescued_verse,
         "desynced_tails": desynced,
