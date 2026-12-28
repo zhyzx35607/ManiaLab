@@ -394,3 +394,32 @@ def test_active_vocal_dropout_rescue_fills_hollow_verse_bar():
     # Dead-air outro (bars 10..12) must remain completely empty!
     assert all(x.start < int(10 * bar_ms) + 50 for x in res["notes"])
 
+
+def test_elevate_reaches_8plus_stars_with_active_eighth_dumps_and_option_a_jagged():
+    bpm = 150.0
+    beat_ms = 60000.0 / bpm
+    bar_ms = beat_ms * 4.0
+    step_ms = beat_ms / 4.0
+    notes: list[Note] = []
+    # 16 bars of realistic 150 BPM 7K chorus with inner long holds & strong-beat chords
+    for b in range(16):
+        for s in range(0, 16, 2):
+            t0 = int(round(b * bar_ms + s * step_ms))
+            l1 = (b * 2 + s) % 7
+            l2 = (l1 + 3) % 7
+            notes.append(Note(start=t0, end=int(round(t0 + step_ms * (4 if l1 in (2, 3, 4) else 2))), lane=l1))
+            if s % 4 == 0:
+                notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=l2))
+    music_score = {"sections": [{"role": "chorus", "start_bar": 0, "end_bar": 16}]}
+    res = elevate_to_high_diff_release(
+        notes, keys=7, bpm=bpm, offset_ms=0.0, target_stars=8.6, music_score=music_score, stems=None, seed=42,
+    )
+    rep = res["report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert rep["retained_original_ratio"] >= 0.98
+    assert rep["added_dump_notes"] > 0, rep
+    assert 0.20 <= rep["jagged_tail_ratio"] <= 0.55, rep
+    assert rep["elevated_stars"] >= rep["base_stars"] + 4.0, rep
+    assert rep["tight_shield_ratio"] <= 0.45, rep
+    assert rep["strong_vs_weak_chord_ratio"] >= 1.25, rep
+

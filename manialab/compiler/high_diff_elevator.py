@@ -473,8 +473,16 @@ def _apply_elevation_pass(
         Note(start=n.start, end=n.end, lane=n.lane, strength=float(n.strength), source=n.source, id=n.id, raw="", voice=n.voice)
         for n in base_notes
     ]
-    min_same_lane_gap = max(75, int(round(step_ms * 0.78))) if minimize_inverse_shields else max(55, int(round(step_ms * 0.55)))
-    min_jack_gap = max(105, int(round(step_ms * 1.05))) if minimize_inverse_shields else max(80, int(round(step_ms * 0.80)))
+    min_same_lane_gap = (
+        max(62, int(round(step_ms * 0.62))) if (minimize_inverse_shields and intensity >= 0.86)
+        else max(72, int(round(step_ms * 0.72))) if minimize_inverse_shields
+        else max(55, int(round(step_ms * 0.55)))
+    )
+    min_jack_gap = (
+        max(88, int(round(step_ms * 0.88))) if (minimize_inverse_shields and intensity >= 0.86)
+        else max(98, int(round(step_ms * 0.98))) if minimize_inverse_shields
+        else max(80, int(round(step_ms * 0.80)))
+    )
 
     first_ms = base_notes[0].start if base_notes else 0
     last_ms = max(n.end for n in base_notes) if base_notes else 0
@@ -693,6 +701,42 @@ def _apply_elevation_pass(
     lm = _rebuild_lane_map()
 
     # ------------------------------------------------------------------
+    # Layer 1b: Single-LN Option A jagged 1/8 tails + center breathing cap
+    # ------------------------------------------------------------------
+    trim_steps = 3.0 if intensity < 0.70 else (2.5 if intensity < 0.88 else 2.2)
+    outer_anchor_lanes = {0, 1, keys - 2, keys - 1}
+    for i, n in enumerate(list(work)):
+        if n.end <= n.start:
+            continue
+        b_idx = max(0, int((n.start - offset_ms) // bar_ms))
+        tier = bar_tiers.get(b_idx, "verse_b")
+        if tier not in ("chorus", "final_chorus"):
+            continue
+        # Center inner-lane breathing cap (keeps outer Class659 anchor rails long!)
+        if intensity >= 0.45 and keys >= 6 and n.lane not in outer_anchor_lanes:
+            max_dur = trim_steps * step_ms
+            if (n.end - n.start) > max_dur + 30:
+                mul = 2.5 if rng.random() < jagged_prob_chorus else min(trim_steps, 2.0 if trim_steps < 2.5 else 3.0)
+                ne = int(round(n.start + min(trim_steps, mul) * step_ms))
+                if ne > n.start + 55:
+                    n = Note(start=n.start, end=ne, lane=n.lane, strength=n.strength, source=n.source)
+                    work[i] = n
+        # Option A jagged 1/8 tail polish for LNs still sitting on 1/4 grid
+        rem = (n.end - offset_ms) % step_ms
+        if min(rem, step_ms - rem) <= 12.0 and rng.random() < jagged_prob_chorus:
+            nxt = _next_start(n.lane, n.start, self_idx=i)
+            for delta in (half_step, -half_step):
+                ce = int(round(n.end + delta))
+                if ce <= n.start + 55:
+                    continue
+                if nxt is not None and ce > nxt - min_same_lane_gap:
+                    continue
+                work[i] = Note(start=n.start, end=ce, lane=n.lane, strength=n.strength, source=n.source)
+                desynced += 1
+                break
+    lm = _rebuild_lane_map()
+
+    # ------------------------------------------------------------------
     # Layer 4: Foreground strong-beat chord accent (heavier than flow!)
     # ------------------------------------------------------------------
     added_comp = 0
@@ -905,6 +949,67 @@ def _apply_elevation_pass(
                         lm[ld].sort()
                         added_dump += 1
                         dump_left_in_bar -= 1
+
+    # ------------------------------------------------------------------
+    # Layer 5b: Independent 1/8 rolling O2Jam Dumps & staggered releases
+    # (Fixes early-continue skip when strong 1/4 beats already have notes!)
+    # ------------------------------------------------------------------
+    if intensity >= 0.35 and not is_synth_kick_only and work:
+        by_bar_starts: dict[int, list[int]] = defaultdict(list)
+        for n in work:
+            by_bar_starts[max(0, int((n.start - offset_ms) // bar_ms))].append(n.start)
+        d_cursor = 1
+        for b in range(total_bars):
+            tier = bar_tiers.get(b, "verse_b")
+            if tier not in ("chorus", "final_chorus"):
+                continue
+            b0 = offset_ms + b * bar_ms
+            if b0 < first_ms - bar_ms or b0 > last_ms:
+                continue
+            if intensity < 0.55:
+                style_b = _O2JAM_STYLES[(b // 2) % len(_O2JAM_STYLES)]
+                d_budget = 2 if (style_b == "o2jam_dump_accent" or tier == "final_chorus") else 0
+            elif intensity < 0.78:
+                d_budget = 4 if tier == "chorus" else 6
+            elif intensity < 0.86:
+                d_budget = 8 if tier == "chorus" else 10
+            else:
+                d_budget = 10 if tier == "chorus" else 14
+            if d_budget <= 0:
+                continue
+            allow_2k_dump = intensity >= 0.86 and tier == "final_chorus"
+            for s in range(bar_steps):
+                if d_budget <= 0:
+                    break
+                t_beat = int(round(b0 + s * step_ms))
+                t_e8 = int(round(t_beat + half_step))
+                if t_e8 < first_ms or t_e8 > last_ms or not _is_active_audio(radar, t_e8):
+                    continue
+                if any(abs(x - t_e8) <= 22 for x in by_bar_starts[b]):
+                    continue
+                used_at_beat = {n.lane for n in work if abs(n.start - t_beat) <= 20}
+                order = [(d_cursor + k) % keys for k in range(keys)]
+                pool = [l for l in order if l not in used_at_beat and _lane_free(l, t_e8, t_e8)]
+                if not pool:
+                    continue
+                picks = pool[:2] if (allow_2k_dump and s % 4 == 0 and len(pool) >= 2) else [pool[0]]
+                for lp in picks:
+                    d_cursor = (lp + 2) % keys
+                    end_ms = t_e8
+                    if rng.random() < 0.65:
+                        nxt = _next_start(lp, t_e8)
+                        for mul in (3, 5, 2):
+                            ce = int(round(t_e8 + mul * half_step))
+                            if (nxt is None or ce <= nxt - min_same_lane_gap) and ce <= last_ms and ce > t_e8 + 55:
+                                if _lane_free(lp, t_e8, ce, check_jack=False):
+                                    end_ms = ce
+                                    break
+                    work.append(Note(start=t_e8, end=end_ms, lane=lp, strength=0.84, source="hd_dump"))
+                    lm[lp].append((t_e8, end_ms, len(work) - 1))
+                    lm[lp].sort()
+                    added_dump += 1
+                by_bar_starts[b].append(t_e8)
+                d_budget -= 1
 
     cleaned = _sanitize_high_diff_notes(work, keys, min_gap_ms=max(38, int(round(step_ms * 0.40))))
     return cleaned, {
