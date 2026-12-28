@@ -450,3 +450,27 @@ def test_elevate_never_creates_fast_jacks_or_lane_spam_chains():
     assert rep["max_jack_chain"] <= 1, rep
     assert rep["elevated_stars"] >= rep["base_stars"] + 3.0, rep
 
+
+def test_split_hand_alternates_left_and_right_hands_evenly():
+    bpm = 150.0
+    beat_ms = 60000.0 / bpm
+    bar_ms = beat_ms * 4.0
+    step_ms = beat_ms / 4.0
+    notes: list[Note] = []
+    # 32 bars ensures o2jam_split_hand hits both (b // 8) % 2 == 0 (L) and == 1 (R)
+    for b in range(32):
+        for s in range(0, 16, 4):
+            t0 = int(round(b * bar_ms + s * step_ms))
+            l1 = (b + s) % 7
+            notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=l1))
+    music_score = {"sections": [{"role": "chorus", "start_bar": 0, "end_bar": 32}]}
+    res = elevate_to_high_diff_release(
+        notes, keys=7, bpm=bpm, offset_ms=0.0, target_stars=8.2, music_score=music_score, stems=None, seed=17,
+    )
+    rep = res["report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert 0.47 <= rep["left_ratio"] <= 0.53, rep
+    split_notes = [n for n in res["notes"] if n.source == "hd_o2jam_split_hand"]
+    assert any(n.lane in (0, 1, 2) for n in split_notes)
+    assert any(n.lane in (4, 5, 6) for n in split_notes)
+

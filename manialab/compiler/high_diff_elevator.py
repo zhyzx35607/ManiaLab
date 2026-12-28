@@ -449,6 +449,15 @@ def _compute_diagnostics(
             jack_chains_3plus += 1
         max_jack_chain = max(max_jack_chain, run)
 
+    outer_lane_diff = abs(len(by_lane.get(0, ())) - len(by_lane.get(keys - 1, ())))
+    max_window_hand_skew = 0.0
+    if dur_s >= 20.0:
+        for ws in range(notes[0].start, notes[-1].start - 19000, 20000):
+            wl = sum(1 for n in notes if ws <= n.start < ws + 20000 and n.lane in left)
+            wr = sum(1 for n in notes if ws <= n.start < ws + 20000 and n.lane in right)
+            if wl + wr >= 20:
+                max_window_hand_skew = max(max_window_hand_skew, abs((wl / float(wl + wr)) - 0.5))
+
     strain_tr = measure_osu_strain_triggers(notes, keys)
     return {
         "total_notes": len(notes),
@@ -459,6 +468,8 @@ def _compute_diagnostics(
         "avg_chord": round(avg_chord, 3),
         "peak_nps": round(peak_nps, 2),
         "left_ratio": round(left_ratio, 3),
+        "outer_lane_diff": outer_lane_diff,
+        "max_window_hand_skew": round(max_window_hand_skew, 4),
         "jagged_tail_ratio": round(jagged_tail_ratio, 4),
         "strong_vs_weak_chord_ratio": round(strong_vs_weak, 3),
         "fast_jack_pairs": fast_jack_pairs,
@@ -475,7 +486,12 @@ def _purge_added_fast_jacks(
     min_jack_gap: int,
     min_same_lane_gap: int,
 ) -> list[Note]:
-    """Guarantee zero added fast jacks by pre-loading all native notes first."""
+    """Guarantee zero added fast jacks by pre-loading all native notes first.
+
+    Reassignments are load-balanced across left/right hands and individual lanes
+    (never scanning left-to-right ``0..keys-1``).
+    """
+    left_set, right_set, _center = hand_partition(keys)
     orig_notes = [n for n in notes if not str(n.source or "").startswith("hd_")]
     added_notes = sorted(
         [n for n in notes if str(n.source or "").startswith("hd_")],
@@ -483,11 +499,24 @@ def _purge_added_fast_jacks(
     )
     lm: dict[int, list[tuple[int, int]]] = defaultdict(list)
     by_t: dict[int, set[int]] = defaultdict(set)
+    lane_counts: list[int] = [0] * max(1, keys)
+    left_cnt = 0
+    right_cnt = 0
     out: list[Note] = []
+
+    def _record(note_obj: Note) -> None:
+        nonlocal left_cnt, right_cnt
+        out.append(note_obj)
+        lm[note_obj.lane].append((note_obj.start, note_obj.end))
+        by_t[round(note_obj.start / 15) * 15].add(note_obj.lane)
+        lane_counts[note_obj.lane] += 1
+        if note_obj.lane in left_set:
+            left_cnt += 1
+        elif note_obj.lane in right_set:
+            right_cnt += 1
+
     for n in orig_notes:
-        out.append(n)
-        lm[n.lane].append((n.start, n.end))
-        by_t[round(n.start / 15) * 15].add(n.lane)
+        _record(n)
 
     def _ok(lane: int, s: int, e: int) -> bool:
         for ps, pe in lm[lane]:
@@ -500,20 +529,22 @@ def _purge_added_fast_jacks(
     for n in added_notes:
         rt = round(n.start / 15) * 15
         if n.lane not in by_t[rt] and _ok(n.lane, n.start, n.end):
-            out.append(n)
-            lm[n.lane].append((n.start, n.end))
-            by_t[rt].add(n.lane)
+            _record(n)
             continue
-        # Reassign to another safe free lane at the same timestamp if possible.
-        for alt in range(keys):
+        # Reassign preferring the lighter hand, then lighter individual lane.
+        alt_order = sorted(
+            range(keys),
+            key=lambda l: (
+                0 if ((left_cnt <= right_cnt and l in left_set) or (right_cnt < left_cnt and l in right_set)) else 1,
+                lane_counts[l],
+                abs(l - (keys - 1 - n.lane)),
+            ),
+        )
+        for alt in alt_order:
             if alt in by_t[rt]:
                 continue
             if _ok(alt, n.start, n.end):
-                out.append(
-                    Note(start=n.start, end=n.end, lane=alt, strength=n.strength, source=n.source)
-                )
-                lm[alt].append((n.start, n.end))
-                by_t[rt].add(alt)
+                _record(Note(start=n.start, end=n.end, lane=alt, strength=n.strength, source=n.source))
                 break
     out.sort(key=lambda x: (x.start, x.lane, x.end))
     return out
@@ -949,7 +980,10 @@ def _apply_elevation_pass(
 
             # Select candidate pool based on O2Jam style!
             if style == "o2jam_split_hand":
-                active_lanes = sorted(left_set if ((b // 2) % 2 == 0) else right_set)
+                # Fixed parity bug: o2jam_split_hand occurs at (b // 2) % 4 == 2 (every 8 bars),
+                # so (b // 2) % 2 was ALWAYS 0 (left hand only!). Use (b // 8) % 2 to alternate L <-> R!
+                use_left = ((b // 8) % 2 == 0)
+                active_lanes = sorted(left_set if use_left else right_set)
                 if active_lanes:
                     split_cursor = max(0, min(len(active_lanes) - 1, split_cursor))
                     order_hand = [active_lanes[(split_cursor + k) % len(active_lanes)] for k in range(len(active_lanes))]
@@ -964,7 +998,8 @@ def _apply_elevation_pass(
                 else:
                     pool = []
                 if not pool:
-                    pool = [l for l in range(keys) if _lane_free(l, t_ms, t_ms)]
+                    fb_order = range(keys) if use_left else reversed(range(keys))
+                    pool = [l for l in fb_order if _lane_free(l, t_ms, t_ms)]
             elif style == "o2jam_wave_stair":
                 p_tok = pitch_map.get((b, s), "")
                 if p_tok.endswith("↑"):
