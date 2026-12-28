@@ -477,6 +477,19 @@ def _dynamic_v32_sections(
     if 0 < duration_ms - normalized[-1]["end_ms"] <= 15_000:
         normalized[-1]["end_ms"] = duration_ms
 
+    # High-diff long-verse A1 -> A2 split (>= 24s verse/interlude -> breath + buildup into chorus)
+    is_high_diff_mode = difficulty is not None and float(difficulty) >= 9.0
+    if is_high_diff_mode:
+        split_normalized = []
+        for row in normalized:
+            if row["role"] in ("verse", "interlude") and (row["end_ms"] - row["start_ms"]) >= 24_000:
+                mid = (row["start_ms"] + row["end_ms"]) // 2
+                split_normalized.append({**row, "end_ms": mid, "target_difficulty_delta": -0.5})
+                split_normalized.append({**row, "start_ms": mid, "role": "pre_chorus", "target_difficulty_delta": 0.05})
+            else:
+                split_normalized.append(row)
+        normalized = split_normalized
+
     chorus_indexes = [index for index, row in enumerate(normalized)
                       if row["role"] == "chorus"]
     final_chorus = chorus_indexes[-1] if len(chorus_indexes) >= 2 else None

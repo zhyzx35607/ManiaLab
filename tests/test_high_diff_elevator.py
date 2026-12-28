@@ -255,3 +255,142 @@ def test_export_syncs_stale_single_redline_native_timing_points():
     ]
     assert sync_single_redline_timing_points(multi, bpm=150.0, offset=380.0, meter=4) == multi
 
+
+def test_long_verse_splits_into_a1_breath_and_a2_buildup_and_preserves_drum_break():
+    bpm = 150.0
+    beat_ms = 60000.0 / bpm
+    bar_ms = beat_ms * 4.0
+    step_ms = beat_ms / 4.0
+    total_bars = 36  # 0..24 long verse, 24..36 chorus with bar 30 drum break!
+    notes: list[Note] = []
+    for b in range(total_bars):
+        if b == 30:
+            # Breath pocket bar: only 2 gentle notes
+            t0 = int(round(b * bar_ms))
+            notes.append(Note(start=t0, end=int(round(t0 + beat_ms * 2)), lane=0))
+            notes.append(Note(start=t0, end=int(round(t0 + beat_ms * 2)), lane=6))
+            continue
+        for s in range(0, 16, 4 if b < 24 else 2):
+            t0 = int(round(b * bar_ms + s * step_ms))
+            notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=(b + s) % 7))
+            if b >= 24 and s % 4 == 0:
+                notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=(b + s + 3) % 7))
+
+    sr = 8000
+    n = int(sr * total_bars * bar_ms / 1000.0)
+    t = np.arange(n, dtype=np.float32) / sr
+    # Amplitude-modulated vocal & drums; bar 30 drums drop to ~0 (transition breath!)
+    voc = (0.35 + 0.15 * np.sin(2 * np.pi * 1.5 * t)) * np.sin(2 * np.pi * 330.0 * t)
+    drums = np.zeros(n, dtype=np.float32)
+    for b in range(total_bars):
+        if b == 30:
+            continue
+        amp = 0.25 if b < 12 else (0.50 if b < 24 else 0.85)
+        for s in range(4):
+            i0 = int(round((b * bar_ms + s * beat_ms) * sr / 1000.0))
+            i1 = min(n, i0 + int(sr * 0.04))
+            drums[i0:i1] = (amp * np.exp(-np.linspace(0, 4, i1 - i0))).astype(np.float32)
+    stems = {"vocals": voc.astype(np.float32), "drums": drums, "piano": np.zeros(n, dtype=np.float32), "guitar": np.zeros(n, dtype=np.float32), "other": np.zeros(n, dtype=np.float32)}
+    music_score = {
+        "sections": [
+            {"role": "verse", "start_bar": 0, "end_bar": 24},
+            {"role": "chorus", "start_bar": 24, "end_bar": 36},
+        ],
+    }
+    res = elevate_to_high_diff_release(
+        notes, keys=7, bpm=bpm, offset_ms=0.0, target_stars=8.2, music_score=music_score, stems=stems, sample_rate=sr, seed=11,
+    )
+    rep = res["report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert rep["protected_breath_bars"] >= 1
+    assert rep["retained_original_ratio"] >= 0.98
+    # Breath bar 30 must keep its original gentle 2 notes untouched!
+    b30_notes = [x for x in res["notes"] if 30 * bar_ms <= x.start < 31 * bar_ms]
+    assert len(b30_notes) == 2
+    # Verse A1 < Verse A2 < Chorus density ramp!
+    c_a1 = sum(1 for x in res["notes"] if 0 <= x.start < 12 * bar_ms)
+    c_a2 = sum(1 for x in res["notes"] if 12 * bar_ms <= x.start < 24 * bar_ms)
+    c_ch = sum(1 for x in res["notes"] if 24 * bar_ms <= x.start < 36 * bar_ms)
+    assert c_a1 < c_a2 < c_ch
+
+
+def test_jagged_tail_sculpting_hits_option_a_range_with_low_shields():
+    bpm = 150.0
+    beat_ms = 60000.0 / bpm
+    bar_ms = beat_ms * 4.0
+    step_ms = beat_ms / 4.0
+    notes: list[Note] = []
+    for b in range(16):
+        for s in range(0, 16, 2):
+            t0 = int(round(b * bar_ms + s * step_ms))
+            l1 = (b + s) % 7
+            l2 = (l1 + 3) % 7
+            notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=l1))
+            if s % 4 == 0:
+                notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=l2))
+    music_score = {"sections": [{"role": "chorus", "start_bar": 0, "end_bar": 16}]}
+    res = elevate_to_high_diff_release(
+        notes, keys=7, bpm=bpm, offset_ms=0.0, target_stars=8.6, music_score=music_score, stems=None, seed=7,
+    )
+    rep = res["report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert rep["retained_original_ratio"] >= 0.98
+    assert 0.15 <= rep["jagged_tail_ratio"] <= 0.60, rep
+    assert rep["tight_shield_ratio"] <= 0.45, rep
+
+
+def test_accent_contrast_foreground_heavier_than_background_flow():
+    bpm = 150.0
+    beat_ms = 60000.0 / bpm
+    bar_ms = beat_ms * 4.0
+    step_ms = beat_ms / 4.0
+    notes: list[Note] = []
+    for b in range(16):
+        for s in range(0, 16, 4):
+            t0 = int(round(b * bar_ms + s * step_ms))
+            l1 = (b + s) % 7
+            l2 = (l1 + 2) % 7
+            notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=l1))
+            notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=l2))
+    music_score = {"sections": [{"role": "chorus", "start_bar": 0, "end_bar": 16}]}
+    res = elevate_to_high_diff_release(
+        notes, keys=7, bpm=bpm, offset_ms=0.0, target_stars=8.4, music_score=music_score, stems=None, seed=19,
+    )
+    rep = res["report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert rep["strong_vs_weak_chord_ratio"] >= 1.25, rep
+
+
+def test_active_vocal_dropout_rescue_fills_hollow_verse_bar():
+    bpm = 150.0
+    beat_ms = 60000.0 / bpm
+    bar_ms = beat_ms * 4.0
+    total_bars = 12
+    notes: list[Note] = []
+    # Bars 0..1 and 5..10 have normal notes; bars 2..4 are a 4.8s hollow dropout; bar 10..12 silent outro
+    for b in (0, 1, 5, 6, 7, 8, 9):
+        for s in range(4):
+            t0 = int(round(b * bar_ms + s * beat_ms))
+            notes.append(Note(start=t0, end=t0, lane=(b + s) % 7))
+    sr = 8000
+    n = int(sr * total_bars * bar_ms / 1000.0)
+    t = np.arange(n, dtype=np.float32) / sr
+    active = t < (10 * bar_ms / 1000.0)
+    voc = np.where(active, (0.35 + 0.15 * np.sin(2 * np.pi * 2.0 * t)) * np.sin(2 * np.pi * 330.0 * t), 0.0).astype(np.float32)
+    drums = np.where(active, 0.30 * np.sin(2 * np.pi * 90.0 * t), 0.0).astype(np.float32)
+    stems = {"vocals": voc, "drums": drums, "piano": np.zeros(n, dtype=np.float32), "guitar": np.zeros(n, dtype=np.float32), "other": np.zeros(n, dtype=np.float32)}
+    music_score = {
+        "sections": [
+            {"role": "verse", "start_bar": 0, "end_bar": 10},
+            {"role": "outro", "start_bar": 10, "end_bar": 12},
+        ],
+    }
+    res = elevate_to_high_diff_release(
+        notes, keys=7, bpm=bpm, offset_ms=0.0, target_stars=7.8, music_score=music_score, stems=stems, sample_rate=sr, seed=5,
+    )
+    rep = res["report"]
+    assert validate(res["notes"], 7)["valid"] is True
+    assert rep["rescued_verse_notes"] >= 6, rep
+    # Dead-air outro (bars 10..12) must remain completely empty!
+    assert all(x.start < int(10 * bar_ms) + 50 for x in res["notes"])
+
