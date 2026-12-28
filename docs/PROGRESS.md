@@ -5,20 +5,19 @@
 
 ## 当前有效状态
 
-- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#33）已全部完成并推送 `main`**。
-  - **工单 #33 — 修复 `o2jam_split_hand` 取模奇偶撞车与改派偏左 Bug（左右手 50.0% 精准均衡）**：
-    - `manialab/compiler/high_diff_elevator.py`：
-      - `o2jam_split_hand` 固定在 `(b // 2) % 4 == 2`（每 8 小节出现一次），换手条件由 `(b // 2) % 2 == 0`（恒真偏左死代码）修正为 `(b // 8) % 2 == 0`，严格左右手交替。
-      - `_purge_added_fast_jacks` 改派违规 `hd_*` 音符时按当前较轻的手/轨动态排序，消除从左到右扫描偏左；诊断新增 `outer_lane_diff` 与 `max_window_hand_skew`。
-    - **真实《起风了》均衡无纵连 `.osz` 校验通过**（`起风了-v31-O2Jam8Plus-Balanced-20261228-135226.osz`，`5.01 MB`，包内每个 `.osu` 均验证 **`386.0ms, 150.000 BPM`**）：
-      - `O2Jam-Release-8.8`：**`7.89★`**（`4,644` 物件，**`left_ratio=0.500`**，米点 **`L=461 vs R=460 (50.1%)`**，`00:40` 窗 **`55.7% → 50.0%`**，`02:20` 窗 **`57.3% → 52.8%`**，`outer_lane_diff: 53 → 34`，`chains_3plus=0`，`fast_jacks=10`，`Bar 65=17` 音）。
+- **阶段**：ManiaLab 3.0 **工单 #06–#18 已全部完成**（已打 `v3.0.0`）；**ManiaLab 3.1 升级（工单 #19–#34）已全部完成并推送 `main`**。
+  - **工单 #34 — 普通模式「后比前难」递进弧线护栏 + 批量/单曲「取消生成」按钮（支持暂停后续跑）**：
+    - `manialab/v32_structure_arc.py`：强化前→后递进斜率（上限 `+0.55 → +0.95`）并新增单调递进后置校正，确保 `chorus 1 < chorus 2 < final_chorus` 且 `pre_chorus` 低于紧随副歌；《冻结》实测弧线：`intro 4.65 → interlude 4.75 → chorus1 5.59 → interlude 5.15 → pre_chorus 5.62 → chorus2 6.02 → final_chorus 6.45 → outro 4.95`。
+    - `scripts/v32_section_worker.py` & `manialab/v32/pipeline.py`：`_run_anti_inversion_rerolls` 新增 `final_chorus_not_peak`、`later_chorus_easier_than_earlier`、`early_chorus_overshot_later_chorus`、`pre_chorus_harder_than_chorus` 四项重抽护栏，普通模式默认 `max_rerolls=3`。
+    - `manialab/agent/surgical_director.py`：为 `plan_v32_section_arc` 补充递进提示词与 LLM 输出副歌单调递增校正。
+    - `static/index.html`、`static/js/batch-ui.js`、`static/app.js`：批量页新增 `batchCancelBtn`（**取消生成**，联动 `POST /api/jobs/<jid>/cancel` 暂停生成并保留已完成曲目供「续跑未完成」继续），修复历史下拉 `cancelled` 标签显示，完善单曲 `singleCancelBtn` 文案与状态恢复。
 - **验证状态**：
-  - `pytest -q`：**906 passed, 1 skipped in 53.10s**；`test_high_diff_elevator.py` **16 passed in 6.51s**。
+  - `pytest -q`：**909 passed, 1 skipped in 59.03s**。
 - **分支与工作区**：仅 `main` 单分支、仓库根目录单 worktree；既有 `v3.0.0` 标签已推送；严禁提交 `workspace_exp/`、音频、参考谱、模型权重或 API Key。
 
 ## 下一步建议
 
-1. 在 osu! 内实打验收 `起风了-v31-O2Jam8Plus-Balanced-20261228-135226.osz` 的左右手与 1/7 轨均衡手感。
+1. 启动 ManiaLab 实测批量页「取消生成」按钮暂停与「续跑未完成」续跑流程，并重新生成一版《冻结》验证「后比前难」递进手感。
 
 ## 已锁定关键决策备忘（防后续模型跑偏）
 
@@ -28,17 +27,17 @@
 
 ## 最近 5 张已完成工单
 
-### 1. 工单 #33 — 修复 `o2jam_split_hand` 取模奇偶撞车与改派偏左 Bug（当前）
-- 左右手 **`50.0%`**、米点 **`461 vs 460`**、`00:40`/`02:20` 偏左窗修复；`pytest` 906 passed。
+### 1. 工单 #34 — 普通模式「后比前难」递进弧线护栏 + 批量/单曲「取消生成」按钮（当前）
+- 强化 `v32_structure_arc` / `v32_section_worker` / `surgical_director` 三层递进护栏；批量页上线「取消生成」支持暂停与续跑；`pytest` 909 passed。
 
-### 2. 工单 #32 — 彻底根除 `1/4` 叠键与单轨纵连机关枪（`8ff7be4`）
+### 2. 工单 #33 — 修复 `o2jam_split_hand` 取模奇偶撞车与改派偏左 Bug（`96cdebf`）
+- 左右手 **`50.0%`**、米点 **`461 vs 460`**、`00:40`/`02:20` 偏左窗修复。
+
+### 3. 工单 #32 — 彻底根除 `1/4` 叠键与单轨纵连机关枪（`8ff7be4`）
 - `min_jack_gap=165ms`、`o2jam_split_hand` 往返轮转、删除 `hd_jack`、新增 `_purge_added_fast_jacks`；`jack_chains_3plus: 206 → 0`。
 
-### 3. 工单 #31 — 修复 `o2jam_dump_accent` 提前 `continue` Bug + 狗啃面尾 + 内轨呼吸上限（`ddb685f`）
+### 4. 工单 #31 — 修复 `o2jam_dump_accent` 提前 `continue` Bug + 狗啃面尾 + 内轨呼吸上限（`ddb685f`）
 - 修复单根狗啃面尾与独立 `1/8` Dump 循环，解锁内轨呼吸空间。
 
-### 4. 工单 #30 — O2Jam 多风格非破坏性 6 层精修 + 长主歌 A1→A2 爬坡 + 呼吸口保护（`9a4ec23`）
+### 5. 工单 #30 — O2Jam 多风格非破坏性 6 层精修 + 长主歌 A1→A2 爬坡 + 呼吸口保护（`9a4ec23`）
 - 新增 Layer 0 主歌补洞、鼓断呼吸口保护、长主歌 A1→A2 切分、4 风格轮换与选项 A 狗啃面尾。
-
-### 5. 工单 #29 — 真 `150.0 BPM` 导出同步 + 起音脚校准 + 非破坏性 `Class659`/`Class824` 精修（`3f6b9f5`）
-- 修复 `export_routes.py` 单红线残留、校准 `refine_bpm_phase_lock` 起音脚至 `386.0ms`，删除机械楼梯 `_sculpt_climax_bar`。

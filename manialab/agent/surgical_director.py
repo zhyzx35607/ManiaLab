@@ -32,6 +32,10 @@ _ARC_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的**华语歌曲专属** V32 旗舰
 底层会用十万张 Ranked 人类谱面训练的 Mapperatorinator V32 旗舰版直接写出整首歌的 6–10K 键型。
 你的任务不是重写音符，而是给出贴合这首中文歌呼吸与副歌推进的**逐段起伏微调**（允许 `hold_note_ratio` 填 `null` 让模型直接听音频决定米/面比例）。
 
+【递进铁律（严禁前难后易）】
+- 整首歌必须层层推进、后比前难：首段副歌适度克制 < 后续副歌逐步推进 < 最终副歌（`final_chorus`）必须是全曲最高潮；
+- 主歌与 `pre_chorus` 的 `difficulty_delta` 不得高于紧随其后的副歌。
+
 请只返回合法 JSON 对象：
 {
   "section_arc_overrides": [
@@ -181,6 +185,30 @@ def plan_v32_section_arc(
                 "hold_note_ratio": ln,
                 "reason": str(item.get("reason") or "")[:120],
             })
+    # Enforce monotonic chorus progression on LLM overrides (later >= earlier + 0.15).
+    sec_list = music_score.get("sections") or []
+    chorus_ov_indices = []
+    for ov_idx, ov in enumerate(cleaned):
+        mid_ms = 0.5 * (ov["start_ms"] + ov["end_ms"])
+        for sec in sec_list:
+            if not isinstance(sec, dict):
+                continue
+            role = str(sec.get("role") or "")
+            s_sec = sec.get("start_ms")
+            e_sec = sec.get("end_ms")
+            if isinstance(s_sec, (int, float)) and isinstance(e_sec, (int, float)):
+                if s_sec <= mid_ms <= e_sec and role in ("chorus", "final_chorus"):
+                    chorus_ov_indices.append(ov_idx)
+                    break
+    if len(chorus_ov_indices) >= 2:
+        c0 = chorus_ov_indices[0]
+        cleaned[c0]["difficulty_delta"] = round(min(cleaned[c0]["difficulty_delta"], 0.25), 3)
+        for k in range(1, len(chorus_ov_indices)):
+            prev_i = chorus_ov_indices[k - 1]
+            cur_i = chorus_ov_indices[k]
+            floor_d = round(min(1.0, cleaned[prev_i]["difficulty_delta"] + 0.15), 3)
+            if cleaned[cur_i]["difficulty_delta"] < floor_d:
+                cleaned[cur_i]["difficulty_delta"] = floor_d
     return cleaned
 
 

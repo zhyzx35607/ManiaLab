@@ -19,6 +19,7 @@
   const state = {
     items: [], // { id, title, artist, bpm, offset, cached, override, status, message, candidateIds, summary, error }
     activeBatchId: null,
+    activeJobId: null,
     viewingHistory: false,
     historyBatches: [],
     running: false,
@@ -77,9 +78,11 @@
       ? '运行中'
       : job.status === 'error'
         ? '含失败'
-        : job.status === 'interrupted'
-          ? '已中断'
-          : '已完成';
+        : job.status === 'cancelled'
+          ? '已取消'
+          : job.status === 'interrupted'
+            ? '已中断'
+            : '已完成';
     return `${timeStr} · ${done}/${total} 首 · ${stateTag} (${String(job.id || '').slice(0, 8)})`;
   }
 
@@ -170,11 +173,19 @@
   function updateSummary() {
     const countLabel = document.getElementById('batchCountLabel');
     const runBtn = document.getElementById('batchRunBtn');
+    const cancelBtn = document.getElementById('batchCancelBtn');
     const zipBtn = document.getElementById('batchExportZipBtn');
     const packBtn = document.getElementById('batchExportPackBtn');
     const hasDone = state.items.some((item) => item.candidateIds && item.candidateIds.length > 0);
     if (countLabel) countLabel.textContent = `已加入 ${state.items.length} 首（最多 20 首）`;
     if (runBtn) runBtn.disabled = state.running || state.items.length === 0;
+    if (cancelBtn) {
+      cancelBtn.classList.toggle('hidden', !(state.running && state.activeJobId));
+      if (!state.running) {
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = '取消生成';
+      }
+    }
     if (zipBtn) zipBtn.disabled = state.running || !hasDone;
     if (packBtn) packBtn.disabled = state.running || !hasDone;
   }
@@ -504,6 +515,7 @@
 
   async function pollBatchReconnect(jobId) {
     state.running = true;
+    state.activeJobId = jobId;
     syncRowsInPlace();
     const statusText = document.getElementById('batchStatusText');
     const resumeBtn = document.getElementById('batchResumeBtn');
@@ -511,12 +523,16 @@
       const finalJob = await pollJob(jobId, (snapshot) => {
         applySnapshot(snapshot);
       });
-      await refreshHydratedJobInPlace(jobId);
+      const hydrated = await refreshHydratedJobInPlace(jobId);
       state.viewingHistory = true;
       if (finalJob.status === 'done') {
         if (statusText) statusText.textContent = '批量抽卡全部完成，可点「查看详情」审阅或打包导出';
         if (resumeBtn) resumeBtn.classList.add('hidden');
         showToast('批量抽卡全部完成', 'ok');
+      } else if (finalJob.status === 'cancelled') {
+        if (statusText) statusText.textContent = '生成已暂停（已完成曲目已保留，可点「续跑未完成」继续）';
+        if (resumeBtn) resumeBtn.classList.toggle('hidden', hydrated?.resume_available === false);
+        showToast('已暂停生成，可随时点「续跑未完成」继续', 'info');
       } else {
         if (statusText) statusText.textContent = `批次未全部完成：${mapStatusLabel(finalJob.status)}`;
         if (resumeBtn) resumeBtn.classList.remove('hidden');
@@ -527,6 +543,7 @@
       if (statusText) statusText.textContent = `续接批次失败：${err.message}`;
     } finally {
       state.running = false;
+      state.activeJobId = null;
       syncRowsInPlace();
     }
   }
@@ -698,6 +715,8 @@
       };
       const submitted = await apiJson('/api/batch/agent-generate', { method: 'POST', json: payload });
       state.activeBatchId = submitted.id;
+      state.activeJobId = submitted.id;
+      syncRowsInPlace();
       try {
         sessionStorage.setItem(STORAGE_KEY_BATCH_ID, submitted.id);
       } catch (_err) {
@@ -708,11 +727,15 @@
       const finalJob = await pollJob(submitted.id, (snapshot) => {
         applySnapshot(snapshot);
       });
-      await refreshHydratedJobInPlace(submitted.id);
+      const hydrated = await refreshHydratedJobInPlace(submitted.id);
       state.viewingHistory = true;
       if (finalJob.status === 'done') {
         if (statusText) statusText.textContent = '批量抽卡全部完成，可点「查看详情」审阅或打包导出';
         showToast('批量抽卡全部完成', 'ok');
+      } else if (finalJob.status === 'cancelled') {
+        if (statusText) statusText.textContent = '生成已暂停（已完成曲目已保留，可点「续跑未完成」继续）';
+        if (resumeBtn) resumeBtn.classList.toggle('hidden', hydrated?.resume_available === false);
+        showToast('已暂停生成，可随时点「续跑未完成」继续', 'info');
       } else {
         if (statusText) statusText.textContent = `批次未全部完成：${mapStatusLabel(finalJob.status)}`;
         if (resumeBtn) resumeBtn.classList.remove('hidden');
@@ -724,6 +747,7 @@
       showToast(err.message, 'error');
     } finally {
       state.running = false;
+      state.activeJobId = null;
       syncRowsInPlace();
     }
   }
@@ -746,6 +770,8 @@
           per_project_overrides: { [item.id]: ov },
         },
       });
+      state.activeJobId = submitted.id;
+      syncRowsInPlace();
       const finalJob = await pollJob(submitted.id, (snapshot) => {
         const row = Array.isArray(snapshot.items) ? snapshot.items[0] : null;
         if (row) {
@@ -762,7 +788,11 @@
       } catch (_err) {
         // Fallback to poll snapshot row.
       }
-      if (finalJob.status === 'done' && row) {
+      if (finalJob.status === 'cancelled') {
+        item.status = '已取消';
+        item.message = '已暂停重抽';
+        showToast('已暂停重抽', 'info');
+      } else if (finalJob.status === 'done' && row) {
         const ids = extractCandidateIds(row);
         if (ids.length) item.candidateIds = ids;
         if (row.bpm !== undefined && row.bpm !== null) item.bpm = row.bpm;
@@ -787,7 +817,29 @@
       showToast(err.message, 'error');
     } finally {
       state.running = false;
+      state.activeJobId = null;
       syncRowsInPlace();
+    }
+  }
+
+  async function cancelBatch() {
+    if (!state.activeJobId) return;
+    const cancelBtn = document.getElementById('batchCancelBtn');
+    const statusText = document.getElementById('batchStatusText');
+    if (cancelBtn) {
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = '正在停止…';
+    }
+    try {
+      await apiJson(`/api/jobs/${encodeURIComponent(state.activeJobId)}/cancel`, { method: 'POST', json: {} });
+      if (statusText) statusText.textContent = '正在停止生成，已完成曲目将保留…';
+      showToast('正在停止生成…', 'info');
+    } catch (err) {
+      if (cancelBtn) {
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = '取消生成';
+      }
+      showToast(`取消失败：${err.message}`, 'error');
     }
   }
 
@@ -802,21 +854,31 @@
         json: {},
       });
       state.activeBatchId = submitted.id;
+      state.activeJobId = submitted.id;
+      syncRowsInPlace();
       try {
         sessionStorage.setItem(STORAGE_KEY_BATCH_ID, submitted.id);
       } catch (_err) {
         // Ignore storage errors.
       }
-      await pollJob(submitted.id, (snapshot) => {
+      const finalJob = await pollJob(submitted.id, (snapshot) => {
         applySnapshot(snapshot);
       });
-      await refreshHydratedJobInPlace(submitted.id);
+      const hydrated = await refreshHydratedJobInPlace(submitted.id);
       state.viewingHistory = true;
+      if (finalJob.status === 'cancelled') {
+        const statusText = document.getElementById('batchStatusText');
+        const resumeBtn = document.getElementById('batchResumeBtn');
+        if (statusText) statusText.textContent = '生成已暂停（已完成曲目已保留，可点「续跑未完成」继续）';
+        if (resumeBtn) resumeBtn.classList.toggle('hidden', hydrated?.resume_available === false);
+        showToast('已暂停生成，可随时点「续跑未完成」继续', 'info');
+      }
       await loadBatchHistory({ autoRestore: false });
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
       state.running = false;
+      state.activeJobId = null;
       syncRowsInPlace();
     }
   }
@@ -846,6 +908,7 @@
       importBatchFiles,
     );
     document.getElementById('batchRunBtn')?.addEventListener('click', runBatch);
+    document.getElementById('batchCancelBtn')?.addEventListener('click', cancelBatch);
     document.getElementById('batchResumeBtn')?.addEventListener('click', resumeBatch);
     document.getElementById('batchExportZipBtn')?.addEventListener('click', () => exportBatch(false));
     document.getElementById('batchExportPackBtn')?.addEventListener('click', () => exportBatch(true));

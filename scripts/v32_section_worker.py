@@ -482,6 +482,11 @@ def _run_anti_inversion_rerolls(
     max_chorus_sr = max(chorus_srs) if chorus_srs else None
     max_early_sr = max(early_non_chorus_srs) if early_non_chorus_srs else None
 
+    chorus_rows_ordered = [
+        r for r in valid_rows if r["role"] in ("chorus", "final_chorus")
+    ]
+    valid_pos_by_index = {r["index"]: p for p, r in enumerate(valid_rows)}
+
     flagged = []
     for row in valid_rows:
         sr = row["measured_sr"]
@@ -502,6 +507,14 @@ def _run_anti_inversion_rerolls(
                 reason = "early_section_overshot_target"
                 desired_delta = max(-1.6, min(-0.50, rel_target - sr))
                 priority = 1.0 + abs(desired_delta)
+        elif role == "pre_chorus":
+            vp = valid_pos_by_index.get(row["index"], -1)
+            if vp >= 0 and vp + 1 < len(valid_rows):
+                nxt_row = valid_rows[vp + 1]
+                if nxt_row["role"] in ("chorus", "final_chorus") and sr > nxt_row["measured_sr"] + 0.15:
+                    reason = "pre_chorus_harder_than_chorus"
+                    desired_delta = max(-1.5, min(-0.55, nxt_row["measured_sr"] - 0.25 - sr))
+                    priority = 2.1 + (sr - nxt_row["measured_sr"])
         elif role in ("chorus", "final_chorus"):
             floor_hit = False
             if use_rosu and min_chorus_stars is not None and row["rosu_sr"] is not None:
@@ -519,6 +532,29 @@ def _run_anti_inversion_rerolls(
                     priority = 3.5 + deficit * 0.1
                     floor_hit = True
             if not floor_hit:
+                # Progressive crescendo checks: final chorus must peak, later choruses >= earlier choruses.
+                prior_valid = [r["measured_sr"] for r in valid_rows if r["index"] < row["index"]]
+                earlier_choruses = [r["measured_sr"] for r in chorus_rows_ordered if r["index"] < row["index"]]
+                later_choruses = [r["measured_sr"] for r in chorus_rows_ordered if r["index"] > row["index"]]
+                if role == "final_chorus" and prior_valid:
+                    max_prior_sr = max(prior_valid)
+                    if sr < max_prior_sr + 0.05:
+                        reason = "final_chorus_not_peak"
+                        desired_delta = min(2.0, max(0.75, max_prior_sr + 0.40 - sr))
+                        priority = 3.2 + (max_prior_sr - sr)
+                elif role == "chorus" and earlier_choruses:
+                    earlier_max = max(earlier_choruses)
+                    if sr < earlier_max - 0.05:
+                        reason = "later_chorus_easier_than_earlier"
+                        desired_delta = min(1.8, max(0.65, earlier_max + 0.35 - sr))
+                        priority = 2.8 + (earlier_max - sr)
+                elif role == "chorus" and not earlier_choruses and later_choruses:
+                    later_max = max(later_choruses)
+                    if sr > later_max + 0.35:
+                        reason = "early_chorus_overshot_later_chorus"
+                        desired_delta = max(-1.4, min(-0.55, later_max - 0.20 - sr))
+                        priority = 2.2 + (sr - later_max)
+            if reason is None:
                 if max_early_sr is not None and sr < max_early_sr + 0.05:
                     reason = "chorus_easier_than_early_section"
                     desired_delta = min(1.6, max(0.50, rel_target - sr))
@@ -616,6 +652,10 @@ def _run_anti_inversion_rerolls(
                 accepted = cand_count >= 4 and float(cand_rosu) > float(row["rosu_sr"]) + 0.10
             else:
                 accepted = cand_count >= 4 and float(cand_strain) > float(row["strain"]) + 0.8
+        elif reason in ("final_chorus_not_peak", "later_chorus_easier_than_earlier"):
+            accepted = after_sr is not None and cand_count >= 4 and after_sr > before_sr + 0.10
+        elif reason in ("early_chorus_overshot_later_chorus", "pre_chorus_harder_than_chorus"):
+            accepted = after_sr is not None and cand_count >= 4 and after_sr < before_sr - 0.10
         else:
             accepted = (
                 after_sr is not None

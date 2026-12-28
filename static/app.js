@@ -620,6 +620,8 @@
       state.activeJobId = null;
       genBtn.disabled = !state.project;
       cancelBtn.classList.add('hidden');
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = '取消生成';
     }
   }
 
@@ -867,9 +869,19 @@
     document.getElementById('singleDownloadOszBtn')?.addEventListener('click', downloadSingleOsz);
     document.getElementById('singleCancelBtn')?.addEventListener('click', async () => {
       if (!state.activeJobId) return;
+      const btn = document.getElementById('singleCancelBtn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '正在取消…';
+      }
       try {
         await apiJson(`/api/jobs/${encodeURIComponent(state.activeJobId)}/cancel`, { method: 'POST', json: {} });
+        showToast('正在取消当前生成…', 'info');
       } catch (err) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '取消生成';
+        }
         showToast(err.message, 'error');
       }
     });

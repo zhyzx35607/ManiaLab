@@ -388,7 +388,7 @@ def _run_v32_inference(
                 )
                 else {
                     "enabled": True,
-                    "max_rerolls": 2,
+                    "max_rerolls": 3,
                     "keycount": model_keys,
                 }
             ),

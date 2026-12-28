@@ -820,3 +820,84 @@ def test_anti_inversion_rerolls_inverted_early_verse_and_weak_final_chorus(tmp_p
     assert reroll_by_role["final_chorus"]["new_difficulty"] > reroll_by_role["final_chorus"]["old_difficulty"]
     assert reroll_by_role["final_chorus"]["after_sr"] > reroll_by_role["final_chorus"]["before_sr"]
 
+
+def test_anti_inversion_rerolls_front_heavy_chorus_and_weak_final_chorus(tmp_path):
+    """Reproduce 《冻结》-style inversion: Chorus 1 > Chorus 2 & Final Chorus."""
+    from types import SimpleNamespace
+    from pathlib import Path
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "v32_section_worker_t34",
+        Path(__file__).resolve().parents[1] / "scripts" / "v32_section_worker.py",
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    audio = tmp_path / "song.wav"
+    audio.write_bytes(b"RIFF")
+    ref_chart = tmp_path / "ref.osu"
+    ref_chart.write_text(
+        "osu file format v14\n\n[General]\nMode:3\n\n[Metadata]\nTitle:T\n\n"
+        "[Difficulty]\nCircleSize:7\n\n[TimingPoints]\n0,500,4,2,0,70,1,0\n\n[HitObjects]\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "out"
+    output.mkdir()
+
+    def make_objs(start_ms: int, end_ms: int, step_ms: int) -> str:
+        lines = []
+        t = start_ms + 200
+        lane = 0
+        while t < end_ms - 200:
+            x = int((lane + 0.5) * 512 / 7)
+            lines.append(f"{x},192,{t},1,0,0:0:0:0:")
+            t += step_ms
+            lane = (lane + 1) % 7
+        return "\n".join(lines)
+
+    plan_sections = [
+        {"start_ms": 0, "end_ms": 12000, "role": "chorus", "difficulty": 5.8},
+        {"start_ms": 12000, "end_ms": 24000, "role": "chorus", "difficulty": 6.2},
+        {"start_ms": 24000, "end_ms": 36000, "role": "final_chorus", "difficulty": 6.6},
+    ]
+
+    def generate(gen_args, *, beatmap_path, output_path, **_kwargs):
+        s, e = int(gen_args.start_time), int(gen_args.end_time)
+        is_reroll = "anti-inversion-ctx-" in str(beatmap_path)
+        if s == 0:
+            step = 350 if is_reroll else 150  # Chorus 1 too hard initially
+        elif s == 12000:
+            step = 180 if is_reroll else 450  # Chorus 2 too easy initially
+        else:
+            step = 130 if is_reroll else 320  # Final Chorus too weak initially
+        prev = Path(beatmap_path).read_text(encoding="utf-8")
+        out_file = Path(output_path) / f"gen_{s}_{e}_{'rr' if is_reroll else 'init'}.osu"
+        out_file.write_text(prev.rstrip() + "\n" + make_objs(s, e, step) + "\n", encoding="utf-8")
+        return None, str(out_file)
+
+    inference = SimpleNamespace(
+        get_default_logger=lambda: object(),
+        get_config=lambda a: (a.difficulty, a.hold_note_ratio),
+        generate=generate,
+        setup_inference_environment=lambda seed: None,
+    )
+    args = SimpleNamespace(
+        difficulty=6.0, hold_note_ratio=0.45, mania_column_temperature=1.0,
+        descriptors=None, negative_descriptors=None, year=None, cfg_scale=1.0,
+        temperature=0.9, gamemode=3, keycount=7, do_sample=True, num_beams=1,
+        use_server=False, timeshift_bias=0.4, lookback=0.5, seed=20261228,
+        train=SimpleNamespace(data=SimpleNamespace(types_first=False, add_snapping=True)),
+    )
+    result = mod.generate_section_passes(
+        inference, args, object(), object(),
+        [{"name": "main", "audio_path": str(audio), "reference_chart": str(ref_chart), "sections": plan_sections}],
+        audio_path=audio, reference_chart=ref_chart, output_dir=output,
+        anti_inversion={"enabled": True, "max_rerolls": 3, "keycount": 7},
+    )
+    ai = result["anti_inversion"]
+    reasons = {r["reason"] for r in ai["rerolls"]}
+    assert "final_chorus_not_peak" in reasons
+    assert "later_chorus_easier_than_earlier" in reasons
+    assert ai["rerolls_accepted"] >= 2
+

@@ -474,3 +474,42 @@ def test_split_hand_alternates_left_and_right_hands_evenly():
     assert any(n.lane in (0, 1, 2) for n in split_notes)
     assert any(n.lane in (4, 5, 6) for n in split_notes)
 
+
+def test_plan_v32_section_arc_enforces_monotonic_chorus_progression():
+    from manialab.agent.surgical_director import plan_v32_section_arc
+
+    class _MockClient:
+        def chat_json(self, *_args, **_kwargs):
+            return {
+                "section_arc_overrides": [
+                    {"start_ms": 60000, "end_ms": 90000, "difficulty_delta": 0.65, "hold_note_ratio": None},
+                    {"start_ms": 180000, "end_ms": 210000, "difficulty_delta": 0.10, "hold_note_ratio": None},
+                    {"start_ms": 210000, "end_ms": 250000, "difficulty_delta": 0.15, "hold_note_ratio": None},
+                ],
+            }
+
+    score = {
+        "sections": [
+            {"role": "chorus", "start_ms": 60000, "end_ms": 90000},
+            {"role": "chorus", "start_ms": 180000, "end_ms": 210000},
+            {"role": "final_chorus", "start_ms": 210000, "end_ms": 250000},
+        ],
+    }
+    ov = plan_v32_section_arc(score, {}, client=_MockClient())
+    assert len(ov) == 3
+    assert ov[0]["difficulty_delta"] <= 0.25
+    assert ov[1]["difficulty_delta"] >= ov[0]["difficulty_delta"] + 0.15
+    assert ov[2]["difficulty_delta"] >= ov[1]["difficulty_delta"] + 0.15
+
+
+def test_cancel_generation_buttons_present_in_html():
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="singleCancelBtn"' in html
+    assert 'id="batchCancelBtn"' in html
+    assert "取消生成" in html
+    batch_js = (Path(__file__).resolve().parents[1] / "static" / "js" / "batch-ui.js").read_text(encoding="utf-8")
+    assert "batchCancelBtn" in batch_js
+    assert "/api/jobs/" in batch_js and "/cancel" in batch_js
+

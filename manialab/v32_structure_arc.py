@@ -611,8 +611,8 @@ def _analyze_real_audio_v5(
             confidence = 0.64
             evidence = ["baseline_arrangement"]
 
-        # Continuous standard difficulty delta ([-0.85, +0.55]):
-        # blends musical intensity, macro progression tilt, and role caps.
+        # Continuous standard difficulty delta ([-0.85, +0.95]):
+        # blends musical intensity, strong macro progression tilt, and role caps.
         if spread < 0.18:
             if role == "outro":
                 delta = -0.70
@@ -622,23 +622,23 @@ def _analyze_real_audio_v5(
                 delta = -0.50 + 0.95 * min(1.0, pos / 0.82)
         else:
             int_component = -0.65 + 0.90 * min(1.0, max(0.0, (rel_int - 0.15) / 0.85))
-            prog_component = -0.22 + 0.44 * min(1.0, max(0.0, pos / 0.82))
+            prog_component = -0.36 + 0.82 * min(1.0, max(0.0, pos / 0.84))
             nudge_key = "final_chorus" if is_final_chorus else role
             role_nudge = {
-                "intro": -0.20,
-                "outro": -0.25,
-                "interlude": -0.10,
-                "verse": -0.05,
-                "pre_chorus": 0.0,
-                "chorus": 0.08,
-                "final_chorus": 0.18,
+                "intro": -0.25,
+                "outro": -0.30,
+                "interlude": -0.15,
+                "verse": -0.08,
+                "pre_chorus": -0.02,
+                "chorus": 0.12,
+                "final_chorus": 0.36,
             }[nudge_key]
             delta = int_component + prog_component + role_nudge
             if pos < 0.15:
                 delta = min(delta, -0.30)
             if role == "outro":
                 delta = min(delta, -0.55)
-            delta = max(-0.85, min(0.55, delta))
+            delta = max(-0.85, min(0.95, delta))
 
         row["role"] = role
         row["is_final_chorus"] = is_final_chorus
@@ -654,6 +654,40 @@ def _analyze_real_audio_v5(
                 "end_ms": w_row["end_ms"],
                 "role": role,
             })
+
+    # Monotonic progressive crescendo guard: later choruses & final chorus build higher,
+    # while pre-choruses and early verses stay below the chorus they lead into.
+    chorus_order = [i for i, r in enumerate(macro_windows) if r.get("role") == "chorus"]
+    if len(chorus_order) >= 2:
+        c0 = chorus_order[0]
+        macro_windows[c0]["target_difficulty_delta"] = round(
+            min(float(macro_windows[c0]["target_difficulty_delta"]), 0.20), 3,
+        )
+        for pos_k in range(1, len(chorus_order)):
+            prev_i = chorus_order[pos_k - 1]
+            cur_i = chorus_order[pos_k]
+            prev_d = float(macro_windows[prev_i]["target_difficulty_delta"])
+            cur_d = float(macro_windows[cur_i]["target_difficulty_delta"])
+            step = 0.32 if pos_k == len(chorus_order) - 1 else 0.28
+            floor_d = max(0.55, prev_d + step) if pos_k == len(chorus_order) - 1 else (prev_d + step)
+            if cur_d < floor_d:
+                macro_windows[cur_i]["target_difficulty_delta"] = round(min(0.95, floor_d), 3)
+        first_chorus_d = float(macro_windows[c0]["target_difficulty_delta"])
+        for i, r in enumerate(macro_windows):
+            role_i = r.get("role")
+            if role_i == "pre_chorus" and i + 1 < len(macro_windows) and (i + 1) in chorus_set:
+                nxt_d = float(macro_windows[i + 1]["target_difficulty_delta"])
+                r["target_difficulty_delta"] = round(
+                    max(-0.85, min(float(r["target_difficulty_delta"]), nxt_d - 0.25)), 3,
+                )
+            elif role_i in ("verse", "interlude") and float(r.get("mid_pos", 0.0)) < 0.50:
+                r["target_difficulty_delta"] = round(
+                    max(-0.85, min(float(r["target_difficulty_delta"]), first_chorus_d - 0.25)), 3,
+                )
+            elif role_i == "intro":
+                r["target_difficulty_delta"] = round(min(float(r["target_difficulty_delta"]), -0.30), 3)
+            elif role_i == "outro":
+                r["target_difficulty_delta"] = round(min(float(r["target_difficulty_delta"]), -0.55), 3)
 
     # High-confidence Chroma repeated-section links (supports differing section lengths!)
     repeat_thresh = min(0.93, float(motif_similarity_threshold))
