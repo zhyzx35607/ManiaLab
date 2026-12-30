@@ -953,6 +953,32 @@ def _apply_bar_sculpt(
                         out_in.append(Note(start=n.start, end=n.end, lane=m_lane, strength=n.strength, source="surgical_mirror_landmark", id=n.id, raw="", voice=n.voice))
         return outside + out_in, ""
 
+    if kind == "choreograph_window":
+        if not (2 <= eb - sb <= 4):
+            return None, "choreograph_window_must_be_2_to_4_bars"
+        from .sculpted_choreographer import GRAMMAR_NAMES, choreograph_section
+
+        grammar = str(sculpt.get("grammar") or "wave_pillar_sea")
+        if grammar not in GRAMMAR_NAMES:
+            grammar = "wave_pillar_sea"
+        outside = [n for n in notes if not (w_start - 1.0 <= n.start < w_end - 1.0)]
+        ch_notes, _rep = choreograph_section(
+            notes,
+            start_bar=sb,
+            end_bar=eb,
+            grammar=grammar,
+            keys=keys,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            meter=max(1, int(round(bar_ms / max(1.0, beat_ms)))),
+            division=4,
+            intensity=0.55,
+            target_density_mode="normal",
+        )
+        if not ch_notes:
+            return None, "empty_choreograph_window"
+        return outside + ch_notes, ""
+
     return None, f"unknown_sculpt:{kind}"
 
 

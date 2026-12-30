@@ -64,7 +64,8 @@ _SURGICAL_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的**华语歌曲专属**后置
      - `"convergent_release"`（1–2 小节梯按齐放，`align_beat`: 可选浮点拍位）
      - `"hybrid_texture"`（1–4 小节同轮廓米面材质互换，`mode`: `"outer_ln"`|`"inner_ln"`|`"alternate_ln"`|`"flip_by_bar"`）
      - `"mirror_landmark"`（严格限 1–2 小节高潮/转折镜面对称地标，严禁整段滥用）
-     `[{"kind": "...", "start_bar": int, "end_bar": int, "beats": 0.75, "lane_subset": "even_polarity"|"odd_polarity"|"outer"|"inner", "anchor_side": "alternate", "direction": "outward", "mode": "flip_by_bar"}]`
+     - `"choreograph_window"`（2–4 小节「锁采音·换骨架」高光排键重写，不改总音数只重塑手型；`grammar`: `"wave_pillar_sea"`|`"hand_block_fan"`|`"sculpt_contrast_suite"`|`"prechorus_lock_buildup"`|`"rice_hybrid_groove"`）
+     `[{"kind": "...", "start_bar": int, "end_bar": int, "beats": 0.75, "lane_subset": "even_polarity"|"odd_polarity"|"outer"|"inner", "anchor_side": "alternate", "direction": "outward", "mode": "flip_by_bar", "grammar": "wave_pillar_sea"}]`
    - `beat_overrides`: **最多 12 个独立小节**的高光手绘小设计（每小节独立提交校验，放心创作转折起拍、记忆点乐句、呼应键型！）
      `[{"bar": int, "beat": float, "lane": 0..keys-1, "duration_beats": float, "replace_bar": bool, "note_tag": "说明"}]`
 
@@ -298,14 +299,40 @@ def build_adaptive_surgical_plan(
             "title": "人声句尾气口放手延展",
             "detail": f"在 {len(tail_exts)} 处长气口（≥550ms）轻柔延展长条尾端，不动其余键型。",
         })
+    bar_sculpts = []
+    for sec in (music_score.get("sections") or []):
+        role = str(sec.get("role") or "")
+        sb = int(sec.get("start_bar") or 0)
+        eb = int(sec.get("end_bar") or 0)
+        if role == "pre_chorus" and eb - sb >= 2:
+            bar_sculpts.append({
+                "kind": "choreograph_window",
+                "start_bar": max(sb, eb - 2),
+                "end_bar": eb,
+                "grammar": "prechorus_lock_buildup",
+            })
+            break
+    if not bar_sculpts:
+        for sec in (music_score.get("sections") or []):
+            role = str(sec.get("role") or "")
+            sb = int(sec.get("start_bar") or 0)
+            eb = int(sec.get("end_bar") or 0)
+            if role in ("final_chorus", "chorus") and eb - sb >= 4:
+                bar_sculpts.append({
+                    "kind": "choreograph_window",
+                    "start_bar": sb,
+                    "end_bar": sb + 2,
+                    "grammar": "hand_block_fan",
+                })
+                break
     return {
         "leak_fills": leak_fills,
         "motif_links": motif_links,
         "phrase_tail_extensions": tail_exts,
-        "bar_sculpts": [],
+        "bar_sculpts": bar_sculpts,
         "beat_overrides": [],
         "creation_notes": notes,
-        "summary": "保留 V32 旗舰 90%+ 原生键型，执行高置信人声漏音补全、重复段 Motif 与长气口句尾微雕。",
+        "summary": "保留 V32 旗舰 85%+ 原生键型，执行高置信人声漏音补全、重复段 Motif、长气口句尾微雕与局部高光排键。",
     }
 
 

@@ -445,6 +445,9 @@ def test_elevate_never_creates_fast_jacks_or_lane_spam_chains():
     rep = res["report"]
     assert validate(res["notes"], 7)["valid"] is True
     assert rep["retained_original_ratio"] >= 0.98
+    assert rep["retained_onset_ratio"] >= 0.98
+    assert rep["retained_lane_ratio"] < 0.85, rep
+    assert rep["choreographed_bars"] > 0, rep
     assert rep["jack_chains_3plus"] == 0, rep
     assert rep["fast_jack_pairs"] == 0, rep
     assert rep["max_jack_chain"] <= 1, rep
@@ -470,9 +473,9 @@ def test_split_hand_alternates_left_and_right_hands_evenly():
     rep = res["report"]
     assert validate(res["notes"], 7)["valid"] is True
     assert 0.47 <= rep["left_ratio"] <= 0.53, rep
-    split_notes = [n for n in res["notes"] if n.source == "hd_o2jam_split_hand"]
-    assert any(n.lane in (0, 1, 2) for n in split_notes)
-    assert any(n.lane in (4, 5, 6) for n in split_notes)
+    choreo_notes = [n for n in res["notes"] if str(n.source or "").startswith("ch_")]
+    assert any(n.lane in (0, 1, 2) for n in choreo_notes)
+    assert any(n.lane in (4, 5, 6) for n in choreo_notes)
 
 
 def test_plan_v32_section_arc_enforces_monotonic_chorus_progression():
@@ -546,6 +549,9 @@ def test_sculpted_ln_geometry_hybrid_chords_fan_convergent_and_breath_pockets():
     rep = res["report"]
     assert validate(res["notes"], 7)["valid"] is True
     assert rep["retained_original_ratio"] >= 0.98
+    assert rep["retained_onset_ratio"] >= 0.98
+    assert rep["retained_lane_ratio"] < 0.85, rep
+    assert rep["choreographed_bars"] > 0, rep
     assert rep["jack_chains_3plus"] == 0, rep
     assert rep["hybrid_chord_ratio"] >= 0.30, rep
     assert rep["sim_flat_release_ratio"] >= 0.15, rep

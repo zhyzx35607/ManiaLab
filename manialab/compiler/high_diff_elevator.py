@@ -32,6 +32,7 @@ from ..acoustic_audit import compute_tick_pitch_contour
 from ..domain import Note, export_osu, validate
 from ..mania_schema import hand_partition
 from ..v32_difficulty import measure_osu_chart
+from .sculpted_choreographer import choreograph_section
 
 
 _TIER_WEIGHTS = {
@@ -483,6 +484,21 @@ def measure_osu_strain_triggers(notes: list[Note], keys: int) -> dict[str, float
 
 
 def _retained_original_ratio(base_notes: list[Note], new_notes: list[Note], tol_ms: int = 15) -> float:
+    """Onset-time retention ratio (any lane within ±tol_ms) — proves 100% locked採音."""
+    if not base_notes:
+        return 1.0
+    starts = sorted(n.start for n in new_notes)
+    import bisect
+    kept = 0
+    for bn in base_notes:
+        idx = bisect.bisect_left(starts, bn.start - tol_ms)
+        if idx < len(starts) and abs(starts[idx] - bn.start) <= tol_ms:
+            kept += 1
+    return round(kept / float(len(base_notes)), 4)
+
+
+def _retained_lane_ratio(base_notes: list[Note], new_notes: list[Note], tol_ms: int = 15) -> float:
+    """Exact same-lane + same-timestamp retention ratio (honestly reflects re-choreographed lanes)."""
     if not base_notes:
         return 1.0
     by_lane: dict[int, list[int]] = defaultdict(list)
@@ -493,9 +509,7 @@ def _retained_original_ratio(base_notes: list[Note], new_notes: list[Note], tol_
     kept = 0
     for bn in base_notes:
         lst = by_lane.get(bn.lane)
-        if not lst:
-            continue
-        if any(abs(s - bn.start) <= tol_ms for s in lst):
+        if lst and any(abs(s - bn.start) <= tol_ms for s in lst):
             kept += 1
     return round(kept / float(len(base_notes)), 4)
 
@@ -726,9 +740,9 @@ def _purge_added_fast_jacks(
     (never scanning left-to-right ``0..keys-1``).
     """
     left_set, right_set, _center = hand_partition(keys)
-    orig_notes = [n for n in notes if not str(n.source or "").startswith("hd_")]
+    orig_notes = [n for n in notes if not (str(n.source or "").startswith("hd_") or str(n.source or "").startswith("ch_"))]
     added_notes = sorted(
-        [n for n in notes if str(n.source or "").startswith("hd_")],
+        [n for n in notes if (str(n.source or "").startswith("hd_") or str(n.source or "").startswith("ch_"))],
         key=lambda x: (x.start, x.lane, x.end),
     )
     lm: dict[int, list[tuple[int, int]]] = defaultdict(list)
@@ -1508,6 +1522,85 @@ def _apply_elevation_pass(
         work, keys, min_jack_gap=min_jack_gap, min_same_lane_gap=min_same_lane_gap,
     )
     cleaned = _sanitize_high_diff_notes(purged, keys, min_gap_ms=max(38, int(round(step_ms * 0.40))))
+
+    # Ticket #36: Lock onsets, re-choreograph cohesive 4-8 bar sections in verse_b / chorus / final_chorus!
+    # Keep intro, outro, breath (e.g. Bar 65 drum break), and verse_a verbatim as native V32 phrasing.
+    section_grammars_used: Counter[str] = Counter()
+    choreographed_bars = 0
+    if intensity >= 0.30 and cleaned:
+        rebuilt: list[Note] = []
+        hb_state = [0, 0]
+        chorus_blocks = 0
+        sculpt_suites_used = 0
+        b_cur = 0
+        while b_cur < total_bars:
+            tier_c = bar_tiers.get(b_cur, "verse_b")
+            if tier_c in ("breath", "intro", "outro", "verse_a"):
+                b0 = offset_ms + b_cur * bar_ms
+                b1 = b0 + bar_ms
+                rebuilt.extend([n for n in cleaned if b0 - 20 <= n.start < b1 - 15])
+                b_cur += 1
+                continue
+            # Group contiguous bars sharing the same tier into cohesive 4-8 bar blocks.
+            s_blk = b_cur
+            blk_cap = 8 if tier_c in ("chorus", "final_chorus") else 6
+            while b_cur < total_bars and bar_tiers.get(b_cur, "verse_b") == tier_c and (b_cur - s_blk) < blk_cap:
+                b_cur += 1
+            e_blk = b_cur
+            next_tier = bar_tiers.get(e_blk, "outro") if e_blk < total_bars else "outro"
+
+            if tier_c == "verse_b":
+                grammar = "prechorus_lock_buildup" if (next_tier in ("chorus", "final_chorus") and (e_blk - s_blk) <= 6) else "rice_hybrid_groove"
+            elif tier_c == "final_chorus":
+                grammar = "climax_dump_release"
+            else:
+                # Clear high-contrast chorus cycle: wave_pillar_sea -> hand_block_fan -> sculpt_contrast_suite (max 2)
+                if chorus_blocks % 3 == 0:
+                    grammar = "wave_pillar_sea"
+                elif chorus_blocks % 3 == 1:
+                    grammar = "hand_block_fan"
+                elif sculpt_suites_used < 2 and (e_blk - s_blk) >= 3:
+                    grammar = "sculpt_contrast_suite"
+                    e_blk = s_blk + min(4, e_blk - s_blk)
+                    b_cur = e_blk
+                    sculpt_suites_used += 1
+                else:
+                    grammar = "wave_pillar_sea"
+                chorus_blocks += 1
+
+            ch_notes, ch_rep = choreograph_section(
+                cleaned,
+                start_bar=s_blk,
+                end_bar=e_blk,
+                grammar=grammar,
+                keys=keys,
+                bpm=bpm,
+                offset_ms=offset_ms,
+                meter=meter,
+                division=division,
+                intensity=intensity,
+                target_density_mode="high_diff",
+                radar=radar,
+                pitch_map=pitch_map,
+                breath_pockets=breath_pockets,
+                is_synth_kick_only=is_synth_kick_only,
+                seed=seed,
+                hand_bias_state=hb_state,
+            )
+            if ch_notes:
+                rebuilt.extend(ch_notes)
+                section_grammars_used[grammar] += (e_blk - s_blk)
+                choreographed_bars += (e_blk - s_blk)
+                added_dump += int(ch_rep.get("added_dump_notes") or 0)
+                fan_shaped += int(ch_rep.get("fan_shaped") or 0)
+                convergent_aligned += int(ch_rep.get("convergent_aligned") or 0)
+            else:
+                b0 = offset_ms + s_blk * bar_ms
+                b1 = offset_ms + e_blk * bar_ms
+                rebuilt.extend([n for n in cleaned if b0 - 20 <= n.start < b1 - 15])
+        rebuilt = _purge_added_fast_jacks(rebuilt, keys, min_jack_gap=min_jack_gap, min_same_lane_gap=min_same_lane_gap)
+        cleaned = _sanitize_high_diff_notes(rebuilt, keys, min_gap_ms=max(38, int(round(step_ms * 0.40))))
+
     return cleaned, {
         "rescued_verse_notes": rescued_verse,
         "desynced_tails": desynced,
@@ -1523,6 +1616,8 @@ def _apply_elevation_pass(
         "mirror_landmark_bars": sorted(mirror_landmarks),
         "fan_releases_shaped": fan_shaped,
         "convergent_releases_aligned": convergent_aligned,
+        "section_grammars_used": dict(section_grammars_used),
+        "choreographed_bars": choreographed_bars,
         "o2jam_styles_used": dict(styles_used),
         "sculpted_climax_bars": 0,
         "onset_aligned_ratio": 1.0,
@@ -1590,6 +1685,10 @@ def elevate_to_high_diff_release(
                 "mirror_landmark_bars": [],
                 "fan_releases_shaped": 0,
                 "convergent_releases_aligned": 0,
+                "section_grammars_used": {},
+                "choreographed_bars": 0,
+                "retained_onset_ratio": 1.0,
+                "retained_lane_ratio": 1.0,
                 "o2jam_styles_used": {},
                 "sculpted_climax_bars": 0,
                 "onset_aligned_ratio": 1.0,
@@ -1657,6 +1756,8 @@ def elevate_to_high_diff_release(
         "mirror_landmark_bars": [],
         "fan_releases_shaped": 0,
         "convergent_releases_aligned": 0,
+        "section_grammars_used": {},
+        "choreographed_bars": 0,
         "o2jam_styles_used": {},
         "sculpted_climax_bars": 0,
         "onset_aligned_ratio": 1.0,
@@ -1689,18 +1790,18 @@ def elevate_to_high_diff_release(
                 best_notes, best_counts, best_sr, best_intensity = cand, counts, sr, 1.0
 
     diag = _compute_diagnostics(best_notes, keys, bpm=bpm, offset_ms=offset_ms, division=division)
-    retained = _retained_original_ratio(clean_base, best_notes)
+    retained_onset = _retained_original_ratio(clean_base, best_notes)
+    retained_lane = _retained_lane_ratio(clean_base, best_notes)
     creation_notes = [{
         "time_ms": int(best_notes[0].start if best_notes else 0),
         "section": "HighDiff",
-        "title": f"雕塑几何·O2Jam 多风格精修 ({(best_sr or 0.0):.2f}★)",
+        "title": f"锁采音·段落编舞 ({(best_sr or 0.0):.2f}★)",
         "detail": (
-            f"保留原生节奏 {retained:.1%}，由 {(base_stars or 0.0):.2f}★ 精修至 {(best_sr or 0.0):.2f}★"
-            f"（目标 {goal:.1f}★）：主歌补洞 +{best_counts['rescued_verse_notes']}、底流 +{best_counts['added_bridge_notes']}、"
-            f"Dump +{best_counts['added_dump_notes']}、呼吸口 {best_counts['protected_breath_bars']} 小节 / 留白口袋 {best_counts['protected_breath_pockets']} 处；"
-            f"米面混搭 {diag['hybrid_chord_ratio']:.0%}，齐放 {diag['sim_flat_release_ratio']:.0%} / 扇放 {diag['sim_fan_release_ratio']:.0%} / 汇流齐放 {diag['convergent_release_count']} 处，"
+            f"采音保留率 {retained_onset:.1%} / 原轨保留率 {retained_lane:.1%}（重排 {best_counts['choreographed_bars']} 小节），"
+            f"由 {(base_stars or 0.0):.2f}★ 升维至 {(best_sr or 0.0):.2f}★（目标 {goal:.1f}★）："
+            f"米面混搭 {diag['hybrid_chord_ratio']:.0%}，齐放 {diag['sim_flat_release_ratio']:.0%} / 扇放 {diag['sim_fan_release_ratio']:.0%}，"
             f"局部地标2小节对称 {diag['max_2bar_palindromic_ratio']:.0%}（全局 {diag['palindromic_ratio']:.0%}），"
-            f"狗啃面尾 {diag['jagged_tail_ratio']:.0%}，强/弱拍押数比 {diag['strong_vs_weak_chord_ratio']:.2f}，紧盾 {diag['tight_shield_ratio']:.0%}。"
+            f"质感起伏 LNstd={diag['macro_ln_std']:.2f}，狗啃面尾 {diag['jagged_tail_ratio']:.0%}，紧盾 {diag['tight_shield_ratio']:.0%}。"
         ),
     }]
     return {
@@ -1711,7 +1812,9 @@ def elevate_to_high_diff_release(
             "elevated_stars": round(best_sr or 0.0, 2),
             "target_stars": goal,
             "intensity_used": round(best_intensity, 3),
-            "retained_original_ratio": retained,
+            "retained_original_ratio": retained_onset,
+            "retained_onset_ratio": retained_onset,
+            "retained_lane_ratio": retained_lane,
             **best_counts,
             **diag,
         },
