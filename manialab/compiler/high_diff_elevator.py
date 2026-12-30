@@ -45,11 +45,149 @@ _TIER_WEIGHTS = {
 }
 
 _O2JAM_STYLES = (
-    "o2jam_wave_stair",
+    "sculpt_wave_pillar",
     "o2jam_chord_release",
     "o2jam_split_hand",
+    "sculpt_fan_hybrid",
+    "o2jam_wave_stair",
     "o2jam_dump_accent",
 )
+
+_HYBRID_MODES = ("outer_ln", "inner_ln", "alternate_ln", "outer_ln", "inner_ln")
+
+
+def _structural_pillar_lanes(keys: int) -> set[int]:
+    """Outer anchor rails plus center thumb lane on odd key counts (human L0..L6=[5,5,2,8,2,4,5])."""
+    lanes = {0, 1, keys - 2, keys - 1} if keys >= 4 else set(range(keys))
+    if keys >= 5 and keys % 2 == 1:
+        lanes.add(keys // 2)
+    return {l for l in lanes if 0 <= l < keys}
+
+
+def _hybrid_lane_is_rice(lane: int, keys: int, mode: str) -> bool:
+    """Return True if ``lane`` should hold a crisp rice tap under ``mode``."""
+    mid = (keys - 1) / 2.0
+    if mode == "outer_ln":
+        return abs(lane - mid) <= (1.1 if keys <= 7 else 1.6)
+    if mode == "inner_ln":
+        return abs(lane - mid) >= (2.1 if keys <= 7 else 2.6)
+    # alternate_ln
+    return (lane % 2) == 1
+
+
+def _local_audio_profile(
+    radar: dict[str, Any] | None,
+    t_ms: float,
+    *,
+    win_ms: float = 30.0,
+) -> tuple[float, float, float, float]:
+    """Return (rms_rel, flux_rel, hf_flux_rel, sustain_ratio) at ``t_ms``."""
+    if radar is None:
+        return 0.65, 1.0, 0.9, 1.0
+    hop_ms = float(radar["hop_ms"])
+    mix_env = radar["mix_env"]
+    flux = radar["flux"]
+    hf_flux = radar.get("hf_flux")
+    p70 = max(1e-4, float(radar.get("p70") or 0.1))
+    i0 = max(0, int((t_ms - win_ms) / hop_ms))
+    i1 = min(len(mix_env), int((t_ms + win_ms) / hop_ms) + 1)
+    if i1 <= i0:
+        return 0.0, 0.0, 0.0, 0.5
+    r = float(np.mean(mix_env[i0:i1]))
+    rms_rel = min(2.0, r / p70)
+    flux_rel = float(np.max(flux[i0:i1])) if i1 <= len(flux) else 0.0
+    hf_rel = float(np.max(hf_flux[i0:i1])) if (hf_flux is not None and i1 <= len(hf_flux)) else flux_rel
+    j0 = max(0, int((t_ms + 60.0) / hop_ms))
+    j1 = min(len(mix_env), int((t_ms + 260.0) / hop_ms) + 1)
+    sust = (float(np.mean(mix_env[j0:j1])) / max(p70 * 0.12, r)) if j1 > j0 else 0.8
+    return rms_rel, flux_rel, hf_rel, min(2.0, sust)
+
+
+def _build_breath_pockets(
+    base_notes: list[Note],
+    *,
+    beat_ms: float,
+    bar_ms: float,
+    offset_ms: float,
+    radar: dict[str, Any] | None,
+) -> list[tuple[int, int]]:
+    """Detect sub-bar all-lane quiet breathing pockets from native notes + audio envelope."""
+    if not base_notes:
+        return []
+    intervals = sorted((int(n.start), max(int(n.start) + 15, int(n.end))) for n in base_notes)
+    merged: list[list[int]] = []
+    for s, e in intervals:
+        if not merged or s > merged[-1][1]:
+            merged.append([s, e])
+        else:
+            merged[-1][1] = max(merged[-1][1], e)
+    min_gap = max(180.0, beat_ms * 0.50)
+    max_gap = beat_ms * 6.0
+    pockets: list[tuple[int, int]] = []
+    for (_, e1), (s2, _) in zip(merged, merged[1:]):
+        gap = s2 - e1
+        if not (min_gap <= gap <= max_gap):
+            continue
+        if radar is not None:
+            hop_ms = float(radar["hop_ms"])
+            mix_env = radar["mix_env"]
+            p70 = float(radar.get("p70") or 0.0)
+            i0 = max(0, int(e1 / hop_ms))
+            i1 = min(len(mix_env), int(s2 / hop_ms) + 1)
+            if i1 <= i0:
+                continue
+            mid_e = float(np.mean(mix_env[i0:i1]))
+            b_idx = max(0, int((e1 - offset_ms) // max(1.0, bar_ms)))
+            bar_e = _bar_mean(mix_env, hop_ms, b_idx, bar_ms, offset_ms)
+            if (bar_e > 0.0 and mid_e < bar_e * 0.68) or (p70 > 0.0 and mid_e < p70 * 0.52):
+                pockets.append((int(e1), int(s2)))
+        else:
+            if gap >= beat_ms * 1.5:
+                pockets.append((int(e1), int(s2)))
+    return pockets
+
+
+def _in_breath_pocket(t_ms: float, pockets: list[tuple[int, int]], *, pad_ms: float = 0.0) -> bool:
+    for p0, p1 in pockets:
+        if (p0 + pad_ms) < t_ms < (p1 - pad_ms):
+            return True
+    return False
+
+
+def _assign_mirror_landmarks(
+    total_bars: int,
+    *,
+    bar_tiers: dict[int, str],
+    bar_ms: float,
+    offset_ms: float,
+    radar: dict[str, Any] | None,
+) -> set[int]:
+    """Select 2-4 isolated 1-2 bar climax/transition landmarks (<= 8% of chart bars)."""
+    cand_bars: list[tuple[float, int]] = []
+    for b in range(total_bars):
+        if bar_tiers.get(b) not in ("chorus", "final_chorus"):
+            continue
+        score = 1.0 if bar_tiers.get(b) == "final_chorus" else 0.6
+        if radar is not None:
+            hop_ms = float(radar["hop_ms"])
+            e_cur = _bar_mean(radar["mix_env"], hop_ms, b, bar_ms, offset_ms)
+            e_prev = _bar_mean(radar["mix_env"], hop_ms, max(0, b - 1), bar_ms, offset_ms)
+            score += e_cur * 0.5 + max(0.0, e_cur - e_prev) * 1.2
+        cand_bars.append((score, b))
+    cand_bars.sort(key=lambda item: (-item[0], item[1]))
+    cap = max(1, min(4, int(total_bars * 0.06)))
+    landmarks: set[int] = set()
+    chosen_starts: list[int] = []
+    for _sc, b in cand_bars:
+        if len(chosen_starts) >= cap:
+            break
+        if any(abs(b - cs) < 12 for cs in chosen_starts):
+            continue
+        chosen_starts.append(b)
+        landmarks.add(b)
+        if b + 1 < total_bars and bar_tiers.get(b + 1) in ("chorus", "final_chorus") and len(landmarks) < max(2, int(total_bars * 0.08)):
+            landmarks.add(b + 1)
+    return landmarks
 
 
 def _build_onset_radar(
@@ -67,6 +205,7 @@ def _build_onset_radar(
     drum_rms = None
     voc_rms = None
     norm_fluxes: list[np.ndarray] = []
+    hf_fluxes: list[np.ndarray] = []
     min_len = None
     for name in stem_names:
         arr = stems.get(name)
@@ -92,18 +231,25 @@ def _build_onset_radar(
             voc_rms = rms[:min_len]
         if p99_f > 1e-5:
             norm_fluxes.append(np.clip(flux[:min_len] / p99_f, 0.0, 2.5))
-        if name in ("drums", "guitar") and len(data) > hop * 4:
+        if name in ("drums", "guitar", "piano") and len(data) > hop * 4:
             hf = np.diff(data, prepend=data[0])
             hf_rms = np.sqrt(np.mean(hf[: n_f * hop].reshape(n_f, hop) ** 2, axis=1) + 1e-12).astype(np.float32, copy=False)
             hf_flux = np.maximum(0.0, np.diff(hf_rms, prepend=hf_rms[0])).astype(np.float32, copy=False)
             p99_hf = float(np.percentile(hf_flux, 99))
             if p99_hf > 1e-5:
-                norm_fluxes.append(np.clip(hf_flux[:min_len] / p99_hf, 0.0, 2.5))
+                hf_val = np.clip(hf_flux[:min_len] / p99_hf, 0.0, 2.5)
+                norm_fluxes.append(hf_val)
+                hf_fluxes.append(hf_val)
     if rms_sq is None or not norm_fluxes or not min_len:
         return None
 
     trimmed = [f[:min_len] for f in norm_fluxes]
     onset_norm = np.maximum.reduce(trimmed).astype(np.float32, copy=False)
+    hf_norm = (
+        np.maximum.reduce([f[:min_len] for f in hf_fluxes]).astype(np.float32, copy=False)
+        if hf_fluxes
+        else onset_norm
+    )
     mix_env = np.sqrt(rms_sq + 1e-12).astype(np.float32, copy=False)
     peak_rms = float(np.percentile(mix_env, 99))
     silence_thr = max(0.0025, peak_rms * 0.015)
@@ -126,6 +272,7 @@ def _build_onset_radar(
         "voc_rms": voc_rms[:min_len] if voc_rms is not None else None,
         "voc_p95": voc_p95,
         "flux": onset_norm,
+        "hf_flux": hf_norm,
         "silence_thr": silence_thr,
         "p70": p70,
         "onset_thr": onset_thr,
@@ -383,9 +530,12 @@ def _compute_diagnostics(
     jagged_tail_ratio = off_q / float(max(1, len(lns)))
 
     by_t: dict[int, set[int]] = defaultdict(set)
+    by_t_notes: dict[int, list[Note]] = defaultdict(list)
     by_lane: dict[int, list[Note]] = defaultdict(list)
     for n in notes:
-        by_t[round(n.start / 15) * 15].add(n.lane)
+        rt_n = round(n.start / 15) * 15
+        by_t[rt_n].add(n.lane)
+        by_t_notes[rt_n].append(n)
         by_lane[n.lane].append(n)
     avg_chord = sum(len(v) for v in by_t.values()) / float(max(1, len(by_t)))
     pal_rows = sum(
@@ -458,6 +608,81 @@ def _compute_diagnostics(
             if wl + wr >= 20:
                 max_window_hand_skew = max(max_window_hand_skew, abs((wl / float(wl + wr)) - 0.5))
 
+    # Ticket #35 sculpted 7K geometry diagnostics (aligned with local 16-chart human audit).
+    bar_ms = beat_ms * 4.0
+    rows_sorted = sorted(by_t_notes.items())
+    c3_hyb = c3_tot = 0
+    sim_flat = sim_fan = sim_tot = 0
+    bar_pal: dict[int, list[bool]] = defaultdict(list)
+    for rt, grp in rows_sorted:
+        lns_g = [n for n in grp if n.end > n.start]
+        taps_g = [n for n in grp if n.end <= n.start]
+        if len(grp) >= 3:
+            c3_tot += 1
+            if lns_g and taps_g:
+                c3_hyb += 1
+        if len(lns_g) >= 2:
+            sim_tot += 1
+            lns_s = sorted(lns_g, key=lambda x: x.lane)
+            ends_s = [x.end for x in lns_s]
+            if max(ends_s) - min(ends_s) <= 22:
+                sim_flat += 1
+            else:
+                diffs_s = [b - a for a, b in zip(ends_s, ends_s[1:])]
+                if len(lns_s) >= 3 and (all(d >= 20 for d in diffs_s) or all(d <= -20 for d in diffs_s)):
+                    sim_fan += 1
+        ls_set = {n.lane for n in grp}
+        is_p = len(ls_set) >= 2 and all((keys - 1 - l) in ls_set for l in ls_set)
+        bar_pal[int((rt - offset_ms) // max(1.0, bar_ms))].append(is_p)
+    win2_pals = [
+        sum(bar_pal[b] + bar_pal.get(b + 1, [])) / float(len(bar_pal[b] + bar_pal.get(b + 1, [])))
+        for b in sorted(bar_pal)
+        if len(bar_pal[b] + bar_pal.get(b + 1, [])) >= 6
+    ]
+    max_2bar_pal = max(win2_pals, default=0.0)
+
+    stair_par = stair_conv = stair_pil = 0
+    ri = 0
+    while ri + 3 < len(rows_sorted):
+        win = rows_sorted[ri : ri + 4]
+        dts = [win[k + 1][0] - win[k][0] for k in range(3)]
+        if all(30 <= dt <= q_ms * 1.8 for dt in dts):
+            rls = [[n for n in g if n.end > n.start] for _, g in win]
+            if all(rls):
+                reps = [rl[0] for rl in rls]
+                lanes_r = [n.lane for n in reps]
+                ends_r = [n.end for n in reps]
+                durs_r = [n.end - n.start for n in reps]
+                lds = [b - a for a, b in zip(lanes_r, lanes_r[1:])]
+                if all(d > 0 for d in lds) or all(d < 0 for d in lds):
+                    if max(ends_r) - min(ends_r) <= 25:
+                        stair_conv += 1
+                    elif sum(1 for a, b in zip(ends_r, ends_r[1:]) if b - a > 15) >= 2:
+                        stair_par += 1
+                    med_d = float(np.median(durs_r))
+                    pils = [n for n in reps if (n.end - n.start) >= max(beat_ms * 1.2, med_d * 2.0)]
+                    if 1 <= len(pils) <= 2:
+                        stair_pil += 1
+                    ri += 3
+                    continue
+        ri += 1
+
+    ints = sorted((n.start, max(n.start + 15, n.end)) for n in notes)
+    merged_ints: list[list[int]] = []
+    for s, e in ints:
+        if not merged_ints or s > merged_ints[-1][1]:
+            merged_ints.append([s, e])
+        else:
+            merged_ints[-1][1] = max(merged_ints[-1][1], e)
+    dur_min = max(0.2, (notes[-1].start - notes[0].start) / 60000.0)
+    bo_cnt = sum(1 for (_, e1), (s2, _) in zip(merged_ints, merged_ints[1:]) if beat_ms * 0.50 <= s2 - e1 <= beat_ms * 8.0)
+
+    b4_ln: dict[int, list[int]] = defaultdict(list)
+    for n in notes:
+        b4_ln[int((n.start - offset_ms) // max(1.0, bar_ms * 4.0))].append(1 if n.end > n.start else 0)
+    b4_means = [float(np.mean(v)) for v in b4_ln.values() if len(v) >= 20]
+    macro_ln_std = float(np.std(b4_means)) if len(b4_means) >= 2 else 0.0
+
     strain_tr = measure_osu_strain_triggers(notes, keys)
     return {
         "total_notes": len(notes),
@@ -465,6 +690,7 @@ def _compute_diagnostics(
         "rop_ratio": round(rop_ratio, 4),
         "tight_shield_ratio": round(tight_shield, 4),
         "palindromic_ratio": round(pal_ratio, 4),
+        "max_2bar_palindromic_ratio": round(max_2bar_pal, 4),
         "avg_chord": round(avg_chord, 3),
         "peak_nps": round(peak_nps, 2),
         "left_ratio": round(left_ratio, 3),
@@ -472,6 +698,14 @@ def _compute_diagnostics(
         "max_window_hand_skew": round(max_window_hand_skew, 4),
         "jagged_tail_ratio": round(jagged_tail_ratio, 4),
         "strong_vs_weak_chord_ratio": round(strong_vs_weak, 3),
+        "hybrid_chord_ratio": round(c3_hyb / float(max(1, c3_tot)), 4),
+        "sim_flat_release_ratio": round(sim_flat / float(max(1, sim_tot)), 4),
+        "sim_fan_release_ratio": round(sim_fan / float(max(1, sim_tot)), 4),
+        "parallel_wave_stairs": stair_par,
+        "convergent_release_count": stair_conv,
+        "pillar_pierce_waves": stair_pil,
+        "blackout_breaths_per_min": round(bo_cnt / dur_min, 2),
+        "macro_ln_std": round(macro_ln_std, 4),
         "fast_jack_pairs": fast_jack_pairs,
         "jack_chains_3plus": jack_chains_3plus,
         "max_jack_chain": max_jack_chain,
@@ -587,6 +821,9 @@ def _apply_elevation_pass(
     total_bars = max(1, int(math.ceil((last_ms - offset_ms) / max(1.0, bar_ms))) + 1)
     bar_tiers = _build_bar_tiers(total_bars, role_by_bar=role_by_bar, bar_ms=bar_ms, offset_ms=offset_ms, radar=radar)
     protected_breath_bars = sum(1 for k in range(total_bars) if bar_tiers.get(k) == "breath")
+    breath_pockets = _build_breath_pockets(base_notes, beat_ms=beat_ms, bar_ms=bar_ms, offset_ms=offset_ms, radar=radar)
+    mirror_landmarks = _assign_mirror_landmarks(total_bars, bar_tiers=bar_tiers, bar_ms=bar_ms, offset_ms=offset_ms, radar=radar)
+    pillar_lanes = _structural_pillar_lanes(keys)
 
     def _rebuild_lane_map() -> dict[int, list[tuple[int, int, int]]]:
         lm: dict[int, list[tuple[int, int, int]]] = defaultdict(list)
@@ -687,9 +924,11 @@ def _apply_elevation_pass(
     left_set, right_set, _center = hand_partition(keys)
 
     # ------------------------------------------------------------------
-    # Layer 1: De-sync simultaneous tails + Option A jagged 1/8 tails
+    # Layer 1: Four-quadrant onset/release geometry (flat / fan / wave / jagged)
     # ------------------------------------------------------------------
     desynced = 0
+    fan_shaped = 0
+    flat_protected_rts: set[int] = set()
     jagged_prob_chorus = min(0.46, 0.26 + intensity * 0.20)
     for rt in row_times:
         b_idx = max(0, int((rt - offset_ms) // bar_ms))
@@ -699,6 +938,64 @@ def _apply_elevation_pass(
         idxs = [i for i in by_t[rt] if work[i].end > work[i].start]
         if len(idxs) < 2:
             continue
+        style_rt = _O2JAM_STYLES[(b_idx // 2) % len(_O2JAM_STYLES)]
+        step_in_bar = int(round((rt - offset_ms - b_idx * bar_ms) / step_ms)) % bar_steps
+        _rms_r, flux_r, _hf_r, _sust_r = _local_audio_profile(radar, rt)
+
+        # Preserve crisp simultaneous flat release (齐按齐放) on landmark bars, phrase heads, and sharp accents.
+        near_pocket_end = any(0 <= (p0 - work[idxs[0]].end) <= step_ms * 1.5 for p0, _p1 in breath_pockets)
+        if near_pocket_end:
+            target_p0 = min(p0 for p0, _p1 in breath_pockets if 0 <= (p0 - work[idxs[0]].end) <= step_ms * 1.5)
+            for i_cur in idxs:
+                n = work[i_cur]
+                if target_p0 > n.start + 55:
+                    work[i_cur] = Note(start=n.start, end=int(target_p0), lane=n.lane, strength=n.strength, source=n.source)
+            flat_protected_rts.add(rt)
+            continue
+        if b_idx in mirror_landmarks or (step_in_bar == 0 and (b_idx % 2 == 0 or flux_r >= 0.95)) or (step_in_bar == bar_steps // 2 and b_idx % 4 == 0):
+            # Pull nearly-aligned native LNs onto their shared median tail so flat releases stay crisp.
+            ends_grp = sorted(work[i_cur].end for i_cur in idxs)
+            if (ends_grp[-1] - ends_grp[0]) <= step_ms * 1.1:
+                med_e = ends_grp[len(ends_grp) // 2]
+                if all(
+                    med_e >= work[i_cur].start + 55
+                    and ((nxt_i := _next_start(work[i_cur].lane, work[i_cur].start, self_idx=i_cur)) is None or med_e <= nxt_i - min_same_lane_gap)
+                    and not any(p0 < med_e <= p1 for p0, p1 in breath_pockets if p0 > work[i_cur].start)
+                    for i_cur in idxs
+                ):
+                    for i_cur in idxs:
+                        n = work[i_cur]
+                        work[i_cur] = Note(start=n.start, end=int(med_e), lane=n.lane, strength=n.strength, source=n.source)
+            flat_protected_rts.add(rt)
+            continue
+
+        # Fan-wing release (齐按梯放) on 3+ simultaneous LNs, alternating L->R / R->L for hand balance.
+        if len(idxs) >= 3 and style_rt in ("sculpt_fan_hybrid", "o2jam_chord_release"):
+            asc = ((b_idx // 2) % 2 == 0)
+            idxs_fan = sorted(idxs, key=lambda i: work[i].lane if asc else -work[i].lane)
+            base_e = min(work[i].end for i in idxs_fan)
+            fan_step = half_step if (tier in ("chorus", "final_chorus") and flux_r >= 0.9) else step_ms
+            ok_fan = True
+            new_ends: list[int] = []
+            for k, i_cur in enumerate(idxs_fan):
+                n = work[i_cur]
+                cand_e = int(round(base_e + k * fan_step))
+                nxt = _next_start(n.lane, n.start, self_idx=i_cur)
+                if cand_e <= n.start + 55 or (nxt is not None and cand_e > nxt - min_same_lane_gap):
+                    ok_fan = False
+                    break
+                if any(p0 < cand_e <= p1 for p0, p1 in breath_pockets if p0 > n.start):
+                    ok_fan = False
+                    break
+                new_ends.append(cand_e)
+            if ok_fan:
+                for i_cur, ne in zip(idxs_fan, new_ends):
+                    n = work[i_cur]
+                    work[i_cur] = Note(start=n.start, end=ne, lane=n.lane, strength=n.strength, source=n.source)
+                fan_shaped += 1
+                desynced += len(idxs_fan) - 1
+                continue
+
         # Hand-flow release direction alternates every 2 bars.
         dir_mode = (b_idx // 2) % 3
         if dir_mode == 0:
@@ -730,6 +1027,8 @@ def _apply_elevation_pass(
                     continue
                 if nxt is not None and cand_e > nxt - min_same_lane_gap:
                     continue
+                if any(p0 < cand_e <= p1 for p0, p1 in breath_pockets if p0 > n.start):
+                    continue
                 if all(abs(cand_e - pe) >= 48 for pe in prev_ends):
                     picked_e = cand_e
                     break
@@ -742,22 +1041,64 @@ def _apply_elevation_pass(
     lm = _rebuild_lane_map()
 
     # ------------------------------------------------------------------
-    # Layer 2 & 3: Natural outer anchor-rail extension + staggered RoP LN
+    # Layer 1c: Convergent phrase releases (梯按齐放) before breath pockets / phrase ends
+    # ------------------------------------------------------------------
+    convergent_aligned = 0
+    for b in range(total_bars):
+        if bar_tiers.get(b) not in ("chorus", "final_chorus", "verse_b"):
+            continue
+        if b % 8 != 7:
+            continue
+        b_end = offset_ms + (b + 1) * bar_ms
+        win_start = b_end - beat_ms * 2.0
+        idxs_c = [i for i, n in enumerate(work) if n.end > n.start and win_start <= n.start < b_end - step_ms]
+        if len(idxs_c) < 3:
+            continue
+        distinct_starts = sorted({round(work[i].start / 15) * 15 for i in idxs_c})
+        if len(distinct_starts) < 3:
+            continue
+        # Use up to 4 stepped LNs and align their tails to a shared flat release line.
+        group_c = sorted(idxs_c, key=lambda i: work[i].start)[-4:]
+        target_end = int(round(b_end - step_ms))
+        if all(
+            target_end >= work[i].start + max(65, int(step_ms * 0.8))
+            and ((nxt_i := _next_start(work[i].lane, work[i].start, self_idx=i)) is None or target_end <= nxt_i - min_same_lane_gap)
+            for i in group_c
+        ):
+            for i in group_c:
+                n = work[i]
+                work[i] = Note(start=n.start, end=target_end, lane=n.lane, strength=n.strength, source=n.source)
+            convergent_aligned += 1
+    lm = _rebuild_lane_map()
+
+    # ------------------------------------------------------------------
+    # Layer 2 & 3: Pillar-piercing rails + hybrid rice/LN protection
     # ------------------------------------------------------------------
     extended = 0
     converted = 0
-    outer_lanes = {0, 1, keys - 2, keys - 1}
     for idx, n in enumerate(list(work)):
         rt = round(n.start / 15) * 15
         b_idx = max(0, int((rt - offset_ms) // bar_ms))
         tier = bar_tiers.get(b_idx, "verse_b")
         if tier in ("breath", "intro", "outro") or not _is_active_audio(radar, rt):
             continue
+        if _in_breath_pocket(rt, breath_pockets):
+            continue
         w = _TIER_WEIGHTS.get(tier, 0.70)
+        hyb_mode = _HYBRID_MODES[(b_idx // 2) % len(_HYBRID_MODES)]
+        style_b = _O2JAM_STYLES[(b_idx // 2) % len(_O2JAM_STYLES)]
         nxt = _next_start(n.lane, n.start, self_idx=idx)
         max_end = (nxt - min_same_lane_gap) if nxt is not None else (n.start + int(round(3.5 * beat_ms)))
+        # Clamp rail extension so LNs never pierce through protected breath pockets.
+        for p0, _p1 in breath_pockets:
+            if n.start < p0 < max_end:
+                max_end = min(max_end, p0)
         if n.end > n.start:
-            if n.lane in outer_lanes and max_end >= n.end + step_ms * 1.6 and rng.random() < min(0.85, (0.25 + intensity * 0.55) * w):
+            if rt in flat_protected_rts:
+                continue
+            _rms_r, _fl_r, _hf_r, sust_r = _local_audio_profile(radar, rt)
+            allow_pillar = n.lane in pillar_lanes and (style_b == "sculpt_wave_pillar" or sust_r >= 0.85 or radar is None)
+            if allow_pillar and max_end >= n.end + step_ms * 1.6 and rng.random() < min(0.85, (0.28 + intensity * 0.55) * w):
                 cands = [t for t in row_times if n.end + step_ms * 0.8 <= t <= min(max_end, n.start + int(round(3.5 * beat_ms)))]
                 if cands:
                     a_ends = _active_other_ends(n.lane, n.start)
@@ -766,6 +1107,13 @@ def _apply_elevation_pass(
                     work[idx] = Note(start=n.start, end=pick, lane=n.lane, strength=n.strength, source=n.source)
                     extended += 1
         else:
+            if rt in flat_protected_rts:
+                continue
+            # Protect crisp rice taps inside 3K+ chords according to rotating hybrid_mode!
+            row_idxs = by_t.get(rt) or []
+            row_has_ln = any(work[ri].end > work[ri].start for ri in row_idxs)
+            if len(row_idxs) >= 3 and row_has_ln and _hybrid_lane_is_rice(n.lane, keys, hyb_mode):
+                continue
             if max_end >= n.start + step_ms * 0.9 and rng.random() < min(0.85, (0.20 + intensity * 0.65) * w):
                 use_jag = tier in ("chorus", "final_chorus") and rng.random() < jagged_prob_chorus
                 if use_jag:
@@ -806,11 +1154,13 @@ def _apply_elevation_pass(
     for i, n in enumerate(list(work)):
         if n.end <= n.start:
             continue
+        if (round(n.start / 15) * 15) in flat_protected_rts:
+            continue
         b_idx = max(0, int((n.start - offset_ms) // bar_ms))
         tier = bar_tiers.get(b_idx, "verse_b")
         if tier not in ("chorus", "final_chorus"):
             continue
-        # Center inner-lane breathing cap (keeps outer Class659 anchor rails long!)
+        # Center inner-lane breathing cap (keeps outer anchor rails long while freeing center for Class824!)
         if intensity >= 0.45 and keys >= 6 and n.lane not in outer_anchor_lanes:
             max_dur = trim_steps * step_ms
             if (n.end - n.start) > max_dur + 30:
@@ -843,6 +1193,11 @@ def _apply_elevation_pass(
         tier = bar_tiers.get(b_idx, "verse_b")
         if tier in ("breath", "intro", "outro") or not _is_active_audio(radar, rt):
             continue
+        if _in_breath_pocket(rt, breath_pockets):
+            continue
+        is_landmark = b_idx in mirror_landmarks
+        hyb_mode = _HYBRID_MODES[(b_idx // 2) % len(_HYBRID_MODES)]
+        _rms_r, flux_r, hf_r, _sust_r = _local_audio_profile(radar, rt)
         rem_h = (rt - offset_ms) % half_b
         is_strong_beat = min(rem_h, half_b - rem_h) <= 22.0
         idxs = by_t[rt]
@@ -854,7 +1209,8 @@ def _apply_elevation_pass(
             cap = 3 if is_strong_beat else 2
             prob = min(0.85, 0.40 + intensity * 0.45) if is_strong_beat else 0.28 * intensity
         else:
-            cap = (4 if is_strong_beat else 3) if keys <= 7 else (5 if is_strong_beat else 4)
+            is_wall_accent = (is_landmark or tier == "final_chorus") and is_strong_beat and flux_r >= 1.15 and intensity >= 0.65
+            cap = (5 if is_wall_accent else (4 if is_strong_beat else 3)) if keys <= 7 else (6 if is_wall_accent else (5 if is_strong_beat else 4))
             prob = min(0.95, 0.55 + intensity * 0.45) if is_strong_beat else (0.35 + intensity * 0.35)
         if len(cur_lanes) >= cap or rng.random() > prob:
             continue
@@ -871,6 +1227,7 @@ def _apply_elevation_pass(
         p_tok = pitch_map.get((b_idx, step_idx), "")
         pitch_dir = 1 if p_tok.endswith("↑") else (-1 if p_tok.endswith("↓") else 0)
         mean_lane = sum(cur_lanes) / float(len(cur_lanes))
+        existing_lns = sum(1 for i in idxs if work[i].end > work[i].start)
 
         best_choice = None
         best_sc = -1e9
@@ -878,38 +1235,60 @@ def _apply_elevation_pass(
         for l in cand_lanes:
             new_set = cur_lanes | {l}
             is_pal = len(new_set) >= 2 and all((keys - 1 - x) in new_set for x in new_set)
-            sc = -3.5 if is_pal else 0.0
+            # Isolated 1-2 bar mirror landmarks reward clean symmetry; all other bars penalize it!
+            sc = (2.4 if is_landmark else -3.5) if is_pal else 0.0
+            if is_landmark and is_strong_beat and ((keys - 1 - l) in cur_lanes):
+                sc += 2.6
             if (prefer_left and l in left_set) or ((not prefer_left) and l in right_set):
                 sc += 1.2
             if pitch_dir != 0 and ((l > mean_lane and pitch_dir > 0) or (l < mean_lane and pitch_dir < 0)):
                 sc += 0.4
-            nxt = _next_start(l, t_start)
-            max_e = (nxt - min_same_lane_gap) if nxt is not None else (t_start + int(round(3 * beat_ms)))
-            if use_jag:
-                cands_e = [
-                    int(round(t_start + k * half_step))
-                    for k in (3, 5, 2, 7)
-                    if t_start + k * half_step <= min(max_e, t_start + int(round(2.5 * beat_ms)))
-                ]
-            else:
-                cands_e = [t for t in row_times if t_start + step_ms * 0.8 <= t <= min(max_e, t_start + int(round(2.5 * beat_ms)))]
-            a_ends = _active_other_ends(l, t_start)
+            # Keep 3K+ chords as crisp hybrid rice+LN (human average 56.2%!)
+            want_rice = (existing_lns >= 2 and _hybrid_lane_is_rice(l, keys, hyb_mode)) or (existing_lns >= 2 and hf_r >= 0.85 and rng.random() < 0.65)
             pick_e = t_start
-            best_e_sc = 0.0
-            for te in cands_e:
-                if not _lane_free(l, t_start, te, check_jack=False):
-                    continue
-                esc = 1.0
-                if a_ends:
-                    md = min(abs(te - ae) for ae in a_ends)
-                    esc += 2.5 if md >= 50 else -3.0
-                    if any(te > ae + 50 for ae in a_ends):
-                        esc += 2.2
-                    if any(te < ae - 50 for ae in a_ends):
-                        esc += 1.5
-                if esc > best_e_sc:
-                    best_e_sc, pick_e = esc, te
-            sc += best_e_sc
+            if rt in flat_protected_rts:
+                existing_ends = [work[i].end for i in idxs if work[i].end > work[i].start]
+                if existing_ends and not want_rice:
+                    flat_e = int(existing_ends[0])
+                    if flat_e > t_start + 55 and _lane_free(l, t_start, flat_e, check_jack=False):
+                        pick_e = flat_e
+                        sc += 2.0
+                    else:
+                        sc += 1.1
+                else:
+                    sc += 1.1
+            elif not want_rice:
+                nxt = _next_start(l, t_start)
+                max_e = (nxt - min_same_lane_gap) if nxt is not None else (t_start + int(round(3 * beat_ms)))
+                for p0, _p1 in breath_pockets:
+                    if t_start < p0 < max_e:
+                        max_e = min(max_e, p0)
+                if use_jag:
+                    cands_e = [
+                        int(round(t_start + k * half_step))
+                        for k in (3, 5, 2, 7)
+                        if t_start + k * half_step <= min(max_e, t_start + int(round(2.5 * beat_ms)))
+                    ]
+                else:
+                    cands_e = [t for t in row_times if t_start + step_ms * 0.8 <= t <= min(max_e, t_start + int(round(2.5 * beat_ms)))]
+                a_ends = _active_other_ends(l, t_start)
+                best_e_sc = 0.0
+                for te in cands_e:
+                    if not _lane_free(l, t_start, te, check_jack=False):
+                        continue
+                    esc = 1.0
+                    if a_ends:
+                        md = min(abs(te - ae) for ae in a_ends)
+                        esc += 2.5 if md >= 50 else -3.0
+                        if any(te > ae + 50 for ae in a_ends):
+                            esc += 2.2
+                        if any(te < ae - 50 for ae in a_ends):
+                            esc += 1.5
+                    if esc > best_e_sc:
+                        best_e_sc, pick_e = esc, te
+                sc += best_e_sc
+            else:
+                sc += 1.1
             if sc > best_sc:
                 best_sc = sc
                 best_choice = (l, pick_e)
@@ -973,6 +1352,8 @@ def _apply_elevation_pass(
             t_ms = int(round(b0 + s * step_ms))
             if t_ms < first_ms or t_ms > last_ms or not _is_active_audio(radar, t_ms):
                 continue
+            if _in_breath_pocket(t_ms, breath_pockets):
+                continue
             if any(abs(rt - t_ms) <= 22 for rt in row_times):
                 continue
             if (is_synth_kick_only or (tier == "verse_a" and has_drums)) and _onset_strength(radar, t_ms, tol_ms=22.0, strict=False) <= 0.0:
@@ -980,9 +1361,9 @@ def _apply_elevation_pass(
 
             # Select candidate pool based on O2Jam style!
             if style == "o2jam_split_hand":
-                # Fixed parity bug: o2jam_split_hand occurs at (b // 2) % 4 == 2 (every 8 bars),
-                # so (b // 2) % 2 was ALWAYS 0 (left hand only!). Use (b // 8) % 2 to alternate L <-> R!
-                use_left = ((b // 8) % 2 == 0)
+                # 6-style rotation visits o2jam_split_hand every 2 * len(_O2JAM_STYLES) == 12 bars;
+                # alternate L <-> R strictly across occurrences.
+                use_left = ((b // (2 * len(_O2JAM_STYLES))) % 2 == 0)
                 active_lanes = sorted(left_set if use_left else right_set)
                 if active_lanes:
                     split_cursor = max(0, min(len(active_lanes) - 1, split_cursor))
@@ -1000,7 +1381,7 @@ def _apply_elevation_pass(
                 if not pool:
                     fb_order = range(keys) if use_left else reversed(range(keys))
                     pool = [l for l in fb_order if _lane_free(l, t_ms, t_ms)]
-            elif style == "o2jam_wave_stair":
+            elif style in ("o2jam_wave_stair", "sculpt_wave_pillar"):
                 p_tok = pitch_map.get((b, s), "")
                 if p_tok.endswith("↑"):
                     wave_dir = 1
@@ -1028,10 +1409,17 @@ def _apply_elevation_pass(
             for lp in picks:
                 nxt = _next_start(lp, t_ms)
                 end_ms = t_ms
-                if style == "o2jam_chord_release" or (tier in ("chorus", "final_chorus") and rng.random() < 0.50):
+                rice_contrast_bar = (style == "sculpt_fan_hybrid" and b % 8 == 3)
+                if not rice_contrast_bar and (style in ("o2jam_chord_release", "sculpt_wave_pillar") or (tier in ("chorus", "final_chorus") and rng.random() < 0.50)):
                     jag = tier in ("chorus", "final_chorus") and rng.random() < jagged_prob_chorus
-                    dur_ms = (3 if jag else 2) * (half_step if jag else step_ms)
+                    if style == "sculpt_wave_pillar" and lp in pillar_lanes and (s % 4 == 0):
+                        dur_ms = step_ms * 4.0  # Pillar piercing wave!
+                    else:
+                        dur_ms = (3 if jag else 2) * (half_step if jag else step_ms)
                     cand_e = int(round(t_ms + dur_ms))
+                    for p0, _p1 in breath_pockets:
+                        if t_ms < p0 < cand_e:
+                            cand_e = p0
                     if (nxt is None or cand_e <= nxt - min_same_lane_gap) and cand_e <= last_ms and cand_e > t_ms + 55:
                         if _lane_free(lp, t_ms, cand_e, check_jack=False):
                             end_ms = cand_e
@@ -1088,6 +1476,8 @@ def _apply_elevation_pass(
                 t_e8 = int(round(t_beat + half_step))
                 if t_e8 < first_ms or t_e8 > last_ms or not _is_active_audio(radar, t_e8):
                     continue
+                if _in_breath_pocket(t_e8, breath_pockets):
+                    continue
                 if any(abs(x - t_e8) <= 22 for x in by_bar_starts[b]):
                     continue
                 used_at_beat = {n.lane for n in work if abs(n.start - t_beat) <= 20}
@@ -1129,6 +1519,10 @@ def _apply_elevation_pass(
         "added_chord_notes": added_comp,
         "added_burst_notes": added_dump,
         "protected_breath_bars": protected_breath_bars,
+        "protected_breath_pockets": len(breath_pockets),
+        "mirror_landmark_bars": sorted(mirror_landmarks),
+        "fan_releases_shaped": fan_shaped,
+        "convergent_releases_aligned": convergent_aligned,
         "o2jam_styles_used": dict(styles_used),
         "sculpted_climax_bars": 0,
         "onset_aligned_ratio": 1.0,
@@ -1192,6 +1586,10 @@ def elevate_to_high_diff_release(
                 "added_chord_notes": 0,
                 "added_burst_notes": 0,
                 "protected_breath_bars": 0,
+                "protected_breath_pockets": 0,
+                "mirror_landmark_bars": [],
+                "fan_releases_shaped": 0,
+                "convergent_releases_aligned": 0,
                 "o2jam_styles_used": {},
                 "sculpted_climax_bars": 0,
                 "onset_aligned_ratio": 1.0,
@@ -1255,6 +1653,10 @@ def elevate_to_high_diff_release(
         "added_chord_notes": 0,
         "added_burst_notes": 0,
         "protected_breath_bars": 0,
+        "protected_breath_pockets": 0,
+        "mirror_landmark_bars": [],
+        "fan_releases_shaped": 0,
+        "convergent_releases_aligned": 0,
         "o2jam_styles_used": {},
         "sculpted_climax_bars": 0,
         "onset_aligned_ratio": 1.0,
@@ -1291,13 +1693,14 @@ def elevate_to_high_diff_release(
     creation_notes = [{
         "time_ms": int(best_notes[0].start if best_notes else 0),
         "section": "HighDiff",
-        "title": f"O2Jam 多风格非破坏性精修 ({(best_sr or 0.0):.2f}★)",
+        "title": f"雕塑几何·O2Jam 多风格精修 ({(best_sr or 0.0):.2f}★)",
         "detail": (
             f"保留原生节奏 {retained:.1%}，由 {(base_stars or 0.0):.2f}★ 精修至 {(best_sr or 0.0):.2f}★"
             f"（目标 {goal:.1f}★）：主歌补洞 +{best_counts['rescued_verse_notes']}、底流 +{best_counts['added_bridge_notes']}、"
-            f"Dump +{best_counts['added_dump_notes']}、保护呼吸口 {best_counts['protected_breath_bars']} 小节；"
-            f"狗啃面尾 {diag['jagged_tail_ratio']:.0%}，强/弱拍押数比 {diag['strong_vs_weak_chord_ratio']:.2f}，"
-            f"紧盾 {diag['tight_shield_ratio']:.0%}。"
+            f"Dump +{best_counts['added_dump_notes']}、呼吸口 {best_counts['protected_breath_bars']} 小节 / 留白口袋 {best_counts['protected_breath_pockets']} 处；"
+            f"米面混搭 {diag['hybrid_chord_ratio']:.0%}，齐放 {diag['sim_flat_release_ratio']:.0%} / 扇放 {diag['sim_fan_release_ratio']:.0%} / 汇流齐放 {diag['convergent_release_count']} 处，"
+            f"局部地标2小节对称 {diag['max_2bar_palindromic_ratio']:.0%}（全局 {diag['palindromic_ratio']:.0%}），"
+            f"狗啃面尾 {diag['jagged_tail_ratio']:.0%}，强/弱拍押数比 {diag['strong_vs_weak_chord_ratio']:.2f}，紧盾 {diag['tight_shield_ratio']:.0%}。"
         ),
     }]
     return {

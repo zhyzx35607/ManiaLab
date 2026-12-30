@@ -58,9 +58,13 @@ _SURGICAL_SYSTEM_PROMPT = """你是 ManiaLab 3.0 的**华语歌曲专属**后置
      `[{"source_start_bar": int, "source_end_bar": int, "target_start_bar": int, "transform": "exact"|"horizontal_mirror"|"plane_shift"}]`
    - `phrase_tail_extensions`: 人声乐句结尾遇到长气口时放手延展（仅改句尾音符）
      `[{"time_ms": float, "breath_gap_ms": float}]`
-   - `bar_sculpts`: 局部呼应/对比/点缀/呼吸留白/放手接力（支持单小节，`end_bar == start_bar` 会自动视为该单小节）
+   - `bar_sculpts`: 局部呼应/对比/点缀/呼吸留白/放手接力/雕塑几何（支持单小节，`end_bar == start_bar` 会自动视为该单小节）
      - `"horizontal_mirror"` / `"accent_downbeats"` / `"breath_cutout"` / `"polarize_window"`（1–4 小节）/ `"sustain_freeze"`（1–2 小节）/ `"release_cascade"`（1–4 小节连贯放手接力链）/ `"anchor_counterpoint"`（1–4 小节外侧长按锚点+内侧旋律对位，`anchor_side`: `"left_outer"`|`"right_outer"`|`"alternate"`）
-     `[{"kind": "...", "start_bar": int, "end_bar": int, "beats": 0.75, "lane_subset": "even_polarity"|"odd_polarity"|"outer"|"inner", "anchor_side": "alternate"}]`
+     - `"fan_release"`（1–4 小节齐按梯放扇形翼，`direction`: `"outward"`|`"inward"`|`"left_to_right"`|`"right_to_left"`）
+     - `"convergent_release"`（1–2 小节梯按齐放，`align_beat`: 可选浮点拍位）
+     - `"hybrid_texture"`（1–4 小节同轮廓米面材质互换，`mode`: `"outer_ln"`|`"inner_ln"`|`"alternate_ln"`|`"flip_by_bar"`）
+     - `"mirror_landmark"`（严格限 1–2 小节高潮/转折镜面对称地标，严禁整段滥用）
+     `[{"kind": "...", "start_bar": int, "end_bar": int, "beats": 0.75, "lane_subset": "even_polarity"|"odd_polarity"|"outer"|"inner", "anchor_side": "alternate", "direction": "outward", "mode": "flip_by_bar"}]`
    - `beat_overrides`: **最多 12 个独立小节**的高光手绘小设计（每小节独立提交校验，放心创作转折起拍、记忆点乐句、呼应键型！）
      `[{"bar": int, "beat": float, "lane": 0..keys-1, "duration_beats": float, "replace_bar": bool, "note_tag": "说明"}]`
 
@@ -87,7 +91,8 @@ _SECTION_COMAPPER_SYSTEM_PROMPT = """你是 ManiaLab 3.1 的**华语歌曲 Ranke
 3. **大胆做 1–2 处 2–6 小节的 Ranked 级乐句重塑（`phrase_resculpts`）**：
    - V32 原谱通常局部顺滑但连看 4 小节像“散沙”。请在副歌/预副歌/桥段/记忆点处，**锁住原有发声密度与节奏拍点**，重写其空间列几何与 LN 压放关系！
    - 你可自由组合任何人类高分谱的语言：渐进平移音块、左右对称展开、外侧长按锚点+内侧旋律对位、折扇递进锁指、统一压放门（前一根长条 `^` 正好对齐下一拍新音 `o`/`H`）、句首留白呼吸、高潮情绪爆发处的 `allow_dump: true` 细腻滚键/细分造型、以及**副歌 2 对副歌 1 的动机镜像进化**（参考 `previous_section_motifs`）。
-   - **彻底禁止圣诞树死板对称**（严禁连续多行写 `H.o.o.H` / `.|o|o|.` 这种无灵魂镜像对称，编译器会以 `resculpt_robotic_symmetry` 拦截！）；
+   - **彻底禁止整段圣诞树死板对称**：3 小节及以上严禁连续多行写 `H.o.o.H` / `.|o|o|.` 无灵魂对称；仅在极高光/转折 **1–2 小节** 允许设为 `"allow_mirror_landmark": true`（须包含 ≥3 种不同行形）作为局部对称地标！
+   - **声学驱动 5 大正交编舞维度**：① 四象限起尾几何（波浪梯按梯放 / 齐按梯放扇形翼 / 句尾梯按齐放 / 强拍齐按齐放）；② 滚阶短面中穿插 1–2 根长柱（外柱+中心拇指）；③ 3K+ 和弦米面混搭并在相邻乐句互换材质；④ 声学低谷全轨留白呼吸，留白后接纯米小乐句或重墙；⑤ 全局低对称 + 局部 1–2 小节对称地标。
    - **依据音高轮廓 `P0..P9 ↑/↓/=` 设计有记忆点的非对称手型**：同音连续重复（如 `P5= P5= P5=`）允许写舒适的 3–4 连纵连（设为 `"allow_pitch_jack": true`），上行/下行做斜坡/折扇平移，高能长音配外侧锚点+内侧错落对位；
    - **留白与克制同样高级**：句首/段间留出干净呼吸空间，不要填满每列；
    - 如果该窗口在 `repeating_twins` 里有重复乐句，可填写 `"echo_transform": "exact" | "horizontal_mirror" | "plane_shift" | "none"` 与 `"lock_v32_echo": true`，编译器会自动把你写好的招牌手型呼应到整首的重复段！
@@ -104,6 +109,7 @@ _SECTION_COMAPPER_SYSTEM_PROMPT = """你是 ManiaLab 3.1 的**华语歌曲 Ranke
       "design_intent": "一句中文创作意图（如：同音四连纵连+非对称折扇收束）",
       "allow_dump": false,
       "allow_pitch_jack": false,
+      "allow_mirror_landmark": false,
       "echo_transform": "exact",
       "lock_v32_echo": true,
       "grid_rows": [

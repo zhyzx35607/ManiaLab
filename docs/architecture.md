@@ -21,6 +21,7 @@ ManiaLab 3.0 **工单 #06–#17 已全部落地**：
 - **非破坏性 5 轨声学边界体检（Ticket #20）**：`manialab/acoustic_audit.py` 直接扫描缓存的 5 轨 RMS 包络，严禁因缺少瞬态误删乐句内部音符（尊重 Dump/细分/弱音伴奏），仅确定性修复 `outro_dead_air` / `intro_dead_air` 静音硬写、`dead_air_tail` 拖尾及 V32 `seam_dropout` 切片缝吞拍，并上报 `true_silence_notes` 与 `phrase_entry_leaks` 供 LLM 裁决；`ascii_render.py` 支持逐拍 5 轨 `0–9` 能量侧栏与审计标记，`surgical_editor.py` 修复 `beat_events` 中 `vocals` 漏音检测盲区并新增 `delete_notes` / `trim_tails`。
 - **本地 Ranked 谱面美学图谱（Ticket #21）**：`manialab/ranked_atlas.py` 严格只读扫描本地 `osu!\Songs`（`Mode: 3`、`6–10K`、`BeatmapSetID > 0`、排除 AI 谱），精选 4 小节高光人类 ASCII 切片持久化至 `data_root/ranked_atlas.json`，经 `retrieve_ranked_exemplars` 按 `(keys, bpm(含半/倍频), nps, ln_ratio, role)` 提供 Few-Shot 参考（曲包去重，不抄谱）；`settings_routes.py` 与设置抽屉提供一键索引接口 `POST /api/settings/ranked-atlas/build`。
 - **分段全可见 Ranked 级重构 Agent（Ticket #22）**：`surgical_editor.py` 新增 rhythm-locked 2D ASCII `phrase_resculpts`（`2–8` 小节）与窗口级静音/人体工学护栏（允许有声高潮 `allow_dump`），`ascii_render.py` 新增 `zero_based_beats=True` 精确坐标；`surgical_director.py` 在 Stage 0 声学边界修补后按段（≤ 12 小节，最多 8 段，单段故障隔离）注入 100% 段落 ASCII、5 轨能量侧栏与 2 段本地 Ranked 范例，Stage 3 以 Before/After 并排视觉审谱支持 `revert_window_bars` 只进不退精准回退。
+- **高星 7K 声学驱动雕塑几何原语（Ticket #35）**：`high_diff_elevator.py` 扩展 `hf_flux` 声学雷达、次小节全轨留白口袋保护、局部 1–2 小节对称地标（`mirror_landmarks`）、四象限起尾几何（`flat`/`fan`/`convergent`/`wave_pillar`）与和弦米面混搭轮换；`surgical_editor.py` 新增 `fan_release`、`convergent_release`、`hybrid_texture`、`mirror_landmark` 4 个正交 `bar_sculpts` 及 `allow_mirror_landmark`；`ranked_atlas.py` 新增对应 6 个雕塑检索标签。
 
 ## ManiaLab 3.0 目标架构（Ticket #07 – #11 逐步落地）
 

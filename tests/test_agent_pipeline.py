@@ -760,3 +760,69 @@ def test_full_visibility_section_comapper_with_ranked_rag_and_before_after_criti
     assert out["edited"]["surgical_report"]["ranked_exemplars_used"] >= 1
     # Verify lane 1 LN from resculpt was actually rolled back!
     assert not any(n.lane == 1 and n.start == 2000 and n.end == 2500 for n in out["edited"]["notes"])
+
+
+def test_surgical_editor_orthogonal_sculpts_and_mirror_landmark_guard():
+    from manialab.compiler.surgical_editor import _apply_bar_sculpt, _validate_resculpt_window
+    from manialab.domain import Note
+
+    bpm = 120.0
+    beat_ms = 500.0
+    bar_ms = 2000.0
+    base: list[Note] = []
+    # 4 bars: simultaneous 3-LN chords at beat 0, stepped LNs at beat 2..3
+    for b in range(4):
+        t0 = int(b * bar_ms)
+        for l in (0, 2, 4):
+            base.append(Note(start=t0, end=t0 + 500, lane=l))
+        base.append(Note(start=t0 + 1000, end=t0 + 1250, lane=1))
+        base.append(Note(start=t0 + 1250, end=t0 + 1500, lane=3))
+        base.append(Note(start=t0 + 1500, end=t0 + 1750, lane=5))
+
+    fan_out, err = _apply_bar_sculpt(
+        base, {"kind": "fan_release", "start_bar": 0, "end_bar": 2, "direction": "left_to_right"},
+        keys=7, bpm=bpm, offset_ms=0.0, beat_ms=beat_ms, bar_ms=bar_ms,
+    )
+    assert err == "" and fan_out is not None
+    b0_fan = sorted([n for n in fan_out if n.start == 0], key=lambda n: n.lane)
+    assert b0_fan[0].end < b0_fan[1].end < b0_fan[2].end
+
+    conv_out, err = _apply_bar_sculpt(
+        base, {"kind": "convergent_release", "start_bar": 0, "end_bar": 1},
+        keys=7, bpm=bpm, offset_ms=0.0, beat_ms=beat_ms, bar_ms=bar_ms,
+    )
+    assert err == "" and conv_out is not None
+    b0_step = [n for n in conv_out if 1000 <= n.start <= 1500]
+    assert len({n.end for n in b0_step}) == 1
+
+    hyb_out, err = _apply_bar_sculpt(
+        base, {"kind": "hybrid_texture", "start_bar": 0, "end_bar": 2, "mode": "flip_by_bar"},
+        keys=7, bpm=bpm, offset_ms=0.0, beat_ms=beat_ms, bar_ms=bar_ms,
+    )
+    assert err == "" and hyb_out is not None
+    b0_ch = [n for n in hyb_out if n.start == 0]
+    assert any(n.end > n.start for n in b0_ch) and any(n.end == n.start for n in b0_ch)
+
+    bad_ml, bad_err = _apply_bar_sculpt(
+        base, {"kind": "mirror_landmark", "start_bar": 0, "end_bar": 3},
+        keys=7, bpm=bpm, offset_ms=0.0, beat_ms=beat_ms, bar_ms=bar_ms,
+    )
+    assert bad_ml is None and bad_err == "mirror_landmark_max_2_bars"
+
+    # allow_mirror_landmark permits <= 2 bars with >= 3 distinct shapes, rejects >= 3 bars.
+    sym_rows = [
+        Note(start=0, end=0, lane=0), Note(start=0, end=0, lane=6),
+        Note(start=250, end=250, lane=1), Note(start=250, end=250, lane=5),
+        Note(start=500, end=500, lane=2), Note(start=500, end=500, lane=4),
+        Note(start=750, end=750, lane=0), Note(start=750, end=750, lane=6),
+        Note(start=1000, end=1000, lane=1), Note(start=1000, end=1000, lane=5),
+        Note(start=1250, end=1250, lane=2), Note(start=1250, end=1250, lane=4),
+    ]
+    ok2, _ = _validate_resculpt_window(
+        sym_rows, sym_rows, keys=7, allow_dump=False, allow_mirror_landmark=True, window_bars=2,
+    )
+    assert ok2 is True
+    ok4, r4 = _validate_resculpt_window(
+        sym_rows, sym_rows, keys=7, allow_dump=False, allow_mirror_landmark=True, window_bars=4,
+    )
+    assert ok4 is False and "resculpt_robotic_symmetry" in r4

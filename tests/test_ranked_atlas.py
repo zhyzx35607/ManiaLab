@@ -129,3 +129,27 @@ def test_settings_ranked_atlas_build_route(tmp_path):
     assert s1["ranked_atlas"]["exists"] is True
     assert s1["ranked_atlas"]["excerpt_count"] >= 1
     app.extensions["task_service"].shutdown()
+
+
+def test_ranked_atlas_tags_sculpted_hybrid_and_fan_release():
+    from manialab.ranked_atlas import _score_and_tag_window
+
+    bar_ms = 2000.0
+    # 4 bars with 3K hybrid rice+LN chords and a 3-LN fan release (200, 350, 500ms)
+    win = []
+    for b in range(4):
+        t0 = int(b * bar_ms)
+        win.extend([
+            (t0, 0, t0 + 250),
+            (t0, 2, t0 + 400),
+            (t0, 4, t0 + 550),
+            (t0, 3, t0),
+            (t0 + 1000, 1, t0 + 1000),
+            (t0 + 1000, 5, t0 + 1300),
+        ])
+    scored = _score_and_tag_window(win, keys=7, bpm=120.0, bar_ms=bar_ms, meter=4)
+    assert scored is not None
+    _score, tags, _nps, _lnr = scored
+    assert "hybrid_chord" in tags
+    assert "fan_release" in tags
+    assert "breath_contrast" in tags
