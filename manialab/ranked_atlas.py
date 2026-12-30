@@ -317,7 +317,7 @@ def _score_and_tag_window(
     long_holds = sum(1 for ns, _, ne in lns if (ne - ns) >= bar_ms * 0.45)
     outer_long = sum(1 for ns, nl, ne in lns if (nl == 0 or nl == keys - 1) and (ne - ns) >= bar_ms * 0.45)
 
-    # Distinct chords / density + Ticket #35 sculpted 7K geometry tags.
+    # Distinct chords / density.
     avg_chord = len(window_notes) / float(max(1, len(row_times)))
     tags: list[str] = []
     if rop_ratio >= 0.35 and len(lns) >= 4:
@@ -341,83 +341,11 @@ def _score_and_tag_window(
     elif ln_ratio >= 0.22:
         tags.append("hybrid_ln")
 
-    # Hybrid 3K+ chords, fan/convergent releases, pillar waves, breath contrast, local mirror landmarks.
-    by_rt_full: dict[int, list[tuple[int, int, int]]] = defaultdict(list)
-    for wn in window_notes:
-        by_rt_full[round(wn[0] / 20) * 20].append(wn)
-    c3_hyb = c3_tot = 0
-    has_fan = False
-    for grp in by_rt_full.values():
-        g_lns = [x for x in grp if x[2] > x[0]]
-        g_taps = [x for x in grp if x[2] <= x[0]]
-        if len(grp) >= 3:
-            c3_tot += 1
-            if g_lns and g_taps:
-                c3_hyb += 1
-        if len(g_lns) >= 3:
-            ls_g = sorted(g_lns, key=lambda x: x[1])
-            es_g = [x[2] for x in ls_g]
-            ds_g = [b - a for a, b in zip(es_g, es_g[1:])]
-            if all(d >= 20 for d in ds_g) or all(d <= -20 for d in ds_g):
-                has_fan = True
-    if c3_tot >= 2 and (c3_hyb / float(c3_tot)) >= 0.45:
-        tags.append("hybrid_chord")
-    if has_fan:
-        tags.append("fan_release")
-
-    step_ms_win = (bar_ms / float(max(1, meter))) / 4.0
-    srt_rts = sorted(by_rt_full)
-    has_conv = False
-    has_pillar_wave = False
-    for idx_w in range(len(srt_rts) - 2):
-        w3 = srt_rts[idx_w : idx_w + 3]
-        if all(30 <= (w3[k + 1] - w3[k]) <= step_ms_win * 1.9 for k in range(2)):
-            rls3 = [[x for x in by_rt_full[t_w] if x[2] > x[0]] for t_w in w3]
-            if all(rls3):
-                reps3 = [rl[0] for rl in rls3]
-                if max(x[2] for x in reps3) - min(x[2] for x in reps3) <= 25:
-                    has_conv = True
-                durs3 = [x[2] - x[0] for x in reps3]
-                med3 = sorted(durs3)[1]
-                if med3 > 0 and sum(1 for d in durs3 if d >= max(step_ms_win * 4.0, med3 * 2.0)) == 1:
-                    has_pillar_wave = True
-    if has_conv:
-        tags.append("convergent_release")
-    if has_pillar_wave:
-        tags.append("pillar_wave")
-
-    ints_w = sorted((wn[0], max(wn[0] + 15, wn[2])) for wn in window_notes)
-    merged_w: list[list[int]] = []
-    for s_w, e_w in ints_w:
-        if not merged_w or s_w > merged_w[-1][1]:
-            merged_w.append([s_w, e_w])
-        else:
-            merged_w[-1][1] = max(merged_w[-1][1], e_w)
-    if any((s2 - e1) >= (bar_ms / float(max(1, meter))) * 0.50 for (_, e1), (s2, _) in zip(merged_w, merged_w[1:])):
-        tags.append("breath_contrast")
-
-    if palindromic_ratio < 0.45 and len(row_times) >= 6:
-        bar_p: dict[int, list[bool]] = defaultdict(list)
-        for rt in row_times:
-            ls_p = set(rows[rt])
-            bar_p[int((rt - t0) // max(1.0, bar_ms))].append(len(ls_p) >= 2 and all((keys - 1 - l) in ls_p for l in ls_p))
-        for b_k in bar_p:
-            sub = bar_p[b_k] + bar_p.get(b_k + 1, [])
-            if len(sub) >= 4 and (sum(sub) / float(len(sub))) >= 0.50:
-                tags.append("local_mirror_landmark")
-                break
-
-    sculpt_bonus = 0.0
-    for tg in ("hybrid_chord", "fan_release", "convergent_release", "pillar_wave", "breath_contrast", "local_mirror_landmark"):
-        if tg in tags:
-            sculpt_bonus += 0.05
-
     geom_bonus = min(1.0, asymmetric_interlock_ratio * 0.95 + shift_ratio * 0.55 + (0.20 if outer_long >= 2 else 0.0))
     score = (
         hand_balance * 0.30
         + rop_ratio * 0.34
         + geom_bonus * 0.32
-        + sculpt_bonus
         + (0.12 if 0.25 <= ln_ratio <= 0.85 else 0.0)
         - palindromic_ratio * 0.45
         - rapid_jacks * 0.15
@@ -659,15 +587,15 @@ def retrieve_ranked_exemplars(
     hint_l = str(style_hint or "").lower()
     preferred_tags: set[str] = set()
     if "chorus" in role_l and "pre" not in role_l:
-        preferred_tags.update({"release_gate", "asymmetric_flow", "anchor_flow", "hybrid_chord", "fan_release", "local_mirror_landmark"})
+        preferred_tags.update({"release_gate", "asymmetric_flow", "anchor_flow"})
     elif "pre" in role_l:
-        preferred_tags.update({"progressive_shift", "hybrid_ln", "asymmetric_flow", "convergent_release", "breath_contrast"})
+        preferred_tags.update({"progressive_shift", "hybrid_ln", "asymmetric_flow"})
     elif role_l in ("verse", "intro", "outro"):
-        preferred_tags.update({"sparse_breath", "sparse_palette", "hybrid_ln", "breath_contrast"})
+        preferred_tags.update({"sparse_breath", "sparse_palette", "hybrid_ln"})
     if any(k in hint_l for k in ("赛图", "tourney", "放手", "release")):
-        preferred_tags.update({"release_gate", "full_ln", "convergent_release"})
-    if any(k in hint_l for k in ("dump", "塞", "爆发", "高能", "雕塑", "sculpt")):
-        preferred_tags.update({"high_density_dump", "hybrid_chord", "pillar_wave"})
+        preferred_tags.update({"release_gate", "full_ln"})
+    if any(k in hint_l for k in ("dump", "塞", "爆发", "高能")):
+        preferred_tags.add("high_density_dump")
 
     safe_bpm = max(20.0, float(bpm))
     ranked: list[tuple[float, dict[str, Any]]] = []

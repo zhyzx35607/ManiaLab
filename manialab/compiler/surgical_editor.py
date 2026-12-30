@@ -801,184 +801,6 @@ def _apply_bar_sculpt(
                     ))
         return outside + remapped, ""
 
-    if kind == "fan_release":
-        if eb - sb > 4:
-            return None, "fan_release_max_4_bars"
-        direction = str(sculpt.get("direction") or "outward")
-        if direction not in ("outward", "inward", "left_to_right", "right_to_left"):
-            direction = "outward"
-        grid_ms = beat_ms / 4.0
-        min_gap = max(35, int(round(beat_ms * 0.10)))
-        step_ms = grid_ms
-        all_lane_starts: dict[int, list[int]] = defaultdict(list)
-        for n in notes:
-            all_lane_starts[n.lane].append(n.start)
-        for l in all_lane_starts:
-            all_lane_starts[l].sort()
-        outside = [n for n in notes if not (w_start <= n.start < w_end)]
-        inside = [n for n in notes if w_start <= n.start < w_end]
-        by_t: dict[int, list[int]] = defaultdict(list)
-        for i, n in enumerate(inside):
-            if n.end > n.start:
-                by_t[round(n.start / 15) * 15].append(i)
-        mid = (keys - 1) / 2.0
-        changed = 0
-        for _rt, idxs in sorted(by_t.items()):
-            if len(idxs) < 2:
-                continue
-            if direction == "left_to_right":
-                idxs.sort(key=lambda i: inside[i].lane)
-            elif direction == "right_to_left":
-                idxs.sort(key=lambda i: -inside[i].lane)
-            elif direction == "inward":
-                idxs.sort(key=lambda i: -abs(inside[i].lane - mid))
-            else:
-                idxs.sort(key=lambda i: abs(inside[i].lane - mid))
-            base_e = min(inside[i].end for i in idxs)
-            for k, idx in enumerate(idxs):
-                n = inside[idx]
-                cand_e = _snap_endpoint(base_e + k * step_ms, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)
-                nxt = next((ts for ts in all_lane_starts[n.lane] if ts > n.start), None)
-                if nxt is not None and cand_e > nxt - min_gap:
-                    cand_e = _snap_floor_endpoint(nxt - min_gap, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)
-                if cand_e >= n.start + max(60, int(step_ms * 0.6)):
-                    inside[idx] = Note(start=n.start, end=int(round(cand_e)), lane=n.lane, strength=n.strength, source="surgical_fan_release", id=n.id, raw="", voice=n.voice)
-                    changed += 1
-        if changed == 0:
-            return None, "no_simultaneous_lns_for_fan"
-        return outside + inside, ""
-
-    if kind == "convergent_release":
-        if eb - sb > 2:
-            return None, "convergent_release_max_2_bars"
-        grid_ms = beat_ms / 4.0
-        min_gap = max(35, int(round(beat_ms * 0.10)))
-        align_beat = sculpt.get("align_beat")
-        target_end = (
-            _snap_endpoint(offset_ms + (sb * (bar_ms / beat_ms) + float(align_beat)) * beat_ms, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)
-            if isinstance(align_beat, (int, float))
-            else _snap_floor_endpoint(w_end - grid_ms, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)
-        )
-        all_lane_starts = defaultdict(list)
-        for n in notes:
-            all_lane_starts[n.lane].append(n.start)
-        for l in all_lane_starts:
-            all_lane_starts[l].sort()
-        outside = [n for n in notes if not (w_start <= n.start < w_end)]
-        inside = [n for n in notes if w_start <= n.start < w_end]
-        changed = 0
-        for i, n in enumerate(inside):
-            if n.end <= n.start or n.start >= target_end - max(60, grid_ms * 0.6):
-                continue
-            nxt = next((ts for ts in all_lane_starts[n.lane] if ts > n.start), None)
-            cap = min(target_end, _snap_floor_endpoint(nxt - min_gap, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)) if nxt is not None else target_end
-            if cap >= n.start + max(60, int(grid_ms * 0.6)):
-                inside[i] = Note(start=n.start, end=int(round(cap)), lane=n.lane, strength=n.strength, source="surgical_convergent_release", id=n.id, raw="", voice=n.voice)
-                changed += 1
-        if changed < 2:
-            return None, "convergent_release_too_few_lns"
-        return outside + inside, ""
-
-    if kind == "hybrid_texture":
-        if eb - sb > 4:
-            return None, "hybrid_texture_max_4_bars"
-        mode = str(sculpt.get("mode") or "flip_by_bar")
-        if mode not in ("outer_ln", "inner_ln", "alternate_ln", "flip_by_bar"):
-            mode = "flip_by_bar"
-        grid_ms = beat_ms / 4.0
-        min_gap = max(35, int(round(beat_ms * 0.10)))
-        mid = (keys - 1) / 2.0
-        all_lane_starts = defaultdict(list)
-        for n in notes:
-            all_lane_starts[n.lane].append(n.start)
-        for l in all_lane_starts:
-            all_lane_starts[l].sort()
-        outside = [n for n in notes if not (w_start <= n.start < w_end)]
-        inside = [n for n in notes if w_start <= n.start < w_end]
-        by_t = defaultdict(list)
-        for i, n in enumerate(inside):
-            by_t[round(n.start / 15) * 15].append(i)
-        changed = 0
-        for rt, idxs in sorted(by_t.items()):
-            if len(idxs) < 3:
-                continue
-            b_cur = int((rt - offset_ms) // bar_ms)
-            eff_mode = ("outer_ln" if (b_cur - sb) % 2 == 0 else "inner_ln") if mode == "flip_by_bar" else mode
-            for i in idxs:
-                n = inside[i]
-                want_rice = (
-                    (abs(n.lane - mid) <= (1.1 if keys <= 7 else 1.6)) if eff_mode == "outer_ln"
-                    else (abs(n.lane - mid) >= (2.1 if keys <= 7 else 2.6)) if eff_mode == "inner_ln"
-                    else ((n.lane % 2) == 1)
-                )
-                if want_rice and n.end > n.start:
-                    inside[i] = Note(start=n.start, end=n.start, lane=n.lane, strength=n.strength, source="surgical_hybrid_rice", id=n.id, raw="", voice=n.voice)
-                    changed += 1
-                elif (not want_rice) and n.end == n.start:
-                    nxt = next((ts for ts in all_lane_starts[n.lane] if ts > n.start), None)
-                    cand_e = _snap_endpoint(n.start + beat_ms * 0.5, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)
-                    if nxt is not None and cand_e > nxt - min_gap:
-                        cand_e = _snap_floor_endpoint(nxt - min_gap, bpm=bpm, offset_ms=offset_ms, grid_ms=grid_ms, musical_grid=musical_grid)
-                    if cand_e >= n.start + max(60, int(grid_ms * 0.7)):
-                        inside[i] = Note(start=n.start, end=int(round(cand_e)), lane=n.lane, strength=n.strength, source="surgical_hybrid_ln", id=n.id, raw="", voice=n.voice)
-                        changed += 1
-        if changed == 0:
-            return None, "no_hybrid_chords_changed"
-        return outside + inside, ""
-
-    if kind == "mirror_landmark":
-        if eb - sb > 2:
-            return None, "mirror_landmark_max_2_bars"
-        outside = [n for n in notes if not (w_start <= n.start < w_end)]
-        inside = sorted([n for n in notes if w_start <= n.start < w_end], key=lambda n: (n.start, n.lane, n.end))
-        if len(inside) < 2:
-            return None, "empty_mirror_landmark"
-        hand_cap = 3 if keys <= 7 else 4
-        by_t = defaultdict(list)
-        for n in inside:
-            by_t[round(n.start / 15) * 15].append(n)
-        out_in: list[Note] = []
-        for _rt, row in sorted(by_t.items()):
-            used_l: set[int] = set()
-            for n in row:
-                if n.lane not in used_l:
-                    used_l.add(n.lane)
-                    out_in.append(Note(start=n.start, end=n.end, lane=n.lane, strength=n.strength, source="surgical_mirror_landmark", id=n.id, raw="", voice=n.voice))
-                m_lane = (keys - 1) - n.lane
-                if m_lane != n.lane and m_lane not in used_l and len(used_l) < min(keys, hand_cap * 2):
-                    l_cnt = sum(1 for l in used_l | {m_lane} if l in left)
-                    r_cnt = sum(1 for l in used_l | {m_lane} if l in right)
-                    if l_cnt <= hand_cap and r_cnt <= hand_cap:
-                        used_l.add(m_lane)
-                        out_in.append(Note(start=n.start, end=n.end, lane=m_lane, strength=n.strength, source="surgical_mirror_landmark", id=n.id, raw="", voice=n.voice))
-        return outside + out_in, ""
-
-    if kind == "choreograph_window":
-        if not (2 <= eb - sb <= 4):
-            return None, "choreograph_window_must_be_2_to_4_bars"
-        from .sculpted_choreographer import GRAMMAR_NAMES, choreograph_section
-
-        grammar = str(sculpt.get("grammar") or "wave_pillar_sea")
-        if grammar not in GRAMMAR_NAMES:
-            grammar = "wave_pillar_sea"
-        outside = [n for n in notes if not (w_start - 1.0 <= n.start < w_end - 1.0)]
-        ch_notes, _rep = choreograph_section(
-            notes,
-            start_bar=sb,
-            end_bar=eb,
-            grammar=grammar,
-            keys=keys,
-            bpm=bpm,
-            offset_ms=offset_ms,
-            meter=max(1, int(round(bar_ms / max(1.0, beat_ms)))),
-            division=4,
-            intensity=0.55,
-            target_density_mode="normal",
-        )
-        if not ch_notes:
-            return None, "empty_choreograph_window"
-        return outside + ch_notes, ""
-
     return None, f"unknown_sculpt:{kind}"
 
 
@@ -1120,8 +942,6 @@ def _validate_resculpt_window(
     keys: int,
     allow_dump: bool,
     allow_pitch_jack: bool = False,
-    allow_mirror_landmark: bool = False,
-    window_bars: int = 4,
     stems=None,
     sample_rate: int = 22050,
 ) -> tuple[bool, str]:
@@ -1168,9 +988,7 @@ def _validate_resculpt_window(
                 palindromic_rows += 1
         pal_ratio = palindromic_rows / float(len(row_times))
         if pal_ratio >= 0.55:
-            distinct_shapes = len({tuple(sorted(set(by_time[rt]))) for rt in row_times})
-            if not (allow_mirror_landmark and window_bars <= 2 and distinct_shapes >= 3):
-                return False, f"resculpt_robotic_symmetry ({pal_ratio:.2f})"
+            return False, f"resculpt_robotic_symmetry ({pal_ratio:.2f})"
 
     for times in by_lane.values():
         times.sort()
@@ -1335,8 +1153,6 @@ def _parse_ascii_phrase_resculpt(
         keys=keys,
         allow_dump=bool(resculpt.get("allow_dump", False)),
         allow_pitch_jack=bool(resculpt.get("allow_pitch_jack", False)),
-        allow_mirror_landmark=bool(resculpt.get("allow_mirror_landmark", False)),
-        window_bars=eb - sb,
         stems=stems,
         sample_rate=sample_rate,
     )

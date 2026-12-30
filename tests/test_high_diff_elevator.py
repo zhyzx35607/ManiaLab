@@ -445,9 +445,6 @@ def test_elevate_never_creates_fast_jacks_or_lane_spam_chains():
     rep = res["report"]
     assert validate(res["notes"], 7)["valid"] is True
     assert rep["retained_original_ratio"] >= 0.98
-    assert rep["retained_onset_ratio"] >= 0.98
-    assert rep["retained_lane_ratio"] < 0.85, rep
-    assert rep["choreographed_bars"] > 0, rep
     assert rep["jack_chains_3plus"] == 0, rep
     assert rep["fast_jack_pairs"] == 0, rep
     assert rep["max_jack_chain"] <= 1, rep
@@ -473,9 +470,9 @@ def test_split_hand_alternates_left_and_right_hands_evenly():
     rep = res["report"]
     assert validate(res["notes"], 7)["valid"] is True
     assert 0.47 <= rep["left_ratio"] <= 0.53, rep
-    choreo_notes = [n for n in res["notes"] if str(n.source or "").startswith("ch_")]
-    assert any(n.lane in (0, 1, 2) for n in choreo_notes)
-    assert any(n.lane in (4, 5, 6) for n in choreo_notes)
+    split_notes = [n for n in res["notes"] if n.source == "hd_o2jam_split_hand"]
+    assert any(n.lane in (0, 1, 2) for n in split_notes)
+    assert any(n.lane in (4, 5, 6) for n in split_notes)
 
 
 def test_plan_v32_section_arc_enforces_monotonic_chorus_progression():
@@ -515,51 +512,4 @@ def test_cancel_generation_buttons_present_in_html():
     batch_js = (Path(__file__).resolve().parents[1] / "static" / "js" / "batch-ui.js").read_text(encoding="utf-8")
     assert "batchCancelBtn" in batch_js
     assert "/api/jobs/" in batch_js and "/cancel" in batch_js
-
-
-def test_sculpted_ln_geometry_hybrid_chords_fan_convergent_and_breath_pockets():
-    bpm = 150.0
-    beat_ms = 60000.0 / bpm
-    bar_ms = beat_ms * 4.0
-    step_ms = beat_ms / 4.0
-    notes: list[Note] = []
-    # 24 bars of chorus with 3K chords, 3-LN simultaneous stacks, and a clean 1.5-beat breath pocket at bar 12.
-    for b in range(24):
-        for s in range(0, 16, 4):
-            t0 = int(round(b * bar_ms + s * step_ms))
-            if b == 12 and s in (8, 12):
-                continue
-            if s == 0:
-                # 3-LN stack on beat 1 (tests flat/fan/hybrid preservation)
-                for l in (0, 2, 4):
-                    notes.append(Note(start=t0, end=int(round(t0 + step_ms * 3)), lane=l))
-            elif s == 8:
-                # Stepped LNs near bar end (tests convergent release on b % 8 == 7)
-                notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=1))
-                notes.append(Note(start=int(round(t0 + step_ms)), end=int(round(t0 + step_ms * 3)), lane=3))
-                notes.append(Note(start=int(round(t0 + step_ms * 2)), end=int(round(t0 + step_ms * 4)), lane=5))
-            else:
-                notes.append(Note(start=t0, end=int(round(t0 + step_ms * 2)), lane=(b + s) % 7))
-                notes.append(Note(start=t0, end=t0, lane=(b + s + 3) % 7))
-
-    music_score = {"sections": [{"role": "chorus", "start_bar": 0, "end_bar": 24}]}
-    res = elevate_to_high_diff_release(
-        notes, keys=7, bpm=bpm, offset_ms=0.0, target_stars=8.4, music_score=music_score, stems=None, seed=35,
-    )
-    rep = res["report"]
-    assert validate(res["notes"], 7)["valid"] is True
-    assert rep["retained_original_ratio"] >= 0.98
-    assert rep["retained_onset_ratio"] >= 0.98
-    assert rep["retained_lane_ratio"] < 0.85, rep
-    assert rep["choreographed_bars"] > 0, rep
-    assert rep["jack_chains_3plus"] == 0, rep
-    assert rep["hybrid_chord_ratio"] >= 0.30, rep
-    assert rep["sim_flat_release_ratio"] >= 0.15, rep
-    assert rep["convergent_releases_aligned"] >= 1, rep
-    assert rep["protected_breath_pockets"] >= 1, rep
-    assert rep["palindromic_ratio"] < 0.25, rep
-    assert 0.45 <= rep["left_ratio"] <= 0.55, rep
-    assert "mirror_landmark_bars" in rep
-    assert "blackout_breaths_per_min" in rep
-    assert "macro_ln_std" in rep
 
